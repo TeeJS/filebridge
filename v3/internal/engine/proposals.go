@@ -231,8 +231,13 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		if _, err = tx.Put(ctx, stored, 0); err != nil {
 			return err
 		}
-		_, err = tx.Put(ctx, record, 0)
-		return err
+		if _, err = tx.Put(ctx, record, 0); err != nil {
+			return err
+		}
+		if view.Status == "pending" && (draft.Authority != "autonomous" || saved.Overrides) {
+			return e.enqueueNotification(ctx, tx, notificationEvent{ID: model.RequestKey("approval_required", view.ID), Kind: "approval_required", JobID: jobID, ProposalID: view.ID, Message: "A job preview needs approval. Check Inbox."})
+		}
+		return nil
 	})
 	if errors.Is(err, store.ErrDuplicateRequest) {
 		old, readErr := e.State.ByRequest(ctx, "proposal", key)

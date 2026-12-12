@@ -433,6 +433,9 @@ func (e *Engine) webAccount(ctx context.Context, id, name, state string) error {
 		next.State = state
 		_, err = tx.Put(ctx, next, row.Version)
 		changed = err == nil
+		if err == nil && state == "needs_login" {
+			return e.enqueueNotification(ctx, tx, notificationEvent{ID: model.ID(), Kind: "sign_in_required", AccountID: id, Message: "A web account needs sign-in. Check Accounts."})
+		}
 		return err
 	})
 	if err == nil && changed {

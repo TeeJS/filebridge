@@ -46,3 +46,11 @@ Checked Settings in IAB on 2026-12-12 against the same visual reference. The onl
 | Authentication and cleanup | Reload returns to the token sign-in screen. The temporary viewport override was reset and the QA server stopped. |
 
 The enrolled screenshot is narrow and readable, but the viewport API reported inconsistent DOM dimensions during this check. It does not establish a new measured 390px responsive pass; earlier navigation/menu measurements remain the responsive evidence. This verifies owner-facing state only. Real mount failure, Docker/Unraid filesystem behavior and subscription downloads remain deployment gates.
+
+## Notification Settings controls
+
+Checked the rebuilt Settings panel in IAB on 2026-12-12 using the existing disposable installation and reviewed its visible render against the Jobs reference. The compact five-tab shell, blue selected Settings tab, dark panels, typography and button treatment remain consistent. The notification explanation and form fit the narrow visible panel; no new measured mobile-width claim is made.
+
+The private literal address was refused without saving. An initial generic validation message referred to fields the view did not highlight; it was replaced and rechecked as direct public-HTTPS guidance. Saving a disposable localhost address cleared the input and displayed only the saved-address status, enabled Test and exposed Disable. Test returned a fixed delivery error because the public-address client refuses localhost before connecting. Disable returned to the empty state; a later sign-in confirmed no address remained saved and Test was disabled. No public webhook or provider was contacted, and no job action occurred.
+
+Reload cleared authentication and the QA engine was stopped. Actual receiver acceptance, retry deduplication, replacement/disable serialization and queue limits are covered by injected-transport Go fixtures; this UI check does not claim delivery to a real service.

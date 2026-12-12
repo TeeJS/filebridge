@@ -415,10 +415,11 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Unlock()
 		return err
 	}
-	e.wg.Add(3)
+	e.wg.Add(4)
 	go func() { defer e.wg.Done(); e.loop(runtimeCtx) }()
 	go func() { defer e.wg.Done(); e.scheduleLoop(runtimeCtx) }()
 	go func() { defer e.wg.Done(); e.scheduleClaimsLoop(runtimeCtx) }()
+	go func() { defer e.wg.Done(); e.notificationLoop(runtimeCtx) }()
 	return nil
 }
 func (e *Engine) Stop() {
@@ -771,8 +772,10 @@ func (e *Engine) finish(ctx context.Context, id, state, message string) error {
 		}
 		next.JobID = r.JobID
 		next.State = state
-		_, err = tx.Put(ctx, next, r.Version)
-		return err
+		if _, err = tx.Put(ctx, next, r.Version); err != nil {
+			return err
+		}
+		return e.notificationForRun(ctx, tx, run.View)
 	})
 	if err == nil {
 		e.Events.Publish(events.Change{Kind: "run", ID: id, JobID: jobID})

@@ -206,7 +206,13 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	route("DELETE /api/v1/credentials/{id}", func(p auth.Principal, r *http.Request) (any, error) {
 		return ok{true}, e.RevokeCredential(r.Context(), p, r.PathValue("id"))
 	})
-	route("POST /api/v1/notifications/test", unavailable("Notification delivery is not configured in this build yet."))
+	route("POST /api/v1/notifications/test", func(p auth.Principal, r *http.Request) (any, error) {
+		var input struct{}
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return ok{true}, e.TestNotification(r.Context(), p)
+	})
 	secured.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, store.ErrNotFound) })
 	public.Handle("/api/", s.authenticate(secured))
 	public.Handle("/mcp", s.authenticate(s.mcpHandler()))

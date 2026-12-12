@@ -197,6 +197,14 @@ function testNotification(): Promise<void> {
   })
 }
 
+function disableWebhook(): Promise<void> {
+  return run(async () => {
+    await api.patchConfig({ webhookUrl: '' })
+    webhookUrl.value = ''
+    notice.value = 'Notifications disabled.'
+  })
+}
+
 function createCredential(): Promise<void> {
   return run(async () => {
     if (!jobsChosen.value) throw new Error('Choose the jobs this token may use, or tick All jobs.')
@@ -370,6 +378,7 @@ onMounted(() => {
       >
         <h2>Notifications</h2>
         <p>{{ data.config.webhookConfigured ? 'A notification address is saved. It is never shown.' : 'No notification address is saved.' }}</p>
+        <p>Send JSON alerts to a public HTTPS webhook for approval, sign-in and failed or interrupted runs. Alerts contain identifiers and a short message. Check Inbox for the details.</p>
         <form
           class="form"
           autocomplete="off"
@@ -399,6 +408,14 @@ onMounted(() => {
               @click="testNotification"
             >
               Send a test
+            </button>
+            <button
+              v-if="data.config.webhookConfigured"
+              type="button"
+              :disabled="busy"
+              @click="disableWebhook"
+            >
+              Disable notifications
             </button>
           </div>
         </form>

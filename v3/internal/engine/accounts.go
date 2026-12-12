@@ -486,7 +486,15 @@ func (e *Engine) googleAccessToken(ctx context.Context, force bool) (string, err
 		return "", err
 	}
 	next.State = saved.View.State
-	if err = e.State.Update(ctx, func(tx *store.Tx) error { _, err := tx.Put(ctx, next, r.Version); return err }); err != nil {
+	if err = e.State.Update(ctx, func(tx *store.Tx) error {
+		if _, err := tx.Put(ctx, next, r.Version); err != nil {
+			return err
+		}
+		if refreshErr != nil {
+			return e.enqueueNotification(ctx, tx, notificationEvent{ID: model.ID(), Kind: "sign_in_required", AccountID: "google", Message: "Google Drive needs sign-in. Check Accounts."})
+		}
+		return nil
+	}); err != nil {
 		return "", err
 	}
 	if refreshErr != nil {

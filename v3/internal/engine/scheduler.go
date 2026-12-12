@@ -464,6 +464,9 @@ func (e *Engine) saveScheduleClaim(ctx context.Context, row store.Record, claim 
 			if _, err = tx.Put(ctx, r, 0); err != nil {
 				return err
 			}
+			if err = e.notificationForRun(ctx, tx, failedRun); err != nil {
+				return err
+			}
 			saved.RunID = failedRun.ID
 		}
 		next, err := store.Encode("schedule_claim", row.ID, saved)

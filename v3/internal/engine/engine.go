@@ -49,6 +49,7 @@ type settings struct {
 	SchedulerSecret      string
 	SchedulesPaused      bool
 	WebhookURL           string
+	WebhookRevision      string
 }
 type jobRecord struct {
 	View           model.Job      `json:"view"`
@@ -65,30 +66,33 @@ type rootHandle struct {
 }
 
 type Engine struct {
-	State               *store.Store
-	Auth                *auth.Manager
-	Events              events.Bus
-	InstanceID          string
-	Options             Options
-	mu                  sync.Mutex
-	oauthMu             sync.Mutex
-	scheduleMu          sync.Mutex
-	workerMu            sync.Mutex
-	webLoginMu          sync.Mutex
-	loginCancels        map[string]map[string]context.CancelFunc
-	closed              bool
-	rootEnrollmentFault func(string) error
-	rootEnrollmentMu    sync.Mutex
-	enrolling           bool
-	workerHealthUntil   time.Time
-	workerHealthValue   browserworker.Health
-	workerHealthError   error
-	wake                chan struct{}
-	stop                context.CancelFunc
-	wg                  sync.WaitGroup
-	cancels             map[string]context.CancelFunc
-	previewing          map[string]string
-	roots               map[string]*rootHandle
+	State                    *store.Store
+	Auth                     *auth.Manager
+	Events                   events.Bus
+	InstanceID               string
+	Options                  Options
+	mu                       sync.Mutex
+	oauthMu                  sync.Mutex
+	scheduleMu               sync.Mutex
+	workerMu                 sync.Mutex
+	webLoginMu               sync.Mutex
+	loginCancels             map[string]map[string]context.CancelFunc
+	closed                   bool
+	rootEnrollmentFault      func(string) error
+	rootEnrollmentMu         sync.Mutex
+	notificationMu           sync.Mutex
+	notificationHTTP         *http.Client // Test-only transport seam; production uses netguard.
+	notificationEnqueueFault func() error
+	enrolling                bool
+	workerHealthUntil        time.Time
+	workerHealthValue        browserworker.Health
+	workerHealthError        error
+	wake                     chan struct{}
+	stop                     context.CancelFunc
+	wg                       sync.WaitGroup
+	cancels                  map[string]context.CancelFunc
+	previewing               map[string]string
+	roots                    map[string]*rootHandle
 }
 
 func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, resultErr error) {
@@ -352,7 +356,23 @@ func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch Config
 			return model.Config{}, validation(map[string]string{"timeZone": "Choose an IANA time zone."})
 		}
 	}
+	if patch.WebhookURL != nil {
+		if *patch.WebhookURL != "" {
+			if _, err := notificationURL(*patch.WebhookURL); err != nil {
+				return model.Config{}, &Error{Code: "validation", Message: "Use a public HTTPS webhook on port 443 without a username, password or URL fragment.", Fields: map[string]string{"webhookUrl": "Choose a public HTTPS address."}}
+			}
+		}
+		e.notificationMu.Lock()
+		defer e.notificationMu.Unlock()
+	}
 	err := e.State.Update(ctx, func(tx *store.Tx) error {
+		owner, err := e.Auth.RevalidateTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if owner.Role != "admin" {
+			return auth.ErrForbidden
+		}
 		r, err := tx.Get(ctx, "settings", "main")
 		if err != nil {
 			return err
@@ -368,6 +388,11 @@ func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch Config
 			value.SchedulesPaused = *patch.SchedulesPaused
 		}
 		if patch.WebhookURL != nil {
+			if value.WebhookURL != *patch.WebhookURL {
+				value.WebhookRevision = model.ID()
+				// The revision fence remains effective even if optional cleanup fails.
+				_ = cancelNotifications(ctx, tx)
+			}
 			value.WebhookURL = *patch.WebhookURL
 		}
 		next, err := store.Encode("settings", "main", value)
