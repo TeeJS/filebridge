@@ -1,12 +1,2 @@
 /bin/
-/data/
-/proof-data/
-/secrets/
-/ui/node_modules/
-/ui/dist/
-/worker/node_modules/
-/worker/.auth/
-*.db
-*.db-shm
-*.db-wal
-*.key
+/.local/

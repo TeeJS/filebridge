@@ -45,6 +45,10 @@ jobs:
         working-directory: v3
       - run: go vet ./internal/...
         working-directory: v3
+      - run: go test ./cmd/filebridge
+        working-directory: v3
+      - run: go build ./cmd/filebridge
+        working-directory: v3
       - run: node v3/tools/legacy-drive-fixtures.mjs
       - run: npm ci
         working-directory: v3/worker
@@ -54,3 +58,5 @@ jobs:
         working-directory: v3/worker
       - run: npm test
         working-directory: v3/worker
+        env:
+          DEBUG: pw:browser

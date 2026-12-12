@@ -1,0 +1,244 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/TeeJS/filebridge/v3/internal/api"
+	"github.com/TeeJS/filebridge/v3/internal/auth"
+	"github.com/TeeJS/filebridge/v3/internal/engine"
+	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/secrets"
+	"github.com/TeeJS/filebridge/v3/internal/store"
+	"github.com/TeeJS/filebridge/v3/internal/webui"
+)
+
+type rootFlags []string
+
+func (r *rootFlags) String() string         { return strings.Join(*r, ",") }
+func (r *rootFlags) Set(value string) error { *r = append(*r, value); return nil }
+func env(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+type options struct {
+	data, key, admin, listen, public, zone string
+	roots                                  rootFlags
+}
+
+func parse(command string, args []string) (options, error) {
+	var value options
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.StringVar(&value.data, "data-dir", env("FILEBRIDGE_DATA_DIR", ""), "Separate local 3.0 state directory (required)")
+	flags.StringVar(&value.key, "key-file", env("FILEBRIDGE_KEY_FILE", ""), "32-byte state key file outside the state directory (required)")
+	flags.StringVar(&value.admin, "admin-token-file", env("FILEBRIDGE_ADMIN_TOKEN_FILE", ""), "Management bearer file (defaults to DATA/admin.token)")
+	flags.StringVar(&value.listen, "listen", env("FILEBRIDGE_LISTEN", "127.0.0.1:17331"), "HTTP bind address; non-loopback requires an HTTPS public URL")
+	flags.StringVar(&value.public, "public-url", env("FILEBRIDGE_PUBLIC_URL", ""), "Canonical HTTPS URL through the reverse proxy")
+	flags.StringVar(&value.zone, "time-zone", env("FILEBRIDGE_TIME_ZONE", "America/Denver"), "IANA time zone")
+	flags.Var(&value.roots, "root", "Configured existing destination: id=absolute-path (repeatable)")
+	if err := flags.Parse(args); err != nil {
+		return value, err
+	}
+	if flags.NArg() != 0 {
+		return value, errors.New("unexpected positional arguments")
+	}
+	if value.data == "" || value.key == "" {
+		return value, errors.New("--data-dir and --key-file are required; use a separate 3.0 state directory")
+	}
+	var err error
+	value.data, err = filepath.Abs(value.data)
+	if err != nil {
+		return value, err
+	}
+	value.key, err = filepath.Abs(value.key)
+	if err != nil {
+		return value, err
+	}
+	if value.admin == "" {
+		value.admin = filepath.Join(value.data, "admin.token")
+	}
+	value.admin, err = filepath.Abs(value.admin)
+	if err != nil {
+		return value, err
+	}
+	if inside(value.data, value.key) || value.key == value.admin {
+		return value, errors.New("the encryption key must be separate from the state directory and management token")
+	}
+	base := strings.ToLower(filepath.Base(value.data))
+	if base == "filebridge" || base == "filebridge-dev" || base == "file-bridge" {
+		return value, errors.New("choose a new 3.0 directory, not a legacy FileBridge data directory")
+	}
+	for _, name := range []string{"jobs.json", "oauth.json"} {
+		if _, err := os.Lstat(filepath.Join(value.data, name)); err == nil {
+			return value, errors.New("legacy installation data found; initialization and serve are refused")
+		}
+	}
+	if value.zone == "Local" {
+		return value, errors.New("choose an explicit IANA time zone")
+	}
+	if _, err := time.LoadLocation(value.zone); err != nil {
+		return value, errors.New("invalid IANA time zone")
+	}
+	if value.public != "" {
+		u, err := url.Parse(value.public)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			return value, errors.New("--public-url must be an HTTPS origin without a path, credentials or query")
+		}
+		value.public = strings.TrimRight(value.public, "/")
+	}
+	return value, nil
+}
+func inside(parent, child string) bool {
+	relative, err := filepath.Rel(parent, child)
+	return err == nil && (relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))))
+}
+func configuredRoots(values rootFlags) ([]model.Root, error) {
+	out := []model.Root{}
+	for _, value := range values {
+		parts := strings.SplitN(value, "=", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" || !filepath.IsAbs(parts[1]) {
+			return nil, errors.New("use --root id=absolute-path for each existing destination")
+		}
+		out = append(out, model.Root{ID: parts[0], Label: parts[0], Path: parts[1]})
+	}
+	return out, nil
+}
+func initialize(ctx context.Context, value options) error {
+	for _, file := range []string{filepath.Join(value.data, "state.db"), value.key, value.admin} {
+		if _, err := os.Lstat(file); err == nil {
+			return errors.New("initialization refuses existing state or secrets; use serve with the existing paths")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	token, err := auth.GenerateToken()
+	if err != nil {
+		return err
+	}
+	if err = secrets.Create(value.key, key); err != nil {
+		return fmt.Errorf("create encryption key: %w", err)
+	}
+	if err = secrets.Create(value.admin, []byte(token+"\n")); err != nil {
+		return fmt.Errorf("create management file (new key retained): %w", err)
+	}
+	state, err := store.Open(ctx, value.data, key)
+	if err != nil {
+		return fmt.Errorf("initialize state (new secret files retained): %w", err)
+	}
+	defer state.Close()
+	fmt.Fprintln(os.Stdout, "Initialized separate FileBridge 3.0 state. Read the management token from the configured private file; it is never printed here.")
+	return nil
+}
+func serve(ctx context.Context, value options) error {
+	key, err := secrets.Read(value.key, 32)
+	if err != nil || len(key) != 32 {
+		return errors.New("the existing 32-byte encryption key could not be loaded; no key is generated during serve")
+	}
+	tokenBytes, err := secrets.Read(value.admin, 1024)
+	if err != nil {
+		return errors.New("the management token file could not be loaded")
+	}
+	token := strings.TrimSpace(string(tokenBytes))
+	if len(token) < 32 {
+		return errors.New("management token must contain at least 32 characters")
+	}
+	roots, err := configuredRoots(value.roots)
+	if err != nil {
+		return err
+	}
+	host, _, err := net.SplitHostPort(value.listen)
+	if err != nil {
+		return errors.New("--listen must use host:port")
+	}
+	ip := net.ParseIP(host)
+	if !(host == "localhost" || (ip != nil && ip.IsLoopback())) && value.public == "" {
+		return errors.New("non-loopback listening requires --public-url with an HTTPS reverse proxy")
+	}
+	state, err := store.Open(ctx, value.data, key)
+	if err != nil {
+		return err
+	}
+	defer state.Close()
+	for i := range key {
+		key[i] = 0
+	}
+	e, err := engine.New(ctx, state, engine.Options{ManagementToken: token, DataDirectory: value.data, TimeZone: value.zone, PublicURL: value.public, Roots: roots, SecretFiles: []string{value.key, value.admin}})
+	if err != nil {
+		return err
+	}
+	defer e.Close()
+	listener, err := net.Listen("tcp", value.listen)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err = e.Start(ctx); err != nil {
+		return err
+	}
+	server := &http.Server{Handler: api.New(e, webui.Files()), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	stopped := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			server.Shutdown(shutdown)
+		case <-stopped:
+		}
+	}()
+	defer close(stopped)
+	fmt.Fprintf(os.Stdout, "FileBridge %s listening at %s; schedules and runs belong to this engine process.\n", model.Version, listener.Addr().String())
+	err = server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+func run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: filebridge init|serve --data-dir PATH --key-file PATH [--root id=PATH]")
+	}
+	if args[0] == "version" {
+		fmt.Fprintln(os.Stdout, model.Version)
+		return nil
+	}
+	if args[0] != "init" && args[0] != "serve" {
+		return errors.New("choose init, serve or version")
+	}
+	value, err := parse(args[0], args[1:])
+	if err != nil {
+		return err
+	}
+	if args[0] == "init" {
+		return initialize(ctx, value)
+	}
+	return serve(ctx, value)
+}
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx, os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "FileBridge:", err)
+		os.Exit(1)
+	}
+}

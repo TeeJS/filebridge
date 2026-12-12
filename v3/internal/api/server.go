@@ -1,0 +1,492 @@
+// Package api exposes the engine's authority; handlers never manipulate a
+// destination, grant approval or execute a provider by an alternate code path.
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TeeJS/filebridge/v3/internal/auth"
+	"github.com/TeeJS/filebridge/v3/internal/drive"
+	"github.com/TeeJS/filebridge/v3/internal/engine"
+	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/store"
+)
+
+type Server struct {
+	Engine   *engine.Engine
+	UI       fs.FS
+	mu       sync.Mutex
+	failures map[string]attempts
+}
+type attempts struct {
+	Start time.Time
+	Count int
+}
+type principalKey struct{}
+type handler func(auth.Principal, *http.Request) (any, error)
+type ok struct {
+	OK bool `json:"ok"`
+}
+
+const callbackPath = "/api/v1/oauth/google/callback"
+const oauthCookie = "fb3_oauth_browser"
+
+func New(e *engine.Engine, ui fs.FS) http.Handler {
+	s := &Server{Engine: e, UI: ui, failures: map[string]attempts{}}
+	public := http.NewServeMux()
+	secured := http.NewServeMux()
+	public.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"status": "ok", "version": model.Version})
+	})
+	public.HandleFunc("GET "+callbackPath, s.oauthCallback)
+	secured.HandleFunc("GET /api/v1/events", s.events)
+	route := func(pattern string, fn handler) { secured.HandleFunc(pattern, s.endpoint(fn)) }
+	route("GET /api/v1/session", func(p auth.Principal, r *http.Request) (any, error) { return p.Session, nil })
+	route("GET /api/v1/config", func(p auth.Principal, r *http.Request) (any, error) { return e.Config(r.Context(), p) })
+	route("PATCH /api/v1/config", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.ConfigPatch
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.PatchConfig(r.Context(), p, input)
+	})
+	route("GET /api/v1/jobs", func(p auth.Principal, r *http.Request) (any, error) {
+		offset, limit := paging(r)
+		var filter *bool
+		if raw := r.URL.Query().Get("enabled"); raw != "" {
+			enabled, err := strconv.ParseBool(raw)
+			if err != nil {
+				return nil, invalid("enabled must be true or false")
+			}
+			filter = &enabled
+		}
+		return e.ListJobs(r.Context(), p, offset, limit, r.URL.Query().Get("provider"), filter)
+	})
+	route("GET /api/v1/jobs/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.GetJob(r.Context(), p, r.PathValue("id"))
+	})
+	route("POST /api/v1/jobs", func(p auth.Principal, r *http.Request) (any, error) {
+		var input model.JobDraft
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveJob(r.Context(), p, "", 0, input)
+	})
+	route("PUT /api/v1/jobs/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		var input struct {
+			ExpectedRevision int64          `json:"expectedRevision"`
+			Job              model.JobDraft `json:"job"`
+		}
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveJob(r.Context(), p, r.PathValue("id"), input.ExpectedRevision, input.Job)
+	})
+	route("DELETE /api/v1/jobs/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		var input struct {
+			ExpectedRevision int64 `json:"expectedRevision"`
+		}
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return ok{true}, e.DeleteJob(r.Context(), p, r.PathValue("id"), input.ExpectedRevision)
+	})
+	route("POST /api/v1/jobs/{id}/preview", func(p auth.Principal, r *http.Request) (any, error) {
+		var input model.PreviewRequest
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		return e.Preview(ctx, p, r.PathValue("id"), input)
+	})
+	route("GET /api/v1/previews/{id}/actions", func(p auth.Principal, r *http.Request) (any, error) {
+		offset, limit := paging(r)
+		return e.PreviewActions(r.Context(), p, r.PathValue("id"), offset, limit)
+	})
+	route("GET /api/v1/proposals", func(p auth.Principal, r *http.Request) (any, error) {
+		offset, limit := paging(r)
+		return e.ListProposals(r.Context(), p, r.URL.Query().Get("jobId"), r.URL.Query().Get("status"), offset, limit)
+	})
+	route("POST /api/v1/proposals/{id}/approve", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.DecideProposal(r.Context(), p, r.PathValue("id"), true)
+	})
+	route("POST /api/v1/proposals/{id}/reject", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.DecideProposal(r.Context(), p, r.PathValue("id"), false)
+	})
+	route("POST /api/v1/proposals/{id}/apply", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.ApplyProposal(r.Context(), p, r.PathValue("id"))
+	})
+	route("POST /api/v1/jobs/{id}/runs", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.RunRequest
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.RunJob(r.Context(), p, r.PathValue("id"), input)
+	})
+	route("GET /api/v1/runs", func(p auth.Principal, r *http.Request) (any, error) {
+		offset, limit := paging(r)
+		return e.ListRuns(r.Context(), p, r.URL.Query().Get("jobId"), r.URL.Query().Get("state"), offset, limit)
+	})
+	route("GET /api/v1/runs/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		offset, limit := paging(r)
+		return e.GetRun(r.Context(), p, r.PathValue("id"), offset, limit)
+	})
+	route("POST /api/v1/runs/{id}/cancel", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.CancelRun(r.Context(), p, r.PathValue("id"))
+	})
+	route("GET /api/v1/inbox", func(p auth.Principal, r *http.Request) (any, error) { return e.Inbox(r.Context(), p) })
+	route("GET /api/v1/accounts", func(p auth.Principal, r *http.Request) (any, error) { return e.Accounts(r.Context(), p) })
+	route("PUT /api/v1/accounts/google/config", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.GoogleConfigInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveGoogleConfig(r.Context(), p, input)
+	})
+	// Connect sets a browser correlation cookie; it is never API authentication.
+	secured.HandleFunc("POST /api/v1/accounts/google/connect", func(w http.ResponseWriter, r *http.Request) {
+		p := r.Context().Value(principalKey{}).(auth.Principal)
+		value, err := e.ConnectGoogle(r.Context(), p)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: value.BrowserBinding, Path: callbackPath, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 600})
+		writeJSON(w, 200, value)
+	})
+	route("DELETE /api/v1/accounts/google", func(p auth.Principal, r *http.Request) (any, error) {
+		return ok{true}, e.DisconnectGoogle(r.Context(), p)
+	})
+	route("GET /api/v1/rules", func(p auth.Principal, r *http.Request) (any, error) { return e.Rules(r.Context(), p) })
+	route("GET /api/v1/rules/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		definition, err := e.RuleDefinition(r.Context(), p, r.PathValue("id"))
+		return map[string]any{"definition": definition}, err
+	})
+	route("PUT /api/v1/rules/{id}", unavailable("Configure the browser worker before saving a site rule."))
+	route("POST /api/v1/accounts/web/{id}/login", unavailable("Interactive browser sign-in is not available in this build yet."))
+	route("GET /api/v1/credentials", func(p auth.Principal, r *http.Request) (any, error) { return e.Credentials(r.Context(), p) })
+	route("POST /api/v1/credentials", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.CredentialDraft
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.CreateCredential(r.Context(), p, input)
+	})
+	route("DELETE /api/v1/credentials/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		return ok{true}, e.RevokeCredential(r.Context(), p, r.PathValue("id"))
+	})
+	route("POST /api/v1/notifications/test", unavailable("Notification delivery is not configured in this build yet."))
+	secured.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, store.ErrNotFound) })
+	public.Handle("/api/", s.authenticate(secured))
+	public.HandleFunc("/", s.ui)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Cache-Control", "no-store")
+		defer func() {
+			if recover() != nil {
+				writeError(w, errors.New("request failed"))
+			}
+		}()
+		public.ServeHTTP(w, r)
+	})
+}
+func unavailable(message string) handler {
+	return func(p auth.Principal, r *http.Request) (any, error) {
+		if p.Role != "admin" {
+			return nil, auth.ErrForbidden
+		}
+		return nil, &engine.Error{Code: "unavailable", Message: message}
+	}
+}
+func invalid(message string) error { return &engine.Error{Code: "validation", Message: message} }
+func decode(r *http.Request, value any) error {
+	data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	if err != nil || len(data) > 1<<20 {
+		return invalid("Requests must be valid JSON of at most 1 MiB.")
+	}
+	reader := json.NewDecoder(bytes.NewReader(data))
+	reader.DisallowUnknownFields()
+	if err := reader.Decode(value); err != nil {
+		return invalid("Use a valid JSON request with the documented fields.")
+	}
+	var extra any
+	if err := reader.Decode(&extra); err != io.EOF {
+		return invalid("Send one JSON object only.")
+	}
+	return nil
+}
+func paging(r *http.Request) (int, int) {
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	return offset, limit
+}
+func makePage[T any](items []T, offset, limit int) model.Page[T] {
+	total := len(items)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return model.Page[T]{Items: items[offset:end], Offset: offset, Limit: limit, Total: total}
+}
+func (s *Server) endpoint(fn handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := r.Context().Value(principalKey{}).(auth.Principal)
+		value, err := fn(p, r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, value)
+	}
+}
+func (s *Server) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" && r.Method != "HEAD" {
+			if !s.sameOrigin(r) {
+				writeError(w, auth.ErrForbidden)
+				return
+			}
+		}
+		if len(r.Header.Get("Authorization")) > 1024 {
+			writeError(w, auth.ErrUnauthorized)
+			return
+		}
+		p, err := s.Engine.Auth.Authenticate(r.Context(), r.Header.Get("Authorization"))
+		if err != nil {
+			if s.failed(r.RemoteAddr) {
+				writeJSON(w, 429, map[string]any{"error": map[string]string{"code": "rate_limited", "message": "Too many invalid sign-ins. Wait one minute before retrying."}})
+				return
+			}
+			writeError(w, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+	})
+}
+func (s *Server) sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	expected := s.Engine.Options.PublicURL
+	if expected == "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		expected = scheme + "://" + r.Host
+	}
+	canonical, err := url.Parse(expected)
+	return err == nil && strings.EqualFold(u.Scheme, canonical.Scheme) && strings.EqualFold(u.Host, canonical.Host)
+}
+func (s *Server) failed(remote string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		host = remote
+	}
+	now := time.Now()
+	for key, value := range s.failures {
+		if now.Sub(value.Start) > time.Minute {
+			delete(s.failures, key)
+		}
+	}
+	if len(s.failures) > 2048 {
+		s.failures = map[string]attempts{}
+	}
+	entry := s.failures[host]
+	if entry.Start.IsZero() || now.Sub(entry.Start) > time.Minute {
+		entry = attempts{Start: now}
+	}
+	entry.Count++
+	s.failures[host] = entry
+	return entry.Count > 20
+}
+func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("error") != "" {
+		writeError(w, invalid("Google sign-in was cancelled or declined. Start a new request in Accounts."))
+		return
+	}
+	cookie, err := r.Cookie(oauthCookie)
+	if err != nil {
+		writeError(w, invalid("Return in the browser that started Google sign-in."))
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Path: callbackPath, Value: "", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	if err = s.Engine.CompleteGoogle(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"), cookie.Value); err != nil {
+		writeError(w, err)
+		return
+	}
+	http.Redirect(w, r, "/accounts?connected=google", http.StatusSeeOther)
+}
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	p := r.Context().Value(principalKey{}).(auth.Principal)
+	allowed := false
+	for _, scope := range []string{"jobs:read", "runs:read", "proposals:read", "accounts:read"} {
+		allowed = allowed || p.HasScope(scope)
+	}
+	if !allowed {
+		writeError(w, auth.ErrForbidden)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, &engine.Error{Code: "unavailable", Message: "This connection does not support event streaming."})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	changes, unsubscribe := s.Engine.Events.Subscribe()
+	defer unsubscribe()
+	w.WriteHeader(200)
+	fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			if _, err := s.Engine.Auth.Revalidate(r.Context(), p); err != nil {
+				return
+			}
+			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case change, open := <-changes:
+			if !open {
+				return
+			}
+			if !s.Engine.EventVisible(r.Context(), p, change) {
+				continue
+			}
+			data, _ := json.Marshal(change)
+			if _, err := fmt.Fprintf(w, "event: changed\ndata: %s\n\n", data); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" && r.Method != "HEAD" {
+		writeError(w, store.ErrNotFound)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/mcp") {
+		writeError(w, store.ErrNotFound)
+		return
+	}
+	if s.UI == nil {
+		http.Error(w, "Build the FileBridge UI before starting the engine.", 503)
+		return
+	}
+	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if name == "" {
+		name = "index.html"
+	}
+	if !fs.ValidPath(name) {
+		writeError(w, store.ErrNotFound)
+		return
+	}
+	info, err := fs.Stat(s.UI, name)
+	if err != nil || info.IsDir() {
+		name = "index.html"
+	}
+	if strings.Contains(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	http.ServeFileFS(w, r, s.UI, name)
+}
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(value)
+}
+func writeError(w http.ResponseWriter, err error) {
+	status, code, message := 500, "internal", "The request could not be completed. Check the engine status and retry."
+	var fields map[string]string
+	var service *engine.Error
+	var provider *drive.Error
+	switch {
+	case errors.Is(err, auth.ErrUnauthorized):
+		status, code, message = 401, "unauthorized", auth.ErrUnauthorized.Error()
+	case errors.Is(err, auth.ErrForbidden):
+		status, code, message = 403, "forbidden", auth.ErrForbidden.Error()
+	case errors.Is(err, store.ErrNotFound):
+		status, code, message = 404, "not_found", "The requested item was not found."
+	case errors.Is(err, store.ErrConflict):
+		status, code, message = 409, "revision_conflict", store.ErrConflict.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		status, code, message = 504, "unavailable", "The request timed out. Retry with the same request ID."
+	case errors.As(err, &service):
+		code, message, fields = service.Code, service.Message, service.Fields
+		status = statusFor(code)
+	case errors.As(err, &provider):
+		code, message = provider.Code, provider.Message
+		status = statusFor(code)
+	}
+	value := struct {
+		Error struct {
+			Code    string            `json:"code"`
+			Message string            `json:"message"`
+			Fields  map[string]string `json:"fields,omitempty"`
+		} `json:"error"`
+	}{}
+	value.Error.Code = code
+	value.Error.Message = message
+	value.Error.Fields = fields
+	writeJSON(w, status, value)
+}
+func statusFor(code string) int {
+	switch code {
+	case "validation":
+		return 400
+	case "forbidden":
+		return 403
+	case "not_found":
+		return 404
+	case "revision_conflict", "stale_proposal", "needs_login":
+		return 409
+	case "unavailable":
+		return 503
+	default:
+		return 500
+	}
+}

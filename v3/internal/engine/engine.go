@@ -35,6 +35,7 @@ func validation(fields map[string]string) error {
 type Options struct {
 	ManagementToken, DataDirectory, TimeZone, WorkerURL, PublicURL string
 	Roots                                                          []model.Root
+	SecretFiles                                                    []string
 	GoogleHTTP                                                     *http.Client
 	DriveSource                                                    drive.Source
 }
@@ -120,6 +121,11 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 		root.Path = absolute
 		if overlaps(canonicalPath(absolute), canonicalPath(options.DataDirectory)) {
 			return nil, errors.New("destination roots must not contain or sit inside the engine state directory")
+		}
+		for _, secret := range options.SecretFiles {
+			if overlaps(canonicalPath(absolute), canonicalPath(secret)) {
+				return nil, errors.New("destination roots must not contain secret files")
+			}
 		}
 		for _, other := range e.roots {
 			if overlaps(canonicalPath(absolute), canonicalPath(other.view.Path)) {
@@ -316,7 +322,11 @@ func (e *Engine) GetJob(ctx context.Context, p auth.Principal, id string) (model
 	if err != nil {
 		return model.Job{}, err
 	}
-	return e.jobView(p, saved.View), nil
+	view, err := e.latestRun(ctx, saved.View)
+	if err != nil {
+		return model.Job{}, err
+	}
+	return e.jobView(p, view), nil
 }
 func (e *Engine) jobView(p auth.Principal, job model.Job) model.Job {
 	if p.Role != "admin" {
@@ -346,7 +356,7 @@ func page[T any](values []T, offset, limit int) model.Page[T] {
 	}
 	return model.Page[T]{Items: values[offset:end], Total: total, Offset: offset, Limit: limit}
 }
-func (e *Engine) ListJobs(ctx context.Context, p auth.Principal, offset, limit int, provider string) (model.Page[model.Job], error) {
+func (e *Engine) ListJobs(ctx context.Context, p auth.Principal, offset, limit int, provider string, enabledFilter ...*bool) (model.Page[model.Job], error) {
 	if err := e.requireList(ctx, p, "jobs:read", ""); err != nil {
 		return model.Page[model.Job]{}, err
 	}
@@ -366,9 +376,20 @@ func (e *Engine) ListJobs(ctx context.Context, p auth.Principal, offset, limit i
 		if !p.Can("jobs:read", saved.View.ID) || (provider != "" && saved.View.Provider != provider) {
 			continue
 		}
+		if len(enabledFilter) > 0 && enabledFilter[0] != nil && saved.View.Enabled != *enabledFilter[0] {
+			continue
+		}
 		views = append(views, e.jobView(p, saved.View))
 	}
-	return page(views, offset, limit), nil
+	result := page(views, offset, limit)
+	for i := range result.Items {
+		view, err := e.latestRun(ctx, result.Items[i])
+		if err != nil {
+			return model.Page[model.Job]{}, err
+		}
+		result.Items[i] = view
+	}
+	return result, nil
 }
 func (e *Engine) SaveJob(ctx context.Context, p auth.Principal, id string, expected int64, draft model.JobDraft) (model.Job, error) {
 	if err := e.admin(ctx, p); err != nil {
