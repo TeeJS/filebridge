@@ -1,0 +1,99 @@
+{
+  "note": "Pure-function cases for the web provider, written by hand from web.js and test.js:1116-1177 at e818079. Not produced by running 2.0.1; verify against it on DELL first. Path results use '/' here; 2.0.1 joins with the platform separator.",
+  "baseRule": {
+    "site": "demo",
+    "name": "Demo",
+    "match": ["demo-drops.example"],
+    "sources": [ { "id": "drops", "mode": "sequential", "pattern": "/drops/drop-{n}" } ],
+    "collection": { "itemSel": "a[href*='/product/']" },
+    "item": { "downloadClickText": "download files" },
+    "delayMs": 3000
+  },
+  "validateRule": [
+    { "name": "base rule", "patch": {}, "valid": true },
+    { "name": "not an object", "rule": null, "valid": false },
+    { "name": "bad site id", "patch": { "site": "Bad Site!" }, "valid": false },
+    { "name": "empty match list", "patch": { "match": [] }, "valid": false },
+    { "name": "match with spaces", "patch": { "match": ["no spaces here!"] }, "valid": false },
+    { "name": "match as a single string", "patch": { "match": "demo-drops.example" }, "valid": true },
+    { "name": "sequential without {n}", "patch": { "sources": [ { "id": "x", "mode": "sequential" } ] }, "valid": false },
+    { "name": "listing without collectionHrefIncludes", "patch": { "sources": [ { "id": "x", "mode": "listing" } ] }, "valid": false },
+    { "name": "listing with collectionHrefIncludes", "patch": { "sources": [ { "id": "x", "mode": "listing", "collectionHrefIncludes": "/release/" } ] }, "valid": true },
+    { "name": "unknown source mode", "patch": { "sources": [ { "id": "x", "mode": "feed" } ] }, "valid": false },
+    { "name": "no sources", "patch": { "sources": [] }, "valid": false },
+    { "name": "item without downloadClickText", "patch": { "item": {} }, "valid": false },
+    { "name": "two click steps", "patch": { "item": { "downloadClickText": ["open menu", "download"] } }, "valid": true },
+    { "name": "last step is a list", "patch": { "item": { "downloadClickText": ["download files", ["pdf", "stl", "media package"]] } }, "valid": true },
+    { "name": "empty step list", "patch": { "item": { "downloadClickText": [] } }, "valid": false },
+    { "name": "list before the last step", "patch": { "item": { "downloadClickText": [["a"], "b"] } }, "valid": false },
+    { "name": "empty last list", "patch": { "item": { "downloadClickText": ["a", []] } }, "valid": false },
+    { "name": "downloadAllSel string", "patch": { "item": { "downloadClickText": "open", "downloadAllSel": "[class*=Row]" } }, "valid": true },
+    { "name": "downloadAllSel not a string", "patch": { "item": { "downloadClickText": "open", "downloadAllSel": 42 } }, "valid": false },
+    { "name": "selfItem replaces itemSel", "patch": { "collection": { "selfItem": true } }, "valid": true },
+    { "name": "collection with neither", "patch": { "collection": {} }, "valid": false },
+    { "name": "delayMs too small", "patch": { "delayMs": 100 }, "valid": false },
+    { "name": "delayMs minimum", "patch": { "delayMs": 500 }, "valid": true }
+  ],
+  "findRule": [
+    { "url": "https://demo-drops.example/anything", "matches": true },
+    { "url": "https://platform.demo-drops.example/drops", "matches": true },
+    { "url": "https://DEMO-DROPS.example/x", "matches": true },
+    { "url": "https://evil-demo-drops.example/x", "matches": false },
+    { "url": "https://other.example/", "matches": false },
+    { "url": "not a url", "matches": false }
+  ],
+  "sanitizeName": [
+    { "in": "3D City Frames: Pamplona?", "out": "3D City Frames Pamplona" },
+    { "in": "<>:\"/\\|?*", "out": "unnamed" },
+    { "in": "  two   spaces  ", "out": "two spaces" },
+    { "in": "trailing dots...", "out": "trailing dots" },
+    { "in": "", "out": "unnamed" }
+  ],
+  "sanitizeNameLength": { "inLength": 200, "inChar": "a", "outLength": 120 },
+  "itemDir": [
+    { "pattern": "{collection}\\{item}", "parts": { "collection": "drop-360", "item": "City: Frames" }, "out": "drop-360/City Frames" },
+    { "pattern": "{collection}/{item}", "parts": { "collection": "drop-360", "item": "City: Frames" }, "out": "drop-360/City Frames" },
+    { "pattern": "{yyyy}-{mm}/{item}", "parts": { "item": "X" }, "when": "2026-08-30", "out": "2026-08/X" },
+    { "pattern": "", "parts": { "item": "Solo" }, "out": "Solo" },
+    { "pattern": "{site}/{collection}/{item}", "parts": { "site": "demo", "collection": "c1", "item": "i1" }, "out": "demo/c1/i1" }
+  ],
+  "numbersFromHrefs": [
+    {
+      "pattern": "/drops/drop-{n}",
+      "hrefs": [
+        "https://x.example/drops/drop-360",
+        "https://x.example/drops/drop-359?ref=1",
+        "https://x.example/drops/drop-12#top",
+        "https://x.example/drops/drop-abc",
+        "https://x.example/drops/drop-360/extra"
+      ],
+      "out": [360, 359, 12]
+    }
+  ],
+  "sequentialIds": [
+    { "pattern": "/drops/drop-{n}", "numbers": [359, 360, 360, 12], "out": ["/drops/drop-360", "/drops/drop-359", "/drops/drop-12"] },
+    { "pattern": "/drops/drop-{n}", "numbers": [0, -1, 5], "out": ["/drops/drop-5"] }
+  ],
+  "planCollections": [
+    { "name": "cap digs past seen newest", "ids": ["drop-360", "drop-359", "drop-358", "drop-357", "drop-356", "drop-355"], "seen": ["drop-360", "drop-359"], "cap": 2, "out": ["drop-358", "drop-357"] },
+    { "name": "cap on an empty ledger", "ids": ["drop-360", "drop-359", "drop-358"], "seen": [], "cap": 2, "out": ["drop-360", "drop-359"] },
+    { "name": "all", "ids": ["drop-360", "drop-359"], "seen": ["drop-360"], "cap": "all", "out": ["drop-359"] },
+    { "name": "cap 0", "ids": ["drop-360"], "seen": [], "cap": 0, "out": [] },
+    { "name": "cap absent means no limit in this function (the job default of 4 is applied by the caller)", "ids": ["a", "b", "c", "d", "e"], "seen": [], "cap": null, "out": ["a", "b", "c", "d", "e"] }
+  ],
+  "collectionKey": [
+    { "source": "drops", "collection": "drop-360", "out": "drops:drop-360" }
+  ],
+  "validateWebJob": [
+    { "job": { "name": "w", "url": "https://demo-drops.example/drops", "dest": "<abs>" }, "valid": true },
+    { "job": { "name": "", "url": "https://demo-drops.example/drops", "dest": "<abs>" }, "valid": false },
+    { "job": { "name": "w", "url": "https://unmatched.example/x", "dest": "<abs>" }, "valid": false },
+    { "job": { "name": "w", "url": "ftp://demo-drops.example/", "dest": "<abs>" }, "valid": false },
+    { "job": { "name": "w", "url": "http://demo-drops.example/", "dest": "<abs>" }, "valid": false },
+    { "job": { "name": "w", "url": "https://demo-drops.example/", "dest": "relative" }, "valid": false },
+    { "job": { "name": "w", "url": "https://demo-drops.example/", "dest": "<abs>", "backfill": 1.5 }, "valid": false },
+    { "job": { "name": "w", "url": "https://demo-drops.example/", "dest": "<abs>", "backfill": "all" }, "valid": true },
+    { "job": { "name": "w", "url": "https://demo-drops.example/", "dest": "<abs>", "backfill": 0 }, "valid": true }
+  ],
+  "validateWebJobNote": "\"<abs>\" stands for an absolute path on the test platform."
+}
