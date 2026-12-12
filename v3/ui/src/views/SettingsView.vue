@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { errorMessage } from '../api/client'
+import { errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { AgentCredential, CredentialDraft, SiteRule } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -41,8 +41,48 @@ const editingRule = ref<SiteRule | null>(null)
 const ruleText = ref('')
 const ruleError = ref('')
 
-async function editRule(rule: SiteRule): Promise<void> {
+/** True while the form is for a rule that does not exist yet. */
+const addingRule = ref(false)
+const newRuleId = ref('')
+/** Parts of the definition the engine refused, as it names them. */
+const ruleFields = ref<string[]>([])
+const ruleFormOpen = computed(() => addingRule.value || editingRule.value !== null)
+
+// The engine's own rule for an ID. "google" is the Drive account and can never be a site rule.
+const RULE_ID = /^[a-z0-9][a-z0-9-]{1,39}$/
+
+/**
+ * The shape of a rule with nothing filled in. It is deliberately not usable as it
+ * stands: every address, host and selector is empty, and the engine refuses it until
+ * the owner has entered the real ones for the site.
+ */
+const RULE_TEMPLATE = {
+  protocol: 1,
+  name: '',
+  hosts: [],
+  auth: { loginUrl: '', signedInSelector: '', loggedOutUrlIncludes: [], hosts: [] },
+  listing: { itemSelector: '' },
+  item: { prepare: [], download: { by: 'role', role: 'link', name: '' } },
+  pathPattern: '{site}/{yyyy}-{mm}/{item}',
+  downloadHosts: [],
+}
+
+function closeRuleForm(): void {
+  addingRule.value = false
+  editingRule.value = null
   ruleError.value = ''
+  ruleFields.value = []
+}
+
+function addRule(): void {
+  closeRuleForm()
+  newRuleId.value = ''
+  ruleText.value = JSON.stringify(RULE_TEMPLATE, null, 2)
+  addingRule.value = true
+}
+
+async function editRule(rule: SiteRule): Promise<void> {
+  closeRuleForm()
   await run(async () => {
     const loaded = await api.ruleDefinition(rule.id)
     ruleText.value = JSON.stringify(loaded.definition, null, 2)
@@ -50,10 +90,29 @@ async function editRule(rule: SiteRule): Promise<void> {
   })
 }
 
+function newRuleIdProblem(id: string): string {
+  if (!RULE_ID.test(id)) {
+    return 'Use 2 to 40 characters: lower-case letters, digits and hyphens, starting with a letter or digit.'
+  }
+  if (id === 'google') return '“google” is reserved for the Google Drive account.'
+  if (rules.value.some((rule) => rule.id === id)) return 'A rule with this ID already exists. Edit that rule instead.'
+  return ''
+}
+
 async function saveRule(): Promise<void> {
   const rule = editingRule.value
-  if (!rule) return
+  const adding = addingRule.value
+  if (!rule && !adding) return
   ruleError.value = ''
+  ruleFields.value = []
+  const ruleId = rule ? rule.id : newRuleId.value.trim()
+  if (!rule) {
+    const problem = newRuleIdProblem(ruleId)
+    if (problem !== '') {
+      ruleError.value = `${problem} Nothing was saved.`
+      return
+    }
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(ruleText.value)
@@ -65,14 +124,36 @@ async function saveRule(): Promise<void> {
     ruleError.value = 'A rule must be a JSON object. Nothing was saved.'
     return
   }
-  const definition: object = parsed
+  // The ID is fixed by the field above (or by the rule being edited), never by the text.
+  const written = (parsed as { id?: unknown }).id
+  if (written !== undefined && written !== '' && written !== ruleId) {
+    ruleError.value = `The definition's "id" must be "${ruleId}" or left out. Nothing was saved.`
+    return
+  }
+  const definition: object = { ...parsed, id: ruleId }
   await run(async () => {
-    const saved = await api.saveRule(rule.id, definition)
+    let saved: SiteRule
+    try {
+      saved = await api.saveRule(ruleId, definition)
+    } catch (err) {
+      // Shown beside the editor, with the parts the engine refused; nothing was saved.
+      ruleError.value = `${errorMessage(err)} Nothing was saved.`
+      ruleFields.value = Object.keys(errorFields(err))
+        .map((field) => field.replace(/^definition\.?/, ''))
+        .filter((field) => field !== '')
+        .sort()
+      return
+    }
     await loadLists()
     if (saved.valid) {
-      editingRule.value = null
-      notice.value = `Rule “${saved.name}” saved.`
+      closeRuleForm()
+      notice.value = adding
+        ? `Rule “${saved.name}” added. Sign in to the site from Accounts before using it in a job.`
+        : `Rule “${saved.name}” saved.`
     } else {
+      // It exists now, so further changes are edits of that rule.
+      addingRule.value = false
+      editingRule.value = saved
       ruleError.value = saved.message ?? 'The rule was saved but is not valid.'
     }
   })
@@ -329,7 +410,8 @@ onMounted(() => {
           v-if="rules.length === 0"
           class="sub"
         >
-          No site rules are installed.
+          No site rules yet. A site rule tells FileBridge how to find and download items on one web site; web
+          jobs need one.
         </div>
         <dl
           v-else
@@ -359,14 +441,46 @@ onMounted(() => {
             </dd>
           </template>
         </dl>
+        <div
+          v-if="canWrite && !ruleFormOpen"
+          class="actions"
+          style="margin-top: 1rem"
+        >
+          <button
+            type="button"
+            :disabled="busy"
+            @click="addRule"
+          >
+            Add site rule
+          </button>
+        </div>
         <form
-          v-if="editingRule"
+          v-if="canWrite && ruleFormOpen"
           class="form"
           style="margin-top: 1rem; max-width: none"
+          autocomplete="off"
           @submit.prevent="saveRule"
         >
+          <div
+            v-if="addingRule"
+            class="field"
+          >
+            <label for="rule-id">Rule ID</label>
+            <input
+              id="rule-id"
+              v-model="newRuleId"
+              type="text"
+              required
+              maxlength="40"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              style="max-width: 24rem"
+            >
+            <span class="hint">2 to 40 lower-case letters, digits and hyphens, for example the site's short name. It cannot be changed later and is also the ID of the site's account.</span>
+          </div>
           <div class="field">
-            <label for="rule-text">Definition of {{ editingRule.name }} (JSON)</label>
+            <label for="rule-text">{{ editingRule ? `Definition of ${editingRule.name} (JSON)` : 'Definition (JSON)' }}</label>
             <textarea
               id="rule-text"
               v-model="ruleText"
@@ -374,12 +488,20 @@ onMounted(() => {
               spellcheck="false"
               style="min-height: 22rem"
             />
+            <span
+              v-if="addingRule"
+              class="hint"
+            >This is an empty outline, not a working rule: fill in the site's own name, hosts, sign-in page and selectors. Leave out "id"; the Rule ID above is used.</span>
             <span class="hint">The engine checks the rule before saving. A rule describes pages and links only; it cannot contain code.</span>
             <span
               v-if="ruleError"
               class="error"
               role="alert"
             >{{ ruleError }}</span>
+            <span
+              v-if="ruleFields.length > 0"
+              class="error"
+            >Check: {{ ruleFields.join(', ') }}</span>
           </div>
           <div class="actions">
             <button
@@ -387,12 +509,12 @@ onMounted(() => {
               class="primary"
               :disabled="busy"
             >
-              Save rule
+              {{ addingRule ? 'Add rule' : 'Save rule' }}
             </button>
             <button
               type="button"
               :disabled="busy"
-              @click="editingRule = null"
+              @click="closeRuleForm"
             >
               Close without saving
             </button>
