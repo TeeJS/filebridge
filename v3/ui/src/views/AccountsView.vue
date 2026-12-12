@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { errorFields, errorMessage } from '../api/client'
+import { ApiFailure, errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Account } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { formatDateTime } from '../lib/format'
 import { googleFailure } from '../lib/googleResult'
 import type { Tone } from '../lib/format'
-import { data, scheduleRefresh } from '../stores/data'
+import { data, refresh, scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
 
 const route = useRoute()
@@ -18,6 +18,8 @@ const error = ref('')
 /** The outcome of a Google sign-in that returned to this tab; cleared by the next action. */
 const googleError = ref(googleFailure(route.query.googleError) ?? '')
 const notice = ref(googleError.value === '' && route.query.connected === 'google' ? 'Google Drive is connected.' : '')
+/** A change that was made here but that Google did not confirm on its side. */
+const warning = ref('')
 const busy = ref(false)
 const confirmDisconnect = ref(false)
 /** A sign-in page the engine has prepared; shown as a link so the browser does not block it. */
@@ -68,6 +70,7 @@ async function run(work: () => Promise<void>): Promise<void> {
   busy.value = true
   error.value = ''
   notice.value = ''
+  warning.value = ''
   googleError.value = ''
   try {
     await work()
@@ -80,18 +83,36 @@ async function run(work: () => Promise<void>): Promise<void> {
   }
 }
 
+/**
+ * The engine answers "unavailable" when it made the change here but Google did not
+ * confirm that its side was withdrawn. That is a warning about a finished change, not
+ * a failure, but only if a fresh read shows the change really happened.
+ */
+function unconfirmed(err: unknown): string {
+  return err instanceof ApiFailure && err.code === 'unavailable' ? err.message : ''
+}
+
 function saveGoogle(): Promise<void> {
   googleFields.value = {}
   googleSaved.value = false
   return run(async () => {
-    const saved = await api.saveGoogleConfig({
-      clientId: google.clientId.trim(),
-      clientSecret: google.clientSecret,
-      redirectUrl: google.redirectUrl.trim(),
-    })
+    const clientId = google.clientId.trim()
+    try {
+      const saved = await api.saveGoogleConfig({
+        clientId,
+        clientSecret: google.clientSecret,
+        redirectUrl: google.redirectUrl.trim(),
+      })
+      google.clientId = saved.clientId
+      google.redirectUrl = saved.redirectUrl
+    } catch (err) {
+      const message = unconfirmed(err)
+      if (message === '') throw err
+      await Promise.all([refresh(), load()])
+      if (data.config?.google.clientId !== clientId) throw err
+      warning.value = message
+    }
     google.clientSecret = ''
-    google.clientId = saved.clientId
-    google.redirectUrl = saved.redirectUrl
     googleSaved.value = true
   })
 }
@@ -112,7 +133,17 @@ function startWebLogin(account: Account): Promise<void> {
 
 async function disconnectGoogle(): Promise<void> {
   await run(async () => {
-    await api.disconnectGoogle()
+    try {
+      await api.disconnectGoogle()
+    } catch (err) {
+      const message = unconfirmed(err)
+      if (message === '') throw err
+      await load()
+      const account = accounts.value?.find((item) => item.id === 'google')
+      if (!account || account.state === 'connected' || account.state === 'needs_login') throw err
+      warning.value = message
+      return
+    }
     notice.value = 'Google Drive is disconnected.'
   })
   confirmDisconnect.value = false
@@ -143,6 +174,13 @@ onMounted(() => {
       role="status"
     >
       {{ notice }}
+    </div>
+    <div
+      v-if="warning"
+      class="notice warn"
+      role="alert"
+    >
+      {{ warning }}
     </div>
     <div
       v-if="googleError"
