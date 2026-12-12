@@ -317,8 +317,11 @@ func run(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stdout, model.Version)
 		return nil
 	}
+	if args[0] == "health" {
+		return checkHealth(ctx, args[1:])
+	}
 	if args[0] != "init" && args[0] != "serve" && args[0] != "root-enroll" && args[0] != "root-reenroll" && args[0] != "state-backup" && args[0] != "state-verify" && args[0] != "state-restore" {
-		return errors.New("choose init, serve, root-enroll, root-reenroll, state-backup, state-verify, state-restore or version")
+		return errors.New("choose init, serve, root-enroll, root-reenroll, state-backup, state-verify, state-restore, health or version")
 	}
 	value, err := parse(args[0], args[1:])
 	if err != nil {
