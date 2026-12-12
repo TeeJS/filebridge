@@ -47,6 +47,9 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		return model.Run{}, err
 	}
 	jobID := saved.View.JobID
+	if saved.Scheduled && p.Role != "admin" && p.Role != "system" {
+		return model.Run{}, auth.ErrForbidden
+	}
 	if err = e.require(ctx, p, "jobs:run", jobID); err != nil {
 		return model.Run{}, err
 	}
@@ -86,7 +89,10 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		if err = proposalCurrent(ctx, tx, saved); err != nil {
 			return err
 		}
-		if saved.Scheduled {
+		if saved.Scheduled && current.Role != "admin" && current.Role != "system" {
+			return auth.ErrForbidden
+		}
+		if saved.Scheduled && current.Role == "system" {
 			if err = e.scheduleAllowedTx(ctx, tx, jobID, saved.View.ExpectedRevision, true); err != nil {
 				return err
 			}
@@ -153,11 +159,14 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 			trigger = "manual"
 		}
 		runPrincipal := current
-		if saved.Scheduled {
+		if saved.Scheduled && current.Role == "system" {
 			trigger, runPrincipal = "schedule", e.Auth.Scheduler(jobID)
 		}
 		result = model.Run{ID: model.ID(), JobID: jobID, JobName: job.View.Name, Revision: job.View.Revision, State: "queued", Trigger: trigger, ProposalID: id, CreatedAt: time.Now().UTC(), Warnings: []string{}}
 		run := runRecord{View: result, Principal: runPrincipal, AuthorizationExpiresAt: saved.View.ExpiresAt, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
+		if maxQueueAge := time.Now().Add(30 * time.Minute); run.AuthorizationExpiresAt.After(maxQueueAge) {
+			run.AuthorizationExpiresAt = maxQueueAge
+		}
 		nextRun, err := store.Encode("run", result.ID, run)
 		if err != nil {
 			return err
@@ -397,9 +406,10 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Unlock()
 		return err
 	}
-	e.wg.Add(2)
+	e.wg.Add(3)
 	go func() { defer e.wg.Done(); e.loop(runtimeCtx) }()
 	go func() { defer e.wg.Done(); e.scheduleLoop(runtimeCtx) }()
+	go func() { defer e.wg.Done(); e.scheduleClaimsLoop(runtimeCtx) }()
 	return nil
 }
 func (e *Engine) Stop() {

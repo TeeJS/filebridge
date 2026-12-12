@@ -13,3 +13,5 @@ Compared the committed Jobs reference with the rebuilt UI in IAB at 1487×1058 a
 | Authentication | Reload signs out; callback success/error cards are visible while signed out and provide return-to-original-tab guidance. |
 
 Copy differences are state-driven: `QA Drive draft`, `Google Drive · Disabled`, `pilot/QA/{yyyy}/{mm}`, `Manual`, `Never run`, and `Owner` replace the reference's sample subscriptions, completed run and Unraid label. Footer copy matches. This records the checked development slice; real provider, interactive login, active-run and approval-state QA remain release gates.
+
+Credential controls were checked in IAB after the scope change: All jobs starts unchecked; name/scopes alone leave Create disabled; selecting a job enables Create; explicit All jobs disables job selection. The owner-Drive preview disclosure appears with propose scope. No credential was created. Reload discarded the form and signed out; the disposable QA server was stopped.

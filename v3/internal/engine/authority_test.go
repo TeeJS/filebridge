@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
 	"github.com/TeeJS/filebridge/v3/internal/model"
@@ -171,4 +172,65 @@ func TestPreviewFairnessReservesOwnerCapacity(t *testing.T) {
 		t.Fatal("owner slot unavailable", err)
 	}
 	release()
+}
+
+func TestScheduledApprovalCannotLaunderAgentAndOwnerCanApplyWhilePaused(t *testing.T) {
+	e, owner, job, anchor := scheduledJob(t, false)
+	ctx := context.Background()
+	if err := e.scheduleTick(ctx, anchor.Add(61*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	proposals, err := e.ListProposals(ctx, owner, job.ID, "pending", 0, 50)
+	if err != nil || len(proposals.Items) != 1 {
+		t.Fatal("scheduled proposal missing", err)
+	}
+	proposal := proposals.Items[0]
+	if time.Until(proposal.ExpiresAt) < 6*24*time.Hour {
+		t.Fatal("scheduled review expires before owner can return")
+	}
+	if _, err = e.DecideProposal(ctx, owner, proposal.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := testAgent(t, e, job.ID, "Agent")
+	if _, err = e.ApplyProposal(ctx, agent, proposal.ID); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatal("agent applied using scheduler authority", err)
+	}
+	paused := true
+	if _, err = e.PatchConfig(ctx, owner, ConfigPatch{SchedulesPaused: &paused}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.ApplyProposal(ctx, owner, proposal.ID)
+	if err != nil || run.Trigger != "manual" {
+		t.Fatal("owner apply while paused failed", err)
+	}
+	row, _ := e.State.Get(ctx, "run", run.ID)
+	saved, _ := store.Decode[runRecord](row)
+	if saved.Principal.Role != "admin" || time.Until(saved.AuthorizationExpiresAt) > 31*time.Minute {
+		t.Fatal("owner attribution or queue expiry wrong")
+	}
+}
+func TestScheduledProviderSlotIsIndependentOfAgentAndOwnerSlots(t *testing.T) {
+	e, owner, job, _ := setupRun(t, true)
+	agent, _ := testAgent(t, e, job.ID, "Agent")
+	a, err := e.beginPreview("agent", agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a()
+	o, err := e.beginPreview("owner", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o()
+	s, err := e.beginPreview("scheduled", e.Auth.Scheduler(job.ID))
+	if err != nil {
+		t.Fatal("scheduler capacity was consumed", err)
+	}
+	defer s()
+	if release, err := e.beginPreview("another", owner); err == nil {
+		release()
+		t.Fatal("preview concurrency unbounded")
+	} else if !retryPreviewLater(err) {
+		t.Fatal("capacity counted as provider failure")
+	}
 }

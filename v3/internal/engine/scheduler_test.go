@@ -144,7 +144,7 @@ func TestSchedulerApprovalCreatesOneInboxPreviewAndCannotSelfApprove(t *testing.
 		t.Fatal(err)
 	}
 	run, err := e.ApplyProposal(ctx, p, proposal.ID)
-	if err != nil || run.Trigger != "schedule" {
+	if err != nil || run.Trigger != "manual" {
 		t.Fatalf("owner apply: %+v %v", run, err)
 	}
 }

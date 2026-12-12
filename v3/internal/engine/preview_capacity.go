@@ -2,11 +2,20 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
+
+func previewBusy(message string) error {
+	return &Error{Code: "unavailable", Message: message, retryWithoutAttempt: true}
+}
+func retryPreviewLater(err error) bool {
+	var service *Error
+	return errors.As(err, &service) && service.retryWithoutAttempt
+}
 
 // Reserve room for owner work. One agent may retain three unexpired proposals;
 // an owner at the installation limit may retire the oldest unapproved agent
@@ -35,14 +44,14 @@ func previewCapacity(ctx context.Context, tx *store.Tx, jobID string, p auth.Pri
 			oldest = &copy // scan order is newest first
 		}
 	}
-	if p.Role != "admin" && actorCount >= 3 {
-		return fail("unavailable", "This credential has three outstanding previews for this job; finish or reject one first.")
+	if p.Role != "admin" && p.Role != "system" && actorCount >= 3 {
+		return previewBusy("This credential has three outstanding previews for this job; finish or reject one first.")
 	}
 	if count < maxOutstandingProposals {
 		return nil
 	}
-	if p.Role != "admin" || oldest == nil {
-		return fail("unavailable", "This job has ten outstanding previews; reject or finish one first.")
+	if (p.Role != "admin" && p.Role != "system") || oldest == nil {
+		return previewBusy("This job has ten outstanding previews; reject or finish one first.")
 	}
 	saved, err := store.Decode[proposalRecord](*oldest)
 	if err != nil {

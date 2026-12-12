@@ -31,7 +31,7 @@ const (
 // scheduleRetryLater reports a refusal that says nothing about the job itself, such
 // as every preview slot being busy. Those wait and try again without using up one
 // of the claim's attempts. The engine replaces this with its own test.
-var scheduleRetryLater = func(error) bool { return false }
+var scheduleRetryLater = retryPreviewLater
 
 type scheduleCursor struct {
 	Revision int64

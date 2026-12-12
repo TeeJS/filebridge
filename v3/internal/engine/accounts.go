@@ -319,6 +319,7 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code, binding str
 	e.Events.Publish(events.Change{Kind: "account", ID: "google"})
 	return nil
 }
+
 // disconnectGoogleTx removes the stored Google tokens and every open sign-in request.
 // It returns the token to withdraw at Google once the transaction has committed; the
 // caller must not contact Google from inside the transaction.

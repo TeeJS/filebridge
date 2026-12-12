@@ -129,6 +129,9 @@ func TestOAuthStateOneUsePKCEAndEncryptedRefresh(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"user":{"permissionId":"member-one","emailAddress":"member@example.test"}}`)), Request: req}, nil
 		}
 		calls++
+		if req.URL.String() == "https://oauth2.googleapis.com/revoke" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: req}, nil
+		}
 		if req.URL.String() != "https://oauth2.googleapis.com/token" {
 			t.Fatalf("unexpected OAuth target: %s", req.URL)
 		}

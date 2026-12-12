@@ -22,8 +22,9 @@ import (
 )
 
 type Error struct {
-	Code, Message string
-	Fields        map[string]string
+	Code, Message       string
+	Fields              map[string]string
+	retryWithoutAttempt bool
 }
 
 func (e *Error) Error() string        { return e.Message }
@@ -586,17 +587,25 @@ func (e *Engine) beginPreview(jobID string, p auth.Principal) (func(), error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, exists := e.previewing[jobID]; exists {
-		return nil, fail("unavailable", "A preview for this job is already running; retry with the same request ID after it finishes.")
+		return nil, previewBusy("A preview for this job is already running; retry with the same request ID after it finishes.")
 	}
-	if len(e.previewing) >= 2 {
-		return nil, fail("unavailable", "Two previews are already running; retry shortly with the same request ID.")
+	if len(e.previewing) >= 3 {
+		return nil, previewBusy("Preview capacity is busy; retry shortly with the same request ID.")
 	}
-	if p.Role != "admin" {
-		for _, role := range e.previewing {
-			if role != "admin" {
-				return nil, fail("unavailable", "An agent or scheduled preview is already running; retry shortly.")
-			}
+	nonSystem := 0
+	for _, role := range e.previewing {
+		if role != "system" {
+			nonSystem++
 		}
+		if p.Role == "system" && role == "system" {
+			return nil, previewBusy("A scheduled preview is already running.")
+		}
+		if p.Role != "admin" && p.Role != "system" && role != "admin" && role != "system" {
+			return nil, previewBusy("An agent preview is already running; retry shortly.")
+		}
+	}
+	if p.Role != "system" && nonSystem >= 2 {
+		return nil, previewBusy("Owner/agent preview capacity is busy; retry shortly.")
 	}
 	e.previewing[jobID] = p.Role
 	return func() { e.mu.Lock(); delete(e.previewing, jobID); e.mu.Unlock() }, nil
