@@ -345,6 +345,30 @@ test('a size that cannot be read is an error, never zero', async () => {
   })
 })
 
+test('file ids stay inside their fixed format', () => {
+  const spool = new Spool(path.join(tmpdir(), 'fb3-spool-ids'))
+  assert.equal(spool.fileId(1, 1), 'i0001-f001')
+  assert.equal(spool.fileId(9999, 999), 'i9999-f999')
+  for (const [item, file] of [[0, 1], [1, 0], [10_000, 1], [1, 1000], [1.5, 1], [1, Number.NaN]] as const) {
+    assert.throws(() => spool.fileId(item, file), `${item}/${file}`)
+  }
+})
+
+test('ownedBytes does not count foreign or malformed manifests and does not touch them', async () => {
+  await withRoot(async (root, spool) => {
+    await ownedTask(spool, root, id('a'), 1000, 1)
+    const foreign = await ownedTask(spool, root, id('b'), 2000, 1)
+    await writeFile(path.join(foreign, MANIFEST), JSON.stringify({ format: 1, kind: 'filebridge-worker-task', taskId: id('z') }))
+    const broken = await ownedTask(spool, root, id('c'), 4000, 1)
+    await writeFile(path.join(broken, MANIFEST), '{ not json')
+    const noManifest = await ownedTask(spool, root, id('d'), 8000, 1)
+    await rm(path.join(noManifest, MANIFEST))
+    const own = (await lstat(path.join(root, id('a'), MANIFEST))).size
+    assert.equal(await spool.ownedBytes(new Set()), 1001 + own)
+    for (const dir of [foreign, broken, noManifest]) assert.equal(existsSync(path.join(dir, 'i0001-f001')), true)
+  })
+})
+
 test('freeBytes reports the space on the spool file system', async () => {
   await withRoot(async (_root, spool) => {
     const free = await spool.freeBytes()

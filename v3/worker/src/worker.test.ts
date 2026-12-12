@@ -354,9 +354,10 @@ test('the issue date on an item page sets the folder and is reported', async () 
 })
 
 test('a file that does not fit the spool budget stops the task as spool_full and keeps earlier items', async () => {
-  // 160 kB, of which an eighth is the cache allowance: the 4-byte item fits, the 200 kB one does not.
+  // 210 kB, of which an eighth is the cache allowance. The 200 kB file is under the limit on
+  // its own, so it is not refused as too large, but with the allowance it does not fit.
   const staging = path.join(root, 'staging-small')
-  const small = createWorker({ ...config, stagingDir: staging, spoolMaxBytes: 160_000, spoolFloorBytes: 1 })
+  const small = createWorker({ ...config, stagingDir: staging, spoolMaxBytes: 210_000, spoolFloorBytes: 1 })
   await new Promise<void>((resolve) => small.server.listen(0, '127.0.0.1', resolve))
   const smallBase = `http://127.0.0.1:${(small.server.address() as AddressInfo).port}`
   try {

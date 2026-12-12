@@ -30,6 +30,7 @@ interface Found {
 const SIGNED_IN_WAIT_MS = 15_000
 const NAVIGATION_MS = 60_000
 const MAX_CONSECUTIVE_FAILURES = 3
+const MAX_FILES_PER_ITEM = 999
 
 class Cancelled extends Error {}
 class NeedsLogin extends Error {}
@@ -326,6 +327,10 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
     }
     const controls = await downloadControls(page, task.rule)
     if (controls.length === 0) throw new WorkerError('download-control-missing', 'No download control was found for this item.')
+    // Staged file ids carry a three-digit file number; refuse before anything is fetched.
+    if (controls.length > MAX_FILES_PER_ITEM) {
+      throw new WorkerError('too-many-files', `This item lists more than ${MAX_FILES_PER_ITEM} files.`)
+    }
 
     for (const [position, control] of controls.entries()) {
       check(deps.signal)

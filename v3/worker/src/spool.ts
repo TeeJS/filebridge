@@ -92,6 +92,8 @@ export class Spool {
   }
 
   fileId(itemIndex: number, fileIndex: number): string {
+    const whole = (value: number, max: number): boolean => Number.isInteger(value) && value >= 1 && value <= max
+    if (!whole(itemIndex, 9999) || !whole(fileIndex, 999)) throw new Error('item or file number is outside the staged file id format')
     return `i${String(itemIndex).padStart(4, '0')}-f${String(fileIndex).padStart(3, '0')}`
   }
 
@@ -123,14 +125,31 @@ export class Spool {
 
   /** True when the directory is a plain directory holding a valid manifest for this id. */
   private async owned(taskId: string): Promise<boolean> {
+    // Anything that cannot be read is simply not owned: this answer grants deletion.
+    return this.ownedStrict(taskId).catch(() => false)
+  }
+
+  /**
+   * The same check for measuring. A directory or manifest that is missing, foreign or
+   * malformed is not owned. One that exists but cannot be read is an error, so the
+   * budget never counts a spool it could not look at as empty.
+   */
+  private async ownedStrict(taskId: string): Promise<boolean> {
     const dir = this.taskDir(taskId)
-    const info = await lstat(dir).catch(() => null)
+    const info = await statOrGone(dir)
     if (!info || !info.isDirectory() || info.isSymbolicLink()) return false
     const file = path.join(dir, MANIFEST_NAME)
-    const entry = await lstat(file).catch(() => null)
+    const entry = await statOrGone(file)
     if (!entry || !entry.isFile() || entry.size > 1024) return false
+    let text: string
     try {
-      const manifest = JSON.parse(await readFile(file, 'utf8')) as Partial<Manifest>
+      text = await readFile(file, 'utf8')
+    } catch (err) {
+      if (missing(err)) return false
+      throw err
+    }
+    try {
+      const manifest = JSON.parse(text) as Partial<Manifest>
       return manifest.format === MANIFEST_FORMAT && manifest.kind === MANIFEST_KIND && manifest.taskId === taskId
     } catch {
       return false
@@ -235,7 +254,7 @@ export class Spool {
     let total = 0
     for (const name of await namesIn(this.root)) {
       if (!TASK_ID.test(name) || live.has(name)) continue
-      if (!(await this.owned(name))) continue
+      if (!(await this.ownedStrict(name))) continue
       total += await treeBytes(path.join(this.root, name))
     }
     return total
