@@ -1,10 +1,11 @@
 // Host allow-listing and address checks. The browser only ever gets addresses this
 // module has resolved and found public; every other name fails to resolve.
 import { lookup } from 'node:dns/promises'
-import { BlockList, isIP } from 'node:net'
+import { isIP } from 'node:net'
 
-const internal = new BlockList()
-for (const [prefix, bits] of [
+// Address ranges are matched here on parsed bytes rather than with net.BlockList,
+// whose IPv6 subnet matching rejected ordinary public addresses in testing.
+const DENIED_V4: readonly (readonly [string, number])[] = [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
   ['100.64.0.0', 10],
@@ -13,31 +14,84 @@ for (const [prefix, bits] of [
   ['172.16.0.0', 12],
   ['192.0.0.0', 24],
   ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
   ['192.168.0.0', 16],
   ['198.18.0.0', 15],
   ['198.51.100.0', 24],
   ['203.0.113.0', 24],
   ['224.0.0.0', 3],
-] as const) {
-  internal.addSubnet(prefix, bits, 'ipv4')
+]
+// Public IPv6 is 2000::/3 only; these are the special ranges inside it.
+const DENIED_V6: readonly (readonly [string, number])[] = [
+  ['2001::', 32], // Teredo
+  ['2001:db8::', 32], // documentation
+  ['2002::', 16], // 6to4, can embed a private IPv4 target
+  ['3fff::', 20], // documentation
+]
+
+function bytesV4(address: string): number[] | null {
+  const parts = address.split('.')
+  if (parts.length !== 4) return null
+  const bytes = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : -1))
+  return bytes.every((byte) => byte >= 0 && byte <= 255) ? bytes : null
 }
-for (const [prefix, bits] of [
-  ['::', 127],
-  ['::ffff:0:0', 96],
-  ['64:ff9b::', 96],
-  ['100::', 64],
-  ['2001:db8::', 32],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['ff00::', 8],
-] as const) {
-  internal.addSubnet(prefix, bits, 'ipv6')
+
+function bytesV6(address: string): number[] | null {
+  let text = address
+  const tail: number[] = []
+  // A dotted IPv4 ending, as in ::ffff:10.0.0.1.
+  if (text.includes('.')) {
+    const cut = text.lastIndexOf(':')
+    const v4 = bytesV4(text.slice(cut + 1))
+    if (cut < 0 || !v4) return null
+    tail.push(...v4)
+    text = text.slice(0, cut)
+    if (text.endsWith(':')) text += ':'
+  }
+  const wanted = (16 - tail.length) / 2
+  const halves = text.split('::')
+  if (halves.length > 2) return null
+  const groups = (part: string): string[] => (part === '' ? [] : part.split(':'))
+  const head = groups(halves[0] ?? '')
+  const rest = halves.length === 2 ? groups(halves[1] ?? '') : []
+  const missing = wanted - head.length - rest.length
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null
+  const all = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill('0'), ...rest]
+  const bytes: number[] = []
+  for (const group of all) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(group)) return null
+    const value = parseInt(group, 16)
+    bytes.push(value >> 8, value & 0xff)
+  }
+  return [...bytes, ...tail]
+}
+
+function inPrefix(bytes: readonly number[], prefix: readonly number[], bits: number): boolean {
+  for (let index = 0; index < bits; index += 1) {
+    const mask = 0x80 >> (index % 8)
+    const at = index >> 3
+    if (((bytes[at] ?? 0) & mask) !== ((prefix[at] ?? 0) & mask)) return false
+  }
+  return true
 }
 
 export function isPublicAddress(address: string): boolean {
   const family = isIP(address)
-  if (family === 4) return !internal.check(address, 'ipv4')
-  if (family === 6) return !internal.check(address, 'ipv6')
+  if (family === 4) {
+    const bytes = bytesV4(address)
+    if (!bytes) return false
+    return !DENIED_V4.some(([prefix, bits]) => inPrefix(bytes, bytesV4(prefix) ?? [], bits))
+  }
+  if (family === 6) {
+    // No zone identifiers, and nothing outside global unicast: that excludes loopback,
+    // unspecified, IPv4-mapped and IPv4-compatible, NAT64, discard, unique-local,
+    // link-local, site-local and multicast in one test.
+    if (address.includes('%')) return false
+    const bytes = bytesV6(address)
+    if (!bytes || bytes.length !== 16) return false
+    if (!inPrefix(bytes, [0x20], 3)) return false
+    return !DENIED_V6.some(([prefix, bits]) => inPrefix(bytes, bytesV6(prefix) ?? [], bits))
+  }
   return false
 }
 
