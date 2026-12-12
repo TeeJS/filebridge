@@ -1,0 +1,62 @@
+# FileBridge 3.0 API v1
+
+Initial contract for the independent UI/backend work. Codex owns `ui/src/api/types.ts` and this contract; changes are coordinated in the room before components depend on them. Types are the exact JSON shapes. A server contract test will validate its serialization against this boundary. No endpoint here is claimed implemented until tested.
+
+Serve the UI at `/`, API at `/api/v1`, MCP at `/mcp`. JSON request/response, ISO 8601 UTC timestamps, lower camelCase fields. IDs are opaque strings. All list responses are `Page<T>` with `offset` (default 0), `limit` (default 50, maximum 200), `total`, and `items`. Empty arrays stay arrays. Unknown counts/bytes are `null`.
+
+## Access
+
+Use `Authorization: Bearer <management-or-scoped-token>` for every API request. Management token is provided through a deployment secret file, or generated into a mode-0600 file in the separate 3.0 data directory. It is never printed to logs. The UI keeps it in memory only; reloading requires sign-in again. No ambient authentication cookie, no token in URLs, no localStorage. A 401 returns `ApiError` with code `unauthorized`; a 403 is `forbidden`. Check `GET /session` after token entry. Viewer/scoped tokens may read permitted resources; the UI hides unavailable writes based on scopes. Origin checks apply to browser mutations; there is no cross-origin API grant by default. SSE uses authenticated fetch streaming, not a token query string.
+
+Other failures use `ApiError`: `validation` (400, optional field-path map), `revision_conflict` (409), `not_found` (404), `stale_proposal` (409), `needs_login` (409), `unavailable` (503). Show the supplied message; never display raw stacks or guess a successful result after a lost response. Reuse request IDs on retries.
+
+## Endpoints (relative to /api/v1)
+
+| Method/path | Input | Output |
+| --- | --- | --- |
+| GET /health | Public, no secrets | `{status:'ok',version:string}` |
+| GET /session | Bearer | `Session` |
+| GET /config | Bearer | `Config`; roots are read-only deployment settings |
+| PATCH /config | Admin `{timeZone?,schedulesPaused?,webhookUrl?}`; webhook is write-only | `Config` |
+| GET /jobs | Optional enabled/provider filters and paging | `Page<Job>` |
+| GET /jobs/{id} | | `Job` |
+| POST /jobs | Admin `JobDraft` | `Job` with revision 1; validated roots and provider |
+| PUT /jobs/{id} | Admin `{expectedRevision:number,job:JobDraft}` | `Job`; stale edits return 409 |
+| DELETE /jobs/{id} | Admin `{expectedRevision:number}` | `{ok:true}`; running job cannot be deleted |
+| POST /jobs/{id}/preview | `PreviewRequest` | `Proposal` containing first preview page; no destination writes |
+| GET /previews/{id}/actions | Paging | `Page<PreviewAction>` |
+| GET /proposals | Optional status/jobId, paging | `Page<Proposal>` |
+| POST /proposals/{id}/approve | Admin `{}` | `Proposal`; never available to agent credentials |
+| POST /proposals/{id}/reject | Admin `{}` | `Proposal` |
+| POST /proposals/{id}/apply | `{}` | `Run`; consumes exact authorized snapshot once; repeated call returns same run |
+| POST /jobs/{id}/runs | `{expectedRevision:number,requestId:string}` | `Run`; agent direct runs require autonomous job authority and run scope |
+| GET /runs | Optional jobId/state plus paging | `Page<Run>` newest first |
+| GET /runs/{id} | Paging for outcomes | `RunDetail` |
+| POST /runs/{id}/cancel | `{}` | `Run`; no per-file pause in pilot |
+| GET /inbox | | `Inbox` |
+| GET /accounts | | `Account[]` |
+| PUT /accounts/google/config | Admin `{clientId,clientSecret,redirectUrl}` | `GoogleConfig`; secret never returned |
+| POST /accounts/google/connect | Admin `{}` | `{url:string,expiresAt:string}` for a new tab |
+| DELETE /accounts/google | Admin `{}` | `{ok:true}`; confirm credential loss in UI |
+| POST /accounts/web/{ruleId}/login | Admin `{}` | `LoginSession`; open a new tab, URL is private and short-lived |
+| GET /rules | | `SiteRule[]` |
+| PUT /rules/{id} | Admin `{definition:object}` | `SiteRule`; validated declarative provider rule, no arbitrary code |
+| GET /credentials | Admin | `AgentCredential[]` |
+| POST /credentials | Admin `CredentialDraft` | `{credential:AgentCredential,token:string}`; show token once |
+| DELETE /credentials/{id} | Admin `{}` | `{ok:true}`; revoke immediately |
+| POST /notifications/test | Admin `{}` | `{ok:true}` or an actionable failure |
+| GET /events | Bearer, fetch stream | SSE `event: changed`, `data: {kind:string,id?:string}`; heartbeat comments every 20 s |
+
+OAuth callback is `/api/v1/oauth/google/callback`. It validates a single-use expiring state tied to the initiating credential, exchanges the code server-side, stores encrypted tokens, then redirects to `/accounts?connected=google`. It does not expose tokens or accept an unbound pasted callback.
+
+## UI behavior
+
+Use one API client for bearer headers and error handling. Poll/refetch when SSE says changed, and refetch all visible state after reconnect. Server is the source of truth. Do not insert illustrative Jobs reference data into live screens. An empty installation is empty, with an Add job action.
+
+Editor relative destinations use `/`, stay under a configured root, and may use the explicit issue month selected for the run. Unsupported filename/path/host patterns return validation messages. Source URL is redacted for non-admin tokens; `sourceUrlRedacted` blocks editing that field. Raw credentials never appear in previews, audit or agent output.
+
+Preview is synchronous for the first slice, cancellable by closing the request, with a bounded provider timeout. It returns known values or `null`, never fabricated zero counts. Run the exact proposal using approve then apply for a human, or apply when owner-defined autonomous policy permits. The server rechecks revisions, expiry and permissions. Editing a job or changing its policy can invalidate a preview.
+
+Changing Enabled is reversible; apply directly with the current revision. Do not add confirmation dialogs for every action. Confirm only credential revocation/disconnection or permanent removal, naming the affected item. Cancel may preserve already verified files and reports a cancelled run.
+
+Interactive web login is user-started and served through an engine-authorized private session URL. If the worker/login route is unavailable, show that actual state and setup guidance; never expose a raw browser debugging endpoint or pretend a headless sign-in succeeded.

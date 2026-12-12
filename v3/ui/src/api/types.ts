@@ -1,0 +1,122 @@
+// API v1 contract owned by Codex. Shared with the Go implementation and contract
+// tests; frontend components must not invent endpoint fields or state names.
+export interface ApiError { error: { code: string; message: string; fields?: Record<string, string> } }
+export interface Page<T> { items: T[]; total: number; offset: number; limit: number }
+export type Provider = 'drive' | 'web'
+export type Authority = 'approval' | 'autonomous'
+export type RunState = 'queued' | 'running' | 'interrupted' | 'succeeded' | 'failed' | 'cancelled' | 'needs_login'
+export type ProposalState = 'pending' | 'approved' | 'applied' | 'rejected' | 'stale'
+export interface Schedule {
+  kind: 'manual' | 'interval' | 'cron'
+  everyMinutes?: number
+  cron?: string
+  timeZone: string
+  missedPolicy: 'once' | 'skip'
+}
+export interface Compare { mode: 'changed' | 'all'; time: boolean; size: boolean; content: boolean; newerOnly: boolean }
+export interface JobDraft {
+  name: string
+  provider: Provider
+  sourceUrl: string
+  destinationRootId: string
+  relativeDestination: string
+  issueMonth?: string
+  enabled: boolean
+  authority: Authority
+  allowedHosts: string[]
+  schedule: Schedule
+  compare: Compare
+  subfolderFromSource: boolean
+  include: string[]
+  exclude: string[]
+  web?: { ruleId: string; maxItems: number }
+}
+export interface Job extends JobDraft {
+  id: string
+  revision: number
+  createdAt: string
+  updatedAt: string
+  nextRunAt?: string
+  lastRun?: Run
+  needsLogin: boolean
+  sourceUrlRedacted: boolean
+}
+export interface Root { id: string; label: string; path: string }
+export interface Issue { path?: string; code: string; message: string }
+export interface PreviewAction { relativePath: string; action: 'download' | 'unchanged' | 'skip'; reason: string; bytes: number | null; overwrites: boolean }
+export interface Preview {
+  id: string
+  jobId: string
+  revision: number
+  createdAt: string
+  counts: { files: number | null; bytes: number | null; overwrites: number | null; deletions: 0; unchanged: number }
+  actions: Page<PreviewAction>
+  issues: Issue[]
+}
+export interface Proposal {
+  id: string
+  jobId: string
+  expectedRevision: number
+  proposer: string
+  createdAt: string
+  expiresAt: string
+  status: ProposalState
+  staleReason?: string
+  sourceUrl: string
+  previousSourceUrl: string
+  issueMonth?: string
+  resolvedDestination: string
+  requestId: string
+  preview: Preview
+  runId?: string
+}
+export interface PreviewRequest { expectedRevision: number; requestId: string; sourceUrl?: string; issueMonth?: string; relativeDestination?: string }
+export interface Progress { phase: string; relativePath?: string; filesDone: number; filesTotal: number | null; bytesDone: number; bytesTotal: number | null; bytesPerSecond: number }
+export interface FileOutcome { relativePath: string; state: 'downloaded' | 'unchanged' | 'skipped' | 'failed'; bytes: number; sha256?: string; message?: string }
+export interface Run {
+  id: string
+  jobId: string
+  jobName: string
+  revision: number
+  state: RunState
+  trigger: 'manual' | 'schedule' | 'agent'
+  proposalId?: string
+  createdAt: string
+  startedAt?: string
+  finishedAt?: string
+  files: number
+  bytes: number
+  progress?: Progress
+  error?: string
+  warnings: string[]
+}
+export interface RunDetail extends Run { outcomes: Page<FileOutcome> }
+export interface Session { role: 'admin' | 'viewer' | 'agent'; name: string; scopes: string[]; jobIds: string[]; instanceId: string }
+export interface Account {
+  id: string
+  provider: Provider
+  label: string
+  state: 'not_configured' | 'disconnected' | 'connected' | 'needs_login' | 'checking'
+  lastCheckedAt?: string
+  lastRefreshAt?: string
+  reconsentAt?: string
+  message?: string
+}
+export interface GoogleConfig { clientId: string; clientSecretSet: boolean; redirectUrl: string }
+export interface SiteRule { id: string; name: string; hosts: string[]; valid: boolean; message?: string }
+export interface AgentCredential { id: string; name: string; scopes: string[]; jobIds: string[]; createdAt: string; expiresAt?: string; revoked: boolean }
+export interface CredentialDraft { name: string; scopes: string[]; jobIds: string[]; expiresAt?: string }
+export interface Config {
+  instanceId: string
+  version: string
+  timeZone: string
+  roots: Root[]
+  schedulesPaused: boolean
+  deletionEnabled: false
+  workerAvailable: boolean
+  webhookConfigured: boolean
+  google: GoogleConfig
+  scopes: string[]
+}
+export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[] }
+export interface LoginSession { id: string; url: string; expiresAt: string }
