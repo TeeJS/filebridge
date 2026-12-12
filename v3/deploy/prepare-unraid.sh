@@ -30,6 +30,8 @@ umask 077
 readonly DOCKER_VERSION_REQUIRED="29.8.2"
 readonly COMPOSE_MIN_MINOR=24
 readonly PROFILE_NAME="docker-29.8.2-chromium.json"
+# SHA-256 of the reviewed profile as committed (LF line endings). Any other bytes are refused.
+readonly PROFILE_SHA256="a56088be014410f3dd45eeb88431ff274d65c024b6dbcc86e499b9120cd10a7a"
 
 created=()
 
@@ -200,8 +202,9 @@ compose_source=$source_dir/deploy/compose.unraid.yaml
 for file in deploy/engine.Dockerfile deploy/worker.Dockerfile deploy/compose.unraid.yaml deploy/compose.init.yaml "deploy/seccomp/$PROFILE_NAME"; do
 	[[ -f $source_dir/$file && ! -L $source_dir/$file ]] || refuse "the checkout has no regular file $file"
 done
-[[ -s $profile_source && $(head -c 1 -- "$profile_source") == "{" ]] ||
-	refuse "the checkout's seccomp profile is empty or not JSON"
+profile_sha=$(sha256sum -- "$profile_source" | cut -d' ' -f1)
+[[ $profile_sha == "$PROFILE_SHA256" ]] ||
+	refuse "the checkout's seccomp profile is not the reviewed one (SHA-256 $profile_sha, expected $PROFILE_SHA256); check that the checkout was not changed and has LF line endings"
 
 # ---------------------------------------------------------------- docker
 command -v docker >/dev/null || refuse "docker is not installed"
@@ -268,6 +271,7 @@ new_copy() { # SOURCE TARGET MODE
 	chown -- root:root "$to"
 	chmod -- "$mode" "$to"
 	cmp -s -- "$from" "$to" || refuse "the copy of $from does not match the original"
+	return 0
 }
 
 owner=$uid:$gid
@@ -294,6 +298,8 @@ new_copy "$settings" "$project_dir/.env" 0644
 trap - ERR
 printf 'Done. Created:\n'
 printf '  %s\n' "${created[@]}"
-printf 'Seccomp profile SHA-256: %s\n' "$(sha256sum -- "$seccomp_file" | cut -d' ' -f1)"
+copied_sha=$(sha256sum -- "$seccomp_file" | cut -d' ' -f1)
+[[ $copied_sha == "$PROFILE_SHA256" ]] || refuse "the copied seccomp profile does not have the reviewed SHA-256"
+printf 'Seccomp profile SHA-256: %s (the reviewed one)\n' "$copied_sha"
 printf 'Nothing was built or started. Next: "Build, initialize and enroll" in unraid.md.\n'
 printf 'Exclude %s, %s and %s from any appdata backup job.\n' "$secrets_dir" "$profile_dir" "$spool_dir"
