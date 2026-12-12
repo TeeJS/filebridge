@@ -17,8 +17,9 @@ once the two containers can start.
 2. **Never copy `state.db` by hand**, in either direction. A backup is made with
    `state-backup` and brought back with `state-restore`. The engine refuses a backup file
    that was copied into a state directory.
-3. **Never create, edit or delete `.filebridge3-root`** in a destination, except where
-   this guide tells you to remove it before `root-reenroll`.
+3. **Preserve `.filebridge3-root`** in each destination. A missing or mismatched marker
+   needs offline owner review. Never remove a valid marker merely to silence an error;
+   follow [destination enrollment](destination-enrollment.md).
 4. **Never use a leftover working file as if it were finished**: a `.backup-preparing-*`
    file, a `.restore-stage-*` directory, a `state.db.restoring` file, or anything in the
    spool.
@@ -37,8 +38,8 @@ once the two containers can start.
 | Management token | `FILEBRIDGE_SECRETS_DIR/engine/admin.token` | replace it (below) |
 | Worker token | `FILEBRIDGE_SECRETS_DIR/worker/worker.token` | replace it and restart both containers |
 | Web-site sign-ins | `FILEBRIDGE_PROFILE_DIR` (browser profiles) | sign in again |
-| Downloads in progress | `FILEBRIDGE_SPOOL_DIR` | nothing; the next run fetches again |
-| Destination approval | `.filebridge3-root` in each destination, plus a record in state | enroll again |
+| Downloads in progress | `FILEBRIDGE_SPOOL_DIR` | incomplete items need a fresh normal run; keep verified destination files |
+| Destination approval | `.filebridge3-root` in each destination, plus a record in state | review the mount, marker and saved binding before offline enrollment |
 
 Keep a copy of the state key somewhere that is not the Docker host and not next to the
 backups. Without it nothing can be recovered.
@@ -58,10 +59,12 @@ The state directory, key and token paths come from the environment in `compose.y
 so the flags below are only the ones each command adds. Each command prints what it did
 and exits with an error when it refused; it never asks a question.
 
-Not built yet: the compose draft mounts the engine's secrets read-only and has no mount
-for a backup location, so `state-backup`, `state-verify` and `state-restore` cannot be
-run through it as it stands. Until a backup overlay exists, treat the backup sections
-below as a description of the commands, not as a tested procedure.
+Backup/verification commands additionally use `compose.backup.yaml`, which mounts an
+explicit existing `FILEBRIDGE_BACKUP_DIR` at `/backup`. Restore also uses
+`compose.restore.yaml` to mount a separate existing empty `FILEBRIDGE_RESTORE_STATE_DIR`
+at `/state`. These one-shot overlays clear published ports and disable process health
+checks/restarts; never include them in the normal `up` command. Secrets remain read-only.
+The compose models are checked without a daemon; real-host rehearsal is still a gate.
 
 ## First run
 
@@ -87,37 +90,42 @@ below as a description of the commands, not as a tested procedure.
    shown as unavailable with the reason, and nothing is written to it.
 5. **Accounts**:
    - Google Drive: enter your own OAuth client, then sign in. The engine asks for
-     read-only Drive access. If the OAuth client is in Google's "Testing" status,
-     Google ends the sign-in after seven days and FileBridge will ask you to sign in
-     again; that is Google's rule, not a fault.
+     read-only Drive access. For an external OAuth app in Testing, Google's refresh
+     tokens normally expire after seven days for these scopes; Workspace policy may
+     alter the behavior. Plan fresh consent when Google refuses refresh rather than
+     assuming an endless sign-in. See [Google's token rules](https://developers.google.com/identity/protocols/oauth2#expiration).
    - Web sites: start a sign-in from Accounts. The page shows the worker's browser
-     through a short-lived link. Sign in there yourself, then press Finish. FileBridge
-     never sees or stores the password; the session lives in the browser profile.
+     through a short-lived link. Enter credentials only in that browser, then press
+     Finish. The authenticated browser profile is sensitive and stays with the worker;
+     do not put a site password in job settings, chat or source files.
 6. **Create a job** with approval required (the default). Give it a destination folder
    inside an enrolled destination.
-7. **Preview** the job. A preview lists exactly what would be fetched and where it would
-   go, and changes nothing. Read it.
-8. **Approve and run.** Watch the run bar; Cancel stops after the file in progress and
-   keeps every file that was already verified and published.
+7. **Preview** the job. Drive lists exact file actions and destinations. Web previews
+   identify authorized items/folders; file totals remain unknown until staging. A preview
+   records an authorization proposal but changes no destination bytes. Read it.
+8. **Approve and run.** Watch the run bar; Cancel interrupts the current stream and
+   keeps files that were already verified and published.
 9. Only when a job has behaved correctly several times, consider a schedule, and only
    after that consider letting it run without approval.
 
 ## Approval and autonomy
 
 - **Approval required**: a scheduled or agent-requested run produces a preview in the
-  Inbox and waits. Nothing is fetched until you approve that exact preview. A preview
-  goes stale when the job changes, when the destination's enrollment changes, or after
-  seven days.
+  Inbox and waits. Nothing is downloaded until the exact preview is approved and
+  applied. Job/rule/enrollment changes can make it stale. Owner/agent previews expire
+  after 30 minutes; internal scheduled proposals allow seven days for review. Once
+  applied, queued authorization is capped at 30 minutes.
 - **Autonomous**: a scheduled run of that job proceeds without you, within the job as it
-  was saved. Changing the job in any way ends that until the next preview of the new
-  version.
+  was saved. A saved edit invalidates older snapshots; fresh previews use the current
+  saved policy. Any source/month/destination override still requires owner approval.
 - **Agents** (MCP) act only through credentials you create in Settings, each limited to
   named jobs and scopes. An agent can propose a change to a job and ask for a run; it
-  cannot approve its own proposal unless the job is autonomous, cannot see or change
-  accounts' secrets, and cannot use the management token. Revoking a credential takes
-  effect at the next request and at the next file of a running transfer.
-- **Pause all schedules** in Settings stops every scheduled start. Manual runs still
-  work.
+  cannot approve a proposal. Configured autonomous policy may permit applying an
+  unchanged preview without approval. It cannot read account secrets or use the
+  management token at MCP. Revocation is checked on new requests, before each file
+  and again before destination publication.
+- **Pause all schedules** stops new scheduled planning/queueing. Already queued/running
+  work keeps its existing authority; cancel it separately if needed. Manual runs still work.
 
 ## The Inbox
 
@@ -129,23 +137,27 @@ below as a description of the commands, not as a tested procedure.
 | Run interrupted | The engine stopped or was restored while the run was active | Preview and run again. Published files are kept |
 | Recovery needs review | A file was being put in place when something stopped, and the engine could not prove the result is right, so it touched nothing | See "Recovery reviews" |
 
-A file is only ever put in place after its size and checksum match the source. If a
-file with the same name already exists and is different, the run reports a conflict for
-that item and leaves the existing file alone.
+Downloaded bytes are verified before publication. Drive may replace an existing file
+when the approved plan captured that exact prior version; a later edit is preserved
+as a conflict. Web jobs preserve differing existing bytes and can accept verified
+identical files for safe retry. Read the preview's replacement count and file actions.
 
 ### Recovery reviews
 
-The engine keeps a journal of every file it puts in place. After a crash, a power loss,
-a restore or a change of destination enrollment, it goes through the journal. Where it
-can prove what happened it finishes or undoes the step. Where it cannot, it leaves every
-file exactly as it is and lists the path under "Recovery needs review".
+The engine keeps a publication journal. Startup can reconcile its own files under the
+same verified enrollment. Restore or a different binding leaves unresolved artifacts
+untouched for review; it never assumes an old snapshot describes the current tree.
 
 For each entry, look at the destination folder yourself. Next to the named file there
 may be a staged copy or a preserved previous version with a FileBridge name. Decide
 which file you want to keep. The message in the entry says what the engine found.
 
-Not built yet: there is no button to mark a review as done. Entries stay in the Inbox
-until that exists. Do not edit state to remove them.
+In Inbox choose **Review files** to see the final path, original fault and exact
+journal-derived candidate names. Their presence/contents have not been checked by that
+screen. After inspecting and preserving the files outside FileBridge, check the review
+acknowledgement and choose **Record review**. This removes the attention entry and keeps
+its audit; it changes no files, storage availability or run authority. An unavailable
+root still needs deliberate offline review and restart. See [recovery review](recovery-review.md).
 
 ## Notifications (optional)
 
@@ -163,14 +175,16 @@ names, paths, links or error details.
 
 ## Stopping, updating, rolling back
 
-- **Stop**: `docker compose ... down`. Queued work stays queued. A transfer that was
-  running is not resumed; it shows as interrupted and its published files are kept.
+- **Stop**: `docker compose ... down`. Still-valid queued work can dispatch on restart;
+  cancel it separately if unwanted. A transfer that was running is not resumed; it
+  shows as interrupted and its published files are kept.
 - **Update**: make a backup first. Rebuild, rerun the checks in `deploy/README.md`,
   then `up -d`. The images use moving base tags, so every rebuild is a new build.
-- **Roll back**: start the previous image against the same directories. This is safe
-  only while the state layout has not changed. During the pilot it is version 1 and no
-  update may change it; an engine that meets a newer layout refuses to start and
-  changes nothing.
+- **Roll back** only to an explicitly tested compatible image/state pair. The same
+  schema number alone does not prove that older code understands newer journal or
+  ledger states. There is no general migration/downgrade tool. Otherwise keep the
+  original stopped and restore a verified compatible backup into a new target using
+  its supported image; never open current state with an arbitrary older image.
 - After any stop or crash the engine checks its journal before it accepts work. If it
   reports recovery reviews, read them before running jobs into the same folders.
 
@@ -181,25 +195,34 @@ stamped so that no engine will open it) and `manifest.json` (what it is, authent
 with the state key).
 
 ```
-... run --rm --no-deps engine state-backup --out <new directory>
+docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml run --rm --no-deps engine state-backup --out /backup/<new-name>
 ```
 
-- The engine must be stopped. The command never changes or creates state.
+- The engine must be stopped. Application records are not changed; opening existing
+  SQLite state may checkpoint its WAL. Missing state is never initialized by backup.
 - `<new directory>` must not exist yet, and its parent must. It must be outside the
-  state directory, the secrets directories, the spool and every destination.
+  state directory, secrets, browser profiles, spool and every destination. Check host
+  mount aliases as well; the engine cannot infer host paths it cannot see.
 - **Not in the backup**: the state key, the management token, the worker token, browser
   profiles, the spool, and every file in every destination. A backup is unreadable
   without the state key, so the key must be kept separately, and not beside the backup.
 - The command prints the installation id, the creation time, the record count and the
   digest. If it reports that the directory could not be flushed, the backup is complete
-  but might not survive a power cut in the next moments: keep the previous backup too.
-- If it fails, it leaves what it wrote and says so. That directory is not a backup.
-  Remove it yourself after looking; a later backup needs a new name.
+  but power-loss durability is limited: keep the previous verified backup too.
+- A failed creation preserves its new partial output for inspection; use a new name
+  for the next attempt. A partial is not a verified backup. Refusal of a pre-existing
+  output directory does not invalidate or authorize deleting its existing contents.
 
 Check a backup at any time, engine running or not:
 
 ```
 filebridge state-verify --from <backup directory> --key-file <state.key>
+```
+
+In the container layout, verification needs no deployment parser or management token:
+
+```
+docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml run --rm --no-deps engine state-verify --from /backup/<name> --key-file /secrets/engine/state.key
 ```
 
 It reads every record, changes nothing, and creates nothing. A backup that does not pass
@@ -223,9 +246,12 @@ Before you start:
   compose layout). With the token inside the state directory, restore cannot run.
 - If the old token may have been seen by someone else, replace it now (below).
 - Run `state-verify` and note the installation id it prints.
+- Create a separate existing empty directory owned by the configured container user
+  and set `FILEBRIDGE_RESTORE_STATE_DIR` to it in the env file. Keep it separate from
+  the original state, backup location, secrets, profiles, spool and destinations.
 
 ```
-... run --rm --no-deps engine state-restore --from <backup directory> --confirm-restore <installation id>
+docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml -f compose.restore.yaml run --rm --no-deps engine state-restore --from /backup/<name> --confirm-restore <installation-id>
 ```
 
 The installation id is a guard against restoring the wrong backup. It is not a secret
@@ -235,13 +261,14 @@ What restore does:
 
 - Verifies the whole backup before it writes anything.
 - Refuses a state directory that exists and is not empty. It never overwrites, and it
-  removes nothing except its own two temporary names.
+  removes only its own identity-checked publication alias and completion marker on
+  success. Failed or unfamiliar output is preserved.
 - Writes `restore.pending` first. While that file exists, no engine starts on that
   directory. If the command is interrupted, the directory stays blocked: keep it for
   inspection, and restore again into another new directory. There is no resume.
 - Leaves a `.restore-stage-*` directory behind inside the state directory. No engine
   will open it. Once the restored engine is running and you have checked it, you may
-  delete that directory.
+  archive or remove only the exact staging directory named by that successful restore.
 - Touches no destination, no browser profile, no spool and no network.
 
 What the restored installation looks like, on purpose:
@@ -260,15 +287,17 @@ What the restored installation looks like, on purpose:
 
 After a restore:
 
-1. Start the engine. Check Settings: every destination must show as available. A
-   destination that was enrolled again after the backup was made stays unavailable until
-   you run `root-reenroll` for it.
+1. Point normal `FILEBRIDGE_STATE_DIR` at the successfully restored target, omit the
+   one-shot overlays and keep the original engine stopped. Start the restored engine
+   and check Settings. A destination enrolled after the backup can have a newer valid
+   marker: preserve it and review the marker/binding with your backups. Do not delete
+   it just to run `root-reenroll`, which deliberately refuses a present marker.
 2. Read the recovery reviews and look at those folders.
 3. Sign in to Google and the web sites again.
 4. For each job: open it, check it, preview it. The state is older than your
    destinations, so a first preview can list files that are already there. An identical
-   file is accepted as it is; a different file of the same name is reported as a
-   conflict and left alone.
+   web file is accepted as it is; differing web bytes remain a conflict. Drive previews
+   may authorize exact-version replacement, so review every replacement count first.
 5. Enable jobs one at a time. Unpause schedules last. Give a job its autonomy back only
    after it has run correctly under approval.
 6. Create new agent credentials and hand them out.
@@ -309,8 +338,9 @@ state directory and every backup must be treated as readable by whoever has it.
 
   Every waiting preview and queued run for that destination becomes invalid. For a
   web-site job, the record of items already fetched is kept, so those items are not
-  fetched into the empty folder again. Not built yet: there is no screen to look at or
-  clear that record.
+  fetched into the empty folder again. Use Jobs → More → Fetched items to review the
+  current context and deliberately forget selected entries if wanted. Forgetting changes
+  no files and starts no download; enabled autonomous jobs may fetch them on a later run.
 - A marker that is damaged or not FileBridge's is never repaired or replaced
   automatically. The destination stays unavailable until you decide.
 
@@ -335,9 +365,10 @@ stop the engine and ask.
 
 ## What 3.0 does not do
 
-- It never deletes or overwrites a file in a destination that it did not put there
-  itself in the same step.
-- It never signs in for you and never stores a web-site password.
+- It performs no mirroring/deletion. Drive replacement needs an approved exact prior
+  version; web jobs never overwrite differing existing bytes.
+- It does not bypass site sign-in or membership. Authenticated worker profiles are
+  sensitive; enter site credentials only in the private browser flow.
 - It does not import 2.0.1 jobs or settings, and it must never be pointed at 2.0.1's
   data directory or browser profiles.
 - It does not back up your downloaded files.

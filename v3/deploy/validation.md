@@ -32,3 +32,36 @@ enrollment was performed.
 Reference behavior was checked against [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/),
 [Compose container attributes](https://docs.docker.com/reference/compose-file/container-spec/)
 and [Playwright container sandbox guidance](https://playwright.dev/docs/docker).
+
+## Lifecycle and one-shot overlays
+
+Rechecked on DELL on 2026-12-12 after owner-controls code `9b39e36` and peer guide /
+lifecycle merges `6274853` and `752a0d0`. The official compose-go 2.18.0 loader parsed
+and schema-validated each model using explicit dummy paths and settings only. No
+Docker CLI, daemon, image, container or real host directory was used.
+
+| Model | Observed configuration |
+| --- | --- |
+| Normal + destination example | Engine defaults `serve`, 5 binds, 1 published port, read-only secrets, 60-second stop grace and the exact loopback health command with 5-second timeout. |
+| Init | Defaults `init`, 4 binds, no ports/restart/probe; only the engine secret bind becomes writable. A mistaken `up` cannot default to `serve`. |
+| Backup/verify | Defaults `state-verify` (explicit `run` commands supply required flags), 6 binds, no ports/restart/probe, `/backup` uses only the explicit backup path; original `/state` remains selected and secrets stay read-only. |
+| Restore | Defaults `state-restore`, 6 binds, no ports/restart/probe; `/state` is replaced by the explicit separate restore target with no duplicate target bind, while `/backup` remains available and secrets stay read-only. |
+| Hardening in all four | Two services / three networks; both users `99:100`, read-only root filesystems, no privilege or added capabilities, `ALL` dropped. Every bind has `create_host_path:false`. Worker remains exactly three allowed mounts and zero published ports. |
+| Missing explicit offline paths | Omitting `FILEBRIDGE_BACKUP_DIR` or `FILEBRIDGE_RESTORE_STATE_DIR` fails interpolation before runtime. No default host location is chosen. |
+
+The validator also checks the default command and exact mount targets, not just YAML
+syntax. This proves configuration shape only: it does not prove that a host directory
+exists/is empty, that two mounts alias the same tree, or that UID/ACL, stop timing,
+directory flush, Chromium sandbox and filesystem behavior work. Gates 15–16 in the
+deployment README require disposable-host rehearsal. Application backup/restore and
+owner API/UI behavior retain their separately recorded Go/IAB fixture evidence.
+
+The owner guide was checked against actual flag parsers and source error strings.
+It distinguishes 30-minute owner/agent previews from seven-day internal scheduled
+proposals, cancellation of the current stream, Drive exact-version replacement from
+web conflict preservation, terminal review/tombstone states and unchanged normal job
+authority after selected forgetting. Rollback requires a tested compatible image/state
+pair; the same schema number alone is insufficient. Google's external Testing token
+lifetime and Docker lifecycle semantics were rechecked against primary documentation
+linked in the guide/README. Actual provider consent, container operation and recovery
+against a real installation remain unperformed.

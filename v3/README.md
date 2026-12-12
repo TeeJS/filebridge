@@ -2,6 +2,8 @@
 
 The independent Go engine and embedded Vue UI run from this directory. This is an integration build, not a replacement for the running 2.0.1 installation. Do not point it at legacy state, browser profiles or live destinations during development.
 
+The [owner guide](docs/owner-guide.md) covers first run, review controls, routine operation and recovery. Docker templates and their remaining host proof are in [deployment](deploy/README.md).
+
 Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE, scoped MCP tools and durable scheduler dispatch. The browser worker integrates with engine rules, immutable item previews, verified publication, a durable seen ledger and a private interactive login proxy. Real subscription proof, container deployment validation and migration are still in progress.
 
 ## Build and run locally on Windows

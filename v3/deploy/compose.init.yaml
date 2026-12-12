@@ -4,12 +4,17 @@
 #   docker compose --env-file filebridge.env -f compose.yaml -f compose.init.yaml \
 #     run --rm --no-deps engine init
 #
-# The only difference from compose.yaml: the engine's secrets directory is writable
-# for this one command. Never add this file to the normal "up" command.
+# The engine's secrets directory is writable for this one command. No published
+# port, health probe or restart loop; a mistaken `up` defaults to init, never serve.
+# Never add this file to the normal "up" command.
 
 services:
   engine:
+    command: ["init"]
+    restart: "no"
     ports: !reset []
+    healthcheck:
+      disable: true
     volumes:
       - type: bind
         source: ${FILEBRIDGE_SECRETS_DIR}/engine

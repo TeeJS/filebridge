@@ -1,0 +1,23 @@
+# One-shot backup/verification commands only; never include in normal `up`.
+# The existing backup directory must be outside state, secrets, profiles, spool
+# and destinations, including host mount aliases. Nothing creates its host path.
+# Secrets retain the base compose read-only mounts.
+#
+# docker compose --env-file filebridge.env -f compose.yaml \
+#   -f compose.destinations.yaml -f compose.backup.yaml \
+#   run --rm --no-deps engine state-backup --out /backup/NEW-NAME
+
+services:
+  engine:
+    # A mistaken `up` cannot fall back to serving a management API.
+    command: ["state-verify"]
+    restart: "no"
+    ports: !reset []
+    healthcheck:
+      disable: true
+    volumes:
+      - type: bind
+        source: ${FILEBRIDGE_BACKUP_DIR:?set FILEBRIDGE_BACKUP_DIR to an existing separate backup directory}
+        target: /backup
+        bind:
+          create_host_path: false

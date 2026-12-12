@@ -21,7 +21,13 @@ Files in this directory:
 - `compose.yaml`: both services, three networks, all hardening.
 - `compose.destinations.example.yaml`: copy to `compose.destinations.yaml` and list your destination mounts.
 - `compose.init.yaml`: one-time creation of state, key and management token.
+- `compose.backup.yaml`: one-shot backup/verification with an explicit separate backup bind.
+- `compose.restore.yaml`: one-shot restore into a separate existing empty state target.
 - `filebridge.env.example`: copy to `filebridge.env`. Paths and settings only, never a secret.
+
+The [owner guide](../docs/owner-guide.md) covers first run, Inbox reviews, fetched-item
+history, backup/restore and routine operation. Actual-host gates still apply to every
+command; the compose models are not a tested deployment.
 
 Base images use moving tags (`node:latest`, `golang:latest`, `debian:stable-slim`) by the
 owner's decision. A rebuild can therefore change the Node, Go, Debian and Chromium
@@ -40,9 +46,10 @@ versions. Treat every rebuild as a new build: rerun the checks before using it.
   Interactive sign-in is shown through the engine, which proxies it behind a
   short-lived link.
 - The engine publishes one port, bound to the address in `FILEBRIDGE_PUBLISH`. Only the
-  HTTPS reverse proxy should connect to it. The engine refuses any request whose Host is
-  not the one in `FILEBRIDGE_PUBLIC_URL`, so opening `http://<host>:17331` directly does
-  not work, by design. The proxy must pass the original Host header through unchanged.
+  HTTPS reverse proxy should connect to it. Remote requests require the Host in
+  `FILEBRIDGE_PUBLIC_URL`, so opening `http://<host>:17331` directly from the LAN does
+  not work. A loopback Host additionally requires a genuine loopback peer, as used by
+  the local health command. The proxy must preserve the public Host header.
 - If the reverse proxy is itself a container, attach the engine to the proxy's Docker
   network instead of publishing a port (remove `ports`, add that network as `external`).
   The proxy-to-engine hop is plain HTTP; keep it on the host or a private network.
@@ -227,6 +234,43 @@ host-wide setting.
   its journal and lists anything it could not settle as a recovery review.
 - Never run two engines against the same state directory.
 
+## One-shot backup and restore overlays
+
+Prepare an existing separate `FILEBRIDGE_BACKUP_DIR`, owned by the configured user,
+outside state, secrets, browser profiles, spool and destinations, including host mount
+aliases. `compose.backup.yaml` mounts it at `/backup` for one-shot commands, clears
+published ports, disables healthcheck/restart and keeps secrets read-only. Its default
+command cannot start the management server. Never add this overlay to normal `up`.
+
+With the original engine stopped:
+
+```sh
+docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml run --rm --no-deps engine state-backup --out /backup/NEW-NAME
+docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml run --rm --no-deps engine state-verify --from /backup/NEW-NAME --key-file /secrets/engine/state.key
+```
+
+Restore also requires a **separate existing empty** `FILEBRIDGE_RESTORE_STATE_DIR`.
+`compose.restore.yaml` replaces only the engine `/state` bind; it never uses the
+original state target. Keep the original engine stopped throughout:
+
+```sh
+docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml -f compose.restore.yaml run --rm --no-deps engine state-restore --from /backup/NAME --confirm-restore INSTALLATION-ID
+```
+
+After successful restore, review the report and change normal `FILEBRIDGE_STATE_DIR`
+to that restored target. Omit both one-shot overlays when starting it, and never run
+the original copy alongside it. The application cannot verify that another host has
+stopped. Failure preserves partial output; use a different empty target after review.
+See [backup/restore boundaries](../docs/backups.md) and the owner checklist before
+enabling jobs, signing in or resuming schedules. No real backup/restore Docker command
+has been run; actual mount/ACL/power-loss/runtime proof remains open.
+
+The 60-second stop allowance and health status follow the
+[Compose container specification](https://docs.docker.com/reference/compose-file/container-spec/)
+and [workload specification](https://docs.docker.com/reference/compose-file/workload-spec/).
+Docker restart policies react to container exit, not engine/provider readiness;
+see [restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/).
+
 ## Pending gates
 
 None of these has been done. Each needs a recorded result on the real host before 3.0
@@ -279,3 +323,8 @@ is used for real work there.
     disposable transfer before verification: prove clean exit inside the configured
     grace period, no unfinished publication and correct journal handling on restart.
     Also rehearse a forced stop and preserve any ambiguous files for owner review.
+16. **Offline overlay proof**: backup/verification mounts only the deliberately chosen
+    backup tree, keeps secrets read-only and publishes no port. Restore maps `/state`
+    only to the chosen empty replacement target, preserves the original and passes the
+    before/after authority-reset checklist. Prove actual UID/ACL, alias/mount and
+    directory-flush behavior on disposable host paths before any real backup/restore.
