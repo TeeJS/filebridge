@@ -36,6 +36,8 @@ type backupManifest struct {
 	MAC        string         `json:"authentication"`
 }
 
+type protectedStatePath struct{ kind, path string }
+
 // Verification has no live-state flags or defaults. An unrelated deployment
 // environment must not make this read-only operation inspect an installation.
 func parseBackupVerification(args []string) (options, error) {
@@ -129,20 +131,19 @@ func backupOutput(ctx context.Context, value options, state *store.Store) (strin
 	if err != nil || !parent.IsDir() {
 		return "", errors.New("backup parent directory must already exist")
 	}
-	type protectedPath struct{ kind, path string }
-	protected := []protectedPath{{"state", value.data}, {"key directory", filepath.Dir(value.key)}, {"management-token directory", filepath.Dir(value.admin)}}
+	protected := []protectedStatePath{{"state", value.data}, {"key directory", filepath.Dir(value.key)}, {"management-token directory", filepath.Dir(value.admin)}}
 	if value.workerToken != "" {
-		protected = append(protected, protectedPath{"worker-token directory", filepath.Dir(value.workerToken)})
+		protected = append(protected, protectedStatePath{"worker-token directory", filepath.Dir(value.workerToken)})
 	}
 	if value.workerSpool != "" {
-		protected = append(protected, protectedPath{"spool", value.workerSpool})
+		protected = append(protected, protectedStatePath{"spool", value.workerSpool})
 	}
 	roots, err := configuredRoots(value.roots, value.rootsJSON)
 	if err != nil {
 		return "", err
 	}
 	for _, root := range roots {
-		protected = append(protected, protectedPath{"destination", root.Path})
+		protected = append(protected, protectedStatePath{"destination", root.Path})
 	}
 	if state != nil {
 		paths, err := engine.BackupDestinationPaths(ctx, state)
@@ -150,39 +151,53 @@ func backupOutput(ctx context.Context, value options, state *store.Store) (strin
 			return "", err
 		}
 		for _, path := range paths {
-			protected = append(protected, protectedPath{"saved destination", path})
+			protected = append(protected, protectedStatePath{"saved destination", path})
 		}
 	}
+	if err := checkStateOutputSeparation(target, protected); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func checkStateOutputSeparation(target string, protected []protectedStatePath) error {
 	for _, protected := range protected {
 		if protected.path == "" {
 			continue
 		}
 		canonical, err := canonicalBackupPath(protected.path)
 		if err != nil {
-			return "", fmt.Errorf("the %s path could not be resolved; backup output was not created", protected.kind)
+			return fmt.Errorf("the %s path could not be resolved; output was not created", protected.kind)
 		}
 		if inside(canonical, target) || inside(target, canonical) {
-			return "", fmt.Errorf("backup output must be separate from the %s", protected.kind)
+			return fmt.Errorf("state output must be separate from the %s", protected.kind)
 		}
 		if identity, err := os.Stat(canonical); err == nil {
 			if !identity.IsDir() {
-				return "", fmt.Errorf("the protected %s must be a directory", protected.kind)
+				return fmt.Errorf("the protected %s must be a directory", protected.kind)
 			}
 			aliases, err := backupHasAncestorIdentity(target, identity, os.Stat)
 			if err != nil {
-				return "", fmt.Errorf("the %s identity could not be checked", protected.kind)
+				return fmt.Errorf("the %s identity could not be checked", protected.kind)
 			}
 			if aliases {
-				return "", fmt.Errorf("backup output aliases the %s", protected.kind)
+				return fmt.Errorf("state output aliases the %s", protected.kind)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("the %s could not be checked", protected.kind)
+			return fmt.Errorf("the %s could not be checked", protected.kind)
 		}
 	}
-	return target, nil
+	return nil
 }
 
 func backupHasAncestorIdentity(target string, identity os.FileInfo, stat func(string) (os.FileInfo, error)) (bool, error) {
+	if info, err := stat(target); err == nil {
+		if os.SameFile(identity, info) {
+			return true, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
 	for ancestor := filepath.Dir(target); ; ancestor = filepath.Dir(ancestor) {
 		info, err := stat(ancestor)
 		if err != nil {
@@ -232,7 +247,7 @@ func backupState(ctx context.Context, value options) error {
 	}
 	// Failures preserve the exclusively created partial directory for review. A
 	// usable backup always has both files and passes state-verify.
-	snapshot, err := state.Snapshot(ctx, filepath.Join(target, "state.db"))
+	snapshot, err := state.BackupSnapshot(ctx, filepath.Join(target, "state.db"))
 	if err != nil {
 		return fmt.Errorf("backup incomplete; partial directory preserved: %w", err)
 	}
@@ -348,7 +363,7 @@ func verifyBackup(ctx context.Context, directory string, key []byte) (backupMani
 	}
 	counts, _ := json.Marshal(verified.ByKind)
 	expectedCounts, _ := json.Marshal(manifest.Counts)
-	if verified.Schema != manifest.Schema || verified.Bytes != manifest.Bytes || verified.SHA256 != manifest.SHA256 || verified.Records != manifest.Records || !bytes.Equal(counts, expectedCounts) {
+	if !verified.InertBackup || verified.InstanceID != manifest.InstanceID || verified.Schema != manifest.Schema || verified.Bytes != manifest.Bytes || verified.SHA256 != manifest.SHA256 || verified.Records != manifest.Records || !bytes.Equal(counts, expectedCounts) {
 		return zero, store.SnapshotInfo{}, errors.New("backup contents do not match the authenticated manifest")
 	}
 	after, err := os.Lstat(directory)

@@ -47,3 +47,44 @@ func TestScopedCredentialCannotApproveOrEscapeJobsAndRevokesImmediately(t *testi
 		t.Fatal("issued an admin credential through the scoped endpoint")
 	}
 }
+
+func TestCredentialIndexMustRemainActiveEvenWithValidPayload(t *testing.T) {
+	ctx := context.Background()
+	state, err := store.Open(ctx, filepath.Join(t.TempDir(), "state3"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	manager, err := New(state, "fixture", strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, token, err := manager.Create(ctx, "reader", []string{"jobs:read"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := manager.Authenticate(ctx, "Bearer "+token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"revoked", "unknown", ""} {
+		err = state.Update(ctx, func(tx *store.Tx) error {
+			row, err := tx.Get(ctx, "credential", credential.ID)
+			if err != nil {
+				return err
+			}
+			row.State = status
+			_, err = tx.Put(ctx, row, row.Version)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = manager.Authenticate(ctx, "Bearer "+token); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal("inactive index accepted valid credential payload", status, err)
+		}
+		if _, err = manager.Revalidate(ctx, principal); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal("inactive index revalidated", status, err)
+		}
+	}
+}

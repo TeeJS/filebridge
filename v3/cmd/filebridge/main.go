@@ -45,6 +45,7 @@ type options struct {
 	rootsJSON                              string
 	confirmRoot                            string
 	backupOut, backupFrom                  string
+	confirmRestore                         string
 	workerURL, workerToken, workerSpool    string
 	webMaxFileBytes                        int64
 	roots                                  rootFlags
@@ -69,6 +70,10 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&value.confirmRoot, "confirm-root", "", "Root ID deliberately selected for offline enrollment")
 	if command == "state-backup" {
 		flags.StringVar(&value.backupOut, "out", "", "New directory for an offline encrypted-state backup")
+	}
+	if command == "state-restore" {
+		flags.StringVar(&value.backupFrom, "from", "", "Verified backup directory")
+		flags.StringVar(&value.confirmRestore, "confirm-restore", "", "Installation ID whose original engine is stopped")
 	}
 	flags.StringVar(&value.workerURL, "worker-url", env("FILEBRIDGE_WORKER_URL", ""), "Private browser worker origin")
 	flags.StringVar(&value.workerToken, "worker-token-file", env("FILEBRIDGE_WORKER_TOKEN_FILE", ""), "Private worker bearer file")
@@ -174,6 +179,9 @@ func configuredRoots(values rootFlags, rawJSON string) ([]model.Root, error) {
 	return out, nil
 }
 func initialize(ctx context.Context, value options) error {
+	if err := store.CheckRestoreInterlock(value.data); err != nil {
+		return err
+	}
 	for _, file := range []string{filepath.Join(value.data, "state.db"), value.key, value.admin} {
 		if _, err := os.Lstat(file); err == nil {
 			return errors.New("initialization refuses existing state or secrets; use serve with the existing paths")
@@ -303,14 +311,14 @@ func serve(ctx context.Context, value options) error {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: filebridge init|serve|root-enroll|root-reenroll|state-backup|state-verify --key-file PATH [--data-dir PATH]")
+		return errors.New("usage: filebridge init|serve|root-enroll|root-reenroll|state-backup|state-verify|state-restore --key-file PATH [--data-dir PATH]")
 	}
 	if args[0] == "version" {
 		fmt.Fprintln(os.Stdout, model.Version)
 		return nil
 	}
-	if args[0] != "init" && args[0] != "serve" && args[0] != "root-enroll" && args[0] != "root-reenroll" && args[0] != "state-backup" && args[0] != "state-verify" {
-		return errors.New("choose init, serve, root-enroll, root-reenroll, state-backup, state-verify or version")
+	if args[0] != "init" && args[0] != "serve" && args[0] != "root-enroll" && args[0] != "root-reenroll" && args[0] != "state-backup" && args[0] != "state-verify" && args[0] != "state-restore" {
+		return errors.New("choose init, serve, root-enroll, root-reenroll, state-backup, state-verify, state-restore or version")
 	}
 	value, err := parse(args[0], args[1:])
 	if err != nil {
@@ -327,6 +335,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if args[0] == "state-verify" {
 		return verifyStateBackup(ctx, value)
+	}
+	if args[0] == "state-restore" {
+		return restoreState(ctx, value)
 	}
 	return serve(ctx, value)
 }

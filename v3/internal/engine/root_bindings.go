@@ -35,13 +35,21 @@ func BackupDestinationPaths(ctx context.Context, state *store.Store) ([]string, 
 	}
 	paths := make([]string, 0, len(rows.Items))
 	for _, row := range rows.Items {
-		value, err := store.Decode[rootBindingRecord](row)
-		if err != nil || value.Path == "" || !filepath.IsAbs(value.Path) {
-			return nil, errors.New("saved destination path needs review before backup")
+		path, err := BackupDestinationPath(row)
+		if err != nil {
+			return nil, err
 		}
-		paths = append(paths, value.Path)
+		paths = append(paths, path)
 	}
 	return paths, nil
+}
+
+func BackupDestinationPath(row store.Record) (string, error) {
+	value, err := store.Decode[rootBindingRecord](row)
+	if row.Kind != rootBindingKind || err != nil || value.Path == "" || !filepath.IsAbs(value.Path) {
+		return "", errors.New("saved destination path needs review before backup or restore")
+	}
+	return value.Path, nil
 }
 
 type rootMarker struct {

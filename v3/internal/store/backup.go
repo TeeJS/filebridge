@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -21,6 +22,13 @@ import (
 // snapshotSchema is the newest database layout this build can read.
 const snapshotSchema = 1
 
+// FB3B marks a backup as inert even when its file is copied into another folder.
+// Only a committed offline authority reset can return it to application_id zero.
+const BackupApplicationID = 0x46423342
+
+// A non-live schema marker also makes older 3.0 builds refuse an archive.
+const backupSchemaMarker = BackupApplicationID
+
 // snapshotCompanions are the files SQLite keeps beside a database that is, or was,
 // in use. A snapshot is one finished file; any of these beside it means it is not.
 var snapshotCompanions = []string{"-wal", "-shm", "-journal"}
@@ -31,10 +39,12 @@ var snapshotVerifyHook func(target string)
 
 // SnapshotInfo describes a snapshot that was read completely and found sound.
 type SnapshotInfo struct {
-	Bytes   int64
-	SHA256  string
-	Schema  int
-	Records int
+	InstanceID  string
+	InertBackup bool
+	Bytes       int64
+	SHA256      string
+	Schema      int
+	Records     int
 	// ByKind counts records per kind. It holds no record content.
 	ByKind map[string]int
 
@@ -43,6 +53,179 @@ type SnapshotInfo struct {
 	// may not survive a power loss. This is a limit of the file system that the
 	// caller must report; the read-back does not cure it.
 	DirectoryFlushLimited bool
+}
+
+func snapshotURL(target string, query url.Values) string {
+	p := filepath.ToSlash(target)
+	if runtime.GOOS == "windows" {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p, RawQuery: query.Encode()}).String()
+}
+
+func snapshotApplicationID(ctx context.Context, target string) (int, error) {
+	db, err := sql.Open("sqlite", snapshotURL(target, url.Values{"mode": {"ro"}, "immutable": {"1"}, "_pragma": {"query_only(1)"}}))
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var id int
+	err = db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&id)
+	return id, err
+}
+
+// BackupSnapshot produces an inert archive file; Snapshot alone is also used for
+// the live, reset database produced at the end of a restore.
+func (s *Store) BackupSnapshot(ctx context.Context, newFile string) (SnapshotInfo, error) {
+	if s == nil || s.db == nil || s.box == nil {
+		return SnapshotInfo{}, errors.New("backup snapshot requires an open store")
+	}
+	target, err := filepath.Abs(newFile)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	if err = noCompanions(target); err != nil {
+		return SnapshotInfo{}, err
+	}
+	// Reserve an empty final name. Complete, unreset bytes are never written to
+	// that name: stamp a private preparing file first, then copy its inert header
+	// and bytes. Interrupted/unknown outputs are preserved, never repaired.
+	reserved, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	defer reserved.Close()
+	reservedInfo, err := reserved.Stat()
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	nonce := make([]byte, 16)
+	if _, err = rand.Read(nonce); err != nil {
+		return SnapshotInfo{}, err
+	}
+	preparing := filepath.Join(filepath.Dir(target), ".backup-preparing-"+hex.EncodeToString(nonce)+".db")
+	initial, err := s.Snapshot(ctx, preparing)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	before, err := plainFile(preparing)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	db, err := sql.Open("sqlite", snapshotURL(preparing, url.Values{"mode": {"rw"}, "_pragma": {"journal_mode(DELETE)", "synchronous(FULL)"}}))
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	stampErr := func() error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id=%d", BackupApplicationID)); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", backupSchemaMarker)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
+	closeErr := db.Close()
+	if stampErr != nil || closeErr != nil {
+		return SnapshotInfo{}, errors.New("backup stamp could not be committed; output was preserved")
+	}
+	named, err := plainFile(preparing)
+	if err != nil || !os.SameFile(before, named) {
+		return SnapshotInfo{}, errors.New("backup preparation changed while stamping; output was preserved")
+	}
+	file, err := os.OpenFile(preparing, os.O_RDWR, 0)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	opened, statErr := file.Stat()
+	if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+		file.Close()
+		return SnapshotInfo{}, errors.New("backup preparation changed while opening for flush")
+	}
+	flushErr, fileCloseErr := file.Sync(), file.Close()
+	if flushErr != nil || fileCloseErr != nil {
+		return SnapshotInfo{}, errors.New("backup stamp could not be flushed; output was preserved")
+	}
+	inert, err := verifySnapshot(ctx, preparing, s.box)
+	if err != nil || !inert.InertBackup {
+		return SnapshotInfo{}, errors.New("backup preparation failed read-back; output was preserved")
+	}
+	input, inputInfo, err := openPlain(preparing)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	if !os.SameFile(before, inputInfo) {
+		input.Close()
+		return SnapshotInfo{}, errors.New("backup preparation identity changed")
+	}
+	n, copyErr := io.CopyBuffer(reserved, snapshotContextReader{ctx, input}, make([]byte, 1<<20))
+	input.Close()
+	if copyErr == nil {
+		copyErr = reserved.Sync()
+	}
+	reservedCloseErr := reserved.Close()
+	if copyErr != nil || reservedCloseErr != nil || n != inert.Bytes {
+		return SnapshotInfo{}, errors.New("inert backup copy failed; partial output was preserved")
+	}
+	finalInfo, err := plainFile(target)
+	if err != nil || !os.SameFile(reservedInfo, finalInfo) {
+		return SnapshotInfo{}, errors.New("backup output identity changed")
+	}
+	info, err := verifySnapshot(ctx, target, s.box)
+	if err != nil || !info.InertBackup || info.SHA256 != inert.SHA256 {
+		return SnapshotInfo{}, errors.New("inert backup failed final read-back; output was preserved")
+	}
+	cleanup, err := plainFile(preparing)
+	if err != nil || !os.SameFile(before, cleanup) {
+		return SnapshotInfo{}, errors.New("backup preparation was replaced; unknown output was preserved")
+	}
+	if err = os.Remove(preparing); err != nil {
+		return SnapshotInfo{}, errors.New("owned backup preparation could not be removed; output was preserved")
+	}
+	limited := true
+	if dir, err := os.Open(filepath.Dir(target)); err == nil {
+		limited = dir.Sync() != nil
+		dir.Close()
+	}
+	info.DirectoryFlushLimited = limited || initial.DirectoryFlushLimited
+	return info, nil
+}
+
+type snapshotContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r snapshotContextReader) Read(value []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(value)
+}
+
+// ActivateRestoredSnapshot participates in the same transaction as all authority
+// invalidation. Rolling that transaction back keeps the backup file inert.
+func (t *Tx) ActivateRestoredSnapshot(ctx context.Context) error {
+	var id, version int
+	if err := t.sql.QueryRowContext(ctx, "PRAGMA application_id").Scan(&id); err != nil {
+		return err
+	}
+	if err := t.sql.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if id != BackupApplicationID || version != backupSchemaMarker {
+		return errors.New("activation requires both inert archive markers")
+	}
+	if _, err := t.sql.ExecContext(ctx, "PRAGMA application_id=0"); err != nil {
+		return err
+	}
+	_, err := t.sql.ExecContext(ctx, "PRAGMA user_version=1")
+	return err
 }
 
 // Snapshot writes a consistent copy of the whole state into newFile, which must not
@@ -111,6 +294,13 @@ func (s *Store) Snapshot(ctx context.Context, newFile string) (SnapshotInfo, err
 // that the key does not decrypt or that the store could not read back after a
 // restore, and a file that was replaced or changed while it was being read.
 func VerifySnapshot(ctx context.Context, file string, key []byte) (SnapshotInfo, error) {
+	return VisitSnapshot(ctx, file, key, nil)
+}
+
+// VisitSnapshot exposes decrypted records only to an offline caller. Treat all
+// visited values as provisional until the complete verification returns nil.
+// It has the same read-only and identity checks as VerifySnapshot.
+func VisitSnapshot(ctx context.Context, file string, key []byte, visit func(Record) error) (SnapshotInfo, error) {
 	if len(key) != 32 {
 		return SnapshotInfo{}, errors.New("state encryption requires a 32-byte key")
 	}
@@ -126,7 +316,7 @@ func VerifySnapshot(ctx context.Context, file string, key []byte) (SnapshotInfo,
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
-	return verifySnapshot(ctx, target, box)
+	return verifySnapshot(ctx, target, box, visit)
 }
 
 func noCompanions(target string) error {
@@ -172,7 +362,7 @@ func openPlain(target string) (*os.File, os.FileInfo, error) {
 	return handle, opened, nil
 }
 
-func verifySnapshot(ctx context.Context, target string, box cipher.AEAD) (SnapshotInfo, error) {
+func verifySnapshot(ctx context.Context, target string, box cipher.AEAD, visit ...func(Record) error) (SnapshotInfo, error) {
 	if err := noCompanions(target); err != nil {
 		return SnapshotInfo{}, err
 	}
@@ -201,7 +391,7 @@ func verifySnapshot(ctx context.Context, target string, box cipher.AEAD) (Snapsh
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	err = readSnapshot(ctx, db, box, &out)
+	err = readSnapshot(ctx, db, box, &out, visit...)
 	if closeErr := db.Close(); err == nil {
 		err = closeErr
 	}
@@ -238,9 +428,23 @@ func verifySnapshot(ctx context.Context, target string, box cipher.AEAD) (Snapsh
 	return out, nil
 }
 
-func readSnapshot(ctx context.Context, db *sql.DB, box cipher.AEAD, out *SnapshotInfo) error {
+func readSnapshot(ctx context.Context, db *sql.DB, box cipher.AEAD, out *SnapshotInfo, visit ...func(Record) error) error {
+	var applicationID int
+	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&applicationID); err != nil {
+		return errors.New("snapshot application identifier could not be read")
+	}
+	if applicationID != 0 && applicationID != BackupApplicationID {
+		return errors.New("snapshot belongs to an unsupported application")
+	}
+	out.InertBackup = applicationID == BackupApplicationID
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&out.Schema); err != nil {
 		return errors.New("snapshot is not a readable state database")
+	}
+	if out.InertBackup {
+		if out.Schema != backupSchemaMarker {
+			return errors.New("backup archive has an invalid schema marker")
+		}
+		out.Schema = snapshotSchema
 	}
 	if out.Schema > snapshotSchema {
 		return errors.New("snapshot was written by a newer FileBridge; it is not read by this version")
@@ -320,8 +524,21 @@ func readSnapshot(ctx context.Context, db *sql.DB, box cipher.AEAD, out *Snapsho
 		if !json.Valid(plain) {
 			return errors.New("a snapshot record is not valid state")
 		}
+		if len(visit) > 0 && visit[0] != nil {
+			createdAt, _ := time.Parse(time.RFC3339Nano, created.String)
+			if err := visit[0](Record{Kind: kind.String, ID: id.String, Version: version.Int64, JobID: jobID.String, State: state.String, RequestKey: requestKey.String, CreatedAt: createdAt, Payload: plain}); err != nil {
+				return err
+			}
+		}
 		if kind.String == "internal" && id.String == "key-check" {
 			keyChecked = true
+		}
+		if kind.String == "settings" && id.String == "main" {
+			var identity struct{ InstanceID string }
+			if err := json.Unmarshal(plain, &identity); err != nil {
+				return errors.New("snapshot installation settings are not readable")
+			}
+			out.InstanceID = identity.InstanceID
 		}
 		out.Records++
 		out.ByKind[kind.String]++

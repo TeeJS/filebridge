@@ -130,6 +130,9 @@ func (m *Manager) lookup(ctx context.Context, reader requestReader, hash string)
 	if err != nil {
 		return Principal{}, ErrUnauthorized
 	}
+	if r.State != "active" {
+		return Principal{}, ErrUnauthorized
+	}
 	credential, err := store.Decode[storedCredential](r)
 	if err != nil {
 		return Principal{}, ErrUnauthorized

@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,6 +41,20 @@ type Tx struct {
 	store *Store
 }
 
+const RestorePendingFile = "restore.pending"
+
+func CheckRestoreInterlock(directory string) error {
+	if strings.HasPrefix(strings.ToLower(filepath.Base(directory)), ".restore-stage-") {
+		return errors.New("private restore staging cannot be opened as an engine installation")
+	}
+	if _, err := os.Lstat(filepath.Join(directory, RestorePendingFile)); err == nil {
+		return errors.New("restore is unfinished; preserve this directory and review it before starting an engine")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return errors.New("restore interlock could not be checked; state was not opened")
+	}
+	return nil
+}
+
 type Record struct {
 	Kind       string
 	ID         string
@@ -62,22 +78,59 @@ func Decode[T any](record Record) (T, error) {
 }
 
 func Open(ctx context.Context, directory string, key []byte) (_ *Store, err error) {
-	return openStore(ctx, directory, key, false)
+	return openStore(ctx, directory, key, false, nil)
 }
 
 // OpenExisting takes the same lifetime lock but cannot initialize missing state.
 // The database existence check happens again after locking, closing the window
 // between a caller's preflight check and opening the database.
 func OpenExisting(ctx context.Context, directory string, key []byte) (*Store, error) {
-	return openStore(ctx, directory, key, true)
+	return openStore(ctx, directory, key, true, nil)
 }
 
-func openStore(ctx context.Context, directory string, key []byte, existingOnly bool) (_ *Store, err error) {
+// OpenRestoreStaging is only for the offline restore command's new private
+// staging directory. Both its marker and its parent's must match that request.
+// Normal Open/OpenExisting and every engine path always refuse these markers.
+func OpenRestoreStaging(ctx context.Context, directory string, key, expectedMarker []byte) (*Store, error) {
+	if !strings.HasPrefix(strings.ToLower(filepath.Base(directory)), ".restore-stage-") || len(expectedMarker) == 0 || len(expectedMarker) > 4096 {
+		return nil, errors.New("restore staging requires its owned request interlock")
+	}
+	return openStore(ctx, directory, key, true, expectedMarker)
+}
+
+func checkOpenInterlock(directory string, expected []byte) error {
+	if len(expected) == 0 {
+		return CheckRestoreInterlock(directory)
+	}
+	for _, path := range []string{filepath.Join(directory, RestorePendingFile), filepath.Join(filepath.Dir(directory), RestorePendingFile)} {
+		before, err := os.Lstat(path)
+		if err != nil || !before.Mode().IsRegular() || before.Size() > 4096 {
+			return errors.New("restore staging interlock is missing or changed")
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		opened, statErr := file.Stat()
+		data, readErr := io.ReadAll(io.LimitReader(file, 4097))
+		closeErr := file.Close()
+		after, afterErr := os.Lstat(path)
+		if statErr != nil || readErr != nil || closeErr != nil || afterErr != nil || !after.Mode().IsRegular() || !os.SameFile(before, opened) || !os.SameFile(opened, after) || !bytes.Equal(data, expected) {
+			return errors.New("restore staging interlock could not be verified")
+		}
+	}
+	return nil
+}
+
+func openStore(ctx context.Context, directory string, key []byte, existingOnly bool, restoreMarker []byte) (_ *Store, err error) {
 	if len(key) != 32 {
 		return nil, errors.New("state encryption requires a 32-byte key")
 	}
 	directory, err = filepath.Abs(directory)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkOpenInterlock(directory, restoreMarker); err != nil {
 		return nil, err
 	}
 	base := strings.ToLower(filepath.Base(directory))
@@ -104,6 +157,23 @@ func openStore(ctx context.Context, directory string, key []byte, existingOnly b
 			return nil, err
 		}
 	}
+	if info, err := os.Lstat(filepath.Join(directory, "state.db")); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, errors.New("state database must be a regular file")
+		}
+		id, err := snapshotApplicationID(ctx, filepath.Join(directory, "state.db"))
+		if err != nil {
+			return nil, errors.New("state database header could not be read")
+		}
+		if id == BackupApplicationID && len(restoreMarker) == 0 {
+			return nil, errors.New("this is an inert state backup; use state-restore before serving it")
+		}
+		if id != 0 && id != BackupApplicationID {
+			return nil, errors.New("state belongs to an unsupported application")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	lock := flock.New(filepath.Join(directory, "engine.lock"))
 	locked, err := lock.TryLock()
 	if err != nil {
@@ -118,6 +188,9 @@ func openStore(ctx context.Context, directory string, key []byte, existingOnly b
 			s.Close()
 		}
 	}()
+	if err := checkOpenInterlock(directory, restoreMarker); err != nil {
+		return nil, err
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -166,8 +239,18 @@ func openStore(ctx context.Context, directory string, key []byte, existingOnly b
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return nil, err
 	}
-	if version > 1 || (!fresh && version == 0) {
+	if (version > 1 || (!fresh && version == 0)) && !(len(restoreMarker) > 0 && version == backupSchemaMarker) {
 		return nil, errors.New("unsupported or uninitialized existing database; no empty-state fallback")
+	}
+	var applicationID int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&applicationID); err != nil {
+		return nil, err
+	}
+	if applicationID != 0 && (applicationID != BackupApplicationID || len(restoreMarker) == 0) {
+		return nil, errors.New("inert backup or unsupported state; use state-restore")
+	}
+	if (applicationID == BackupApplicationID) != (version == backupSchemaMarker) {
+		return nil, errors.New("state archive markers do not match")
 	}
 	if fresh {
 		err = s.Update(ctx, func(tx *Tx) error {
