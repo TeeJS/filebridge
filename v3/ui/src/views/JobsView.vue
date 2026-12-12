@@ -261,6 +261,12 @@ async function confirmDelete(): Promise<void> {
                       <RouterLink :to="{ name: 'history', query: { job: job.id } }">
                         Run history
                       </RouterLink>
+                      <RouterLink
+                        v-if="job.provider === 'web'"
+                        :to="{ name: 'job-fetched', params: { id: job.id } }"
+                      >
+                        Fetched items
+                      </RouterLink>
                       <button
                         type="button"
                         :disabled="job.sourceUrlRedacted"

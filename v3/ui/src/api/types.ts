@@ -122,6 +122,10 @@ export interface Config {
 }
 export interface RecoveryIssue { id: string; version: number; runId: string; rootId: string; relativePath: string; message: string; updatedAt: string; artifactPaths: string[] }
 export interface RecoveryReview { id: string; reviewedAt: string; reviewedBy: string }
+export interface SeenItem { id: string; version: number; itemId: string; issuePeriod: string; runId: string; completedAt: string }
+export interface SeenPage extends Page<SeenItem> { jobId: string; jobRevision: number; scope: string }
+export interface ForgetSeenInput { expectedRevision: number; scope: string; entries: { id: string; version: number }[]; requestId: string; confirmForget: true }
+export interface ForgetSeenResult { jobId: string; forgotten: number; stalePreviews: number; at: string; by: string }
 export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[]; recoveries?: RecoveryIssue[] }
 export interface LoginSession { id: string; url: string; expiresAt: string }
 export interface WebLoginStatus { state: 'waiting' | 'connected' | 'expired' | 'failed'; message?: string }

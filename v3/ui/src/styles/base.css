@@ -103,6 +103,7 @@ td { padding: 0.8rem 1rem; border-bottom: 1px solid var(--line); vertical-align:
 tr:last-child td { border-bottom: none; }
 td.wrap { overflow-wrap: anywhere; }
 td.num, th.num { text-align: right; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
 .sub { color: var(--muted); font-size: 0.9rem; }
 .name { font-weight: 700; font-size: 1.25rem; }
 .empty { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }

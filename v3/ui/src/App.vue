@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import RunBar from './components/RunBar.vue'
 import { googleResult } from './lib/googleResult'
 import { data, inboxCount, startData, stopData } from './stores/data'
@@ -10,6 +11,7 @@ import SignInView from './views/SignInView.vue'
 // A Google sign-in returns to a new tab that has no access token. Tell the person what
 // happened there instead of asking them to sign in first.
 const googleCallback = ref(googleResult(window.location.pathname, window.location.search))
+const route = useRoute()
 
 watch(
   () => session.status,
@@ -52,7 +54,11 @@ watch(
         class="nav"
         aria-label="Main"
       >
-        <RouterLink to="/jobs">
+        <RouterLink
+          to="/jobs"
+          :class="{ 'router-link-active': route.path.startsWith('/jobs/') }"
+          :aria-current="route.path.startsWith('/jobs/') ? 'location' : undefined"
+        >
           <svg
             viewBox="0 0 24 24"
             fill="none"
@@ -79,7 +85,11 @@ watch(
             :aria-label="inboxCount + ' items need attention'"
           >{{ inboxCount }}</span>
         </RouterLink>
-        <RouterLink to="/history">
+        <RouterLink
+          to="/history"
+          :class="{ 'router-link-active': route.path.startsWith('/runs/') }"
+          :aria-current="route.path.startsWith('/runs/') ? 'location' : undefined"
+        >
           <svg
             viewBox="0 0 24 24"
             fill="none"

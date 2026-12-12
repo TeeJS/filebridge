@@ -5,6 +5,8 @@ import type {
   AgentCredential,
   Config,
   CredentialDraft,
+  ForgetSeenInput,
+  ForgetSeenResult,
   GoogleConfig,
   Inbox,
   Job,
@@ -21,6 +23,7 @@ import type {
   RunDetail,
   RunState,
   Session,
+  SeenPage,
   SiteRule,
   WebLoginStatus,
 } from './types'
@@ -46,6 +49,10 @@ export const api = {
   jobs: (params: Paging & { enabled?: boolean; provider?: Provider } = {}): Promise<Page<Job>> =>
     request('GET', `/jobs${query({ ...params })}`),
   job: (jobId: string): Promise<Job> => request('GET', `/jobs/${id(jobId)}`),
+  seenItems: (jobId: string, params: Paging = {}): Promise<SeenPage> =>
+    request('GET', `/jobs/${id(jobId)}/seen${query({ ...params })}`),
+  forgetSeen: (jobId: string, body: ForgetSeenInput): Promise<ForgetSeenResult> =>
+    request('POST', `/jobs/${id(jobId)}/seen/forget`, body),
   createJob: (job: JobDraft): Promise<Job> => request('POST', '/jobs', job),
   updateJob: (jobId: string, expectedRevision: number, job: JobDraft): Promise<Job> =>
     request('PUT', `/jobs/${id(jobId)}`, { expectedRevision, job }),
