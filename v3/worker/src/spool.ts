@@ -259,6 +259,12 @@ export class Spool {
     }
   }
 
+  /** True when a staged file is a regular file with exactly one name. */
+  async soleName(taskId: string, fileId: string): Promise<boolean> {
+    const info = await lstat(this.filePath(taskId, fileId), { bigint: true }).catch(() => null)
+    return info !== null && info.isFile() && !info.isSymbolicLink() && info.nlink === 1n
+  }
+
   /** Size of one staged file, or 0 when it is not there. */
   async fileBytes(taskId: string, fileId: string): Promise<number> {
     const info = await lstat(this.filePath(taskId, fileId)).catch(() => null)

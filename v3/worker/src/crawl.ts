@@ -349,6 +349,10 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
         staged.set(fileId, 0)
         // Drop the browser's name now; the staged file is then the only one.
         await download.delete()
+        // Nothing is reported until the staged name is the file's only name.
+        if (!(await spool.soleName(task.taskId, fileId))) {
+          throw new WorkerError('transfer-unsupported', 'The finished download still has a second name in scratch space.')
+        }
         const inspected = await inspectFile(target)
         lease.commit(inspected.bytes)
         staged.set(fileId, inspected.bytes)

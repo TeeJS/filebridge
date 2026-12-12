@@ -199,8 +199,11 @@ test('adopt gives a download its staged name without a second copy', async () =>
     const [from, to] = await Promise.all([lstat(source, { bigint: true }), lstat(target, { bigint: true })])
     assert.equal(to.ino, from.ino, 'one file, two names')
     assert.equal(to.nlink, 2n)
+    assert.equal(await spool.soleName(id('a'), 'i0001-f001'), false, 'the scratch name is still an alias')
     // The browser then deletes its own name; the staged file stays, alone.
     await rm(source)
+    assert.equal(await spool.soleName(id('a'), 'i0001-f001'), true)
+    assert.equal(await spool.soleName(id('a'), 'i0009-f001'), false, 'a missing file has no name')
     assert.equal(await readFile(target, 'utf8'), 'PAYLOAD')
     assert.equal((await lstat(target)).nlink, 1)
     assert.equal(await spool.fileBytes(id('a'), 'i0001-f001'), 7)
