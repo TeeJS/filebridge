@@ -316,7 +316,7 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 		return false
 	}
 	expected := s.Engine.Options.PublicURL
-	if expected == "" || loopbackHost(r.Host) {
+	if expected == "" || localRequest(r) {
 		scheme := "http"
 		if r.TLS != nil {
 			scheme = "https"
@@ -338,8 +338,19 @@ func loopbackHost(authority string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
+
+// localRequest reports a request made on this machine: a loopback Host that also
+// arrived over a loopback connection. The Host header alone is chosen by the client,
+// so a LAN client naming "localhost" must not be treated as local.
+func localRequest(r *http.Request) bool {
+	if !loopbackHost(r.Host) {
+		return false
+	}
+	peer := net.ParseIP(remoteHost(r.RemoteAddr))
+	return peer != nil && peer.IsLoopback()
+}
 func (s *Server) allowedHost(r *http.Request) bool {
-	if loopbackHost(r.Host) {
+	if localRequest(r) {
 		return true
 	}
 	if s.Engine.Options.PublicURL == "" {

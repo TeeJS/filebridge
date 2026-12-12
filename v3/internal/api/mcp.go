@@ -126,7 +126,8 @@ func protocolServer(e *engine.Engine, p auth.Principal) *mcp.Server {
 	return server
 }
 func addTool[In any](server *mcp.Server, name, description string, readOnly, openWorld bool, fn func(context.Context, In) (any, error)) {
-	destructive := !readOnly && (name == "run_job" || name == "apply_job_update")
+	// cancel_run stops work in progress, so a client should ask before calling it too.
+	destructive := !readOnly && (name == "run_job" || name == "apply_job_update" || name == "cancel_run")
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, IdempotentHint: true, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, any, error) {
 		value, err := fn(ctx, input)
 		if err != nil {
