@@ -1,0 +1,19 @@
+# One-time initialization only. Creates the state database, the encryption key and
+# the management token, then exits. It refuses to run if any of them already exist.
+#
+#   docker compose --env-file filebridge.env -f compose.yaml -f compose.init.yaml \
+#     run --rm --no-deps engine init
+#
+# The only difference from compose.yaml: the engine's secrets directory is writable
+# for this one command. Never add this file to the normal "up" command.
+
+services:
+  engine:
+    ports: !reset []
+    volumes:
+      - type: bind
+        source: ${FILEBRIDGE_SECRETS_DIR}/engine
+        target: /secrets/engine
+        read_only: false
+        bind:
+          create_host_path: false

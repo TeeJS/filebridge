@@ -1,0 +1,13 @@
+# Context is v3/. Send only what the engine image is built from.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!ui/
+ui/node_modules/
+ui/dist/
+internal/webui/dist/
+**/*_test.go
+**/.local/
+**/bin/

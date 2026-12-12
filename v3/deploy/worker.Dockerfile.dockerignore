@@ -1,0 +1,6 @@
+# Context is v3/. Send only what the worker image is built from.
+*
+!worker/package.json
+!worker/package-lock.json
+!worker/tsconfig.json
+!worker/src/
