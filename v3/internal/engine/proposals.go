@@ -18,12 +18,23 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
 
+// proposalRecord is the small, mutable row. The plan itself is a separate immutable
+// record under the same ID (see plans.go). View.Preview.ID equals View.ID, so a
+// preview is looked up directly.
 type proposalRecord struct {
 	View               model.Proposal
 	Job                model.JobDraft
-	Plan               drive.Plan
 	ActorID, InputHash string
 	RunDate            time.Time
+	// PlanFiles and PlanErrors are the plan's copy and error counts.
+	PlanFiles, PlanErrors int
+	// PlanDropped is set once the plan was removed because it can no longer be applied.
+	PlanDropped bool
+	// Overrides is true when the previewed draft differs from the job it was made for.
+	Overrides bool
+	// Who approved or rejected, and when.
+	DecidedBy, DeciderID string
+	DecidedAt            *time.Time
 }
 
 var requestPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{8,200}$`)
@@ -60,7 +71,7 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		if saved.InputHash != hash || saved.ActorID != p.CredentialID {
 			return model.Proposal{}, fail("revision_conflict", "This request ID was already used for a different request.")
 		}
-		return e.proposalView(p, saved.View), nil
+		return e.proposalView(p, effectiveProposal(saved.View, time.Now())), nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return model.Proposal{}, err
 	}
@@ -115,10 +126,15 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	if err != nil {
 		return model.Proposal{}, err
 	}
-	preview := model.Preview{ID: model.ID(), JobID: jobID, Revision: job.View.Revision, CreatedAt: now, Counts: planned.Counts(), Actions: page(planned.Actions, 0, 50), Issues: planned.Issues()}
-	view := model.Proposal{ID: model.ID(), JobID: jobID, ExpectedRevision: job.View.Revision, Proposer: p.Name, CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), Status: "pending", SourceURL: draft.SourceURL, PreviousSourceURL: job.View.SourceURL, IssueMonth: draft.IssueMonth, ResolvedDestination: planned.Destination, RequestID: input.RequestID, Preview: preview}
-	saved := proposalRecord{View: view, Job: draft, Plan: planned, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate}
+	id := model.ID()
+	preview := model.Preview{ID: id, JobID: jobID, Revision: job.View.Revision, CreatedAt: now, Counts: planned.Counts(), Actions: page(planned.Actions, 0, 50), Issues: planned.Issues()}
+	view := model.Proposal{ID: id, JobID: jobID, ExpectedRevision: job.View.Revision, Proposer: p.Name, CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), Status: "pending", SourceURL: draft.SourceURL, PreviousSourceURL: job.View.SourceURL, IssueMonth: draft.IssueMonth, ResolvedDestination: planned.Destination, RequestID: input.RequestID, Preview: preview}
+	saved := proposalRecord{View: view, Job: draft, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate, PlanFiles: len(planned.Copies), PlanErrors: len(planned.Errors), Overrides: !sameDraft(draft, job.View.JobDraft)}
 	record, err := store.Encode("proposal", view.ID, saved)
+	if err != nil {
+		return model.Proposal{}, err
+	}
+	stored, err := planRecord(view.ID, jobID, planned)
 	if err != nil {
 		return model.Proposal{}, err
 	}
@@ -144,6 +160,22 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		if latest.State == "deleted" || latestJob.View.Revision != input.ExpectedRevision {
 			return store.ErrConflict
 		}
+		// A retried request must get its original answer, not a "too many" refusal.
+		if _, err = tx.ByRequest(ctx, "proposal", key); err == nil {
+			return store.ErrDuplicateRequest
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		outstanding, err := expireProposals(ctx, tx, jobID, now)
+		if err != nil {
+			return err
+		}
+		if outstanding >= maxOutstandingProposals {
+			return fail("unavailable", "This job already has the maximum number of previews waiting. Approve, reject or let one expire first.")
+		}
+		if _, err = tx.Put(ctx, stored, 0); err != nil {
+			return err
+		}
 		_, err = tx.Put(ctx, record, 0)
 		return err
 	})
@@ -159,7 +191,7 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		if other.InputHash != hash || other.ActorID != p.CredentialID {
 			return model.Proposal{}, store.ErrConflict
 		}
-		return e.proposalView(p, other.View), nil
+		return e.proposalView(p, effectiveProposal(other.View, time.Now())), nil
 	}
 	if err != nil {
 		return model.Proposal{}, err
@@ -178,10 +210,17 @@ func (e *Engine) ListProposals(ctx context.Context, p auth.Principal, jobID, sta
 	if err := e.requireList(ctx, p, "proposals:read", jobID); err != nil {
 		return model.Page[model.Proposal]{}, err
 	}
-	rows, err := e.State.Scan(ctx, store.Query{Kind: "proposal", JobID: jobID, State: status, Limit: 100000})
+	// Expiry is decided at read time, so a stored "pending" or "approved" row may really
+	// be stale. Those three statuses are therefore filtered after reading, not in the store.
+	query := store.Query{Kind: "proposal", JobID: jobID, Limit: 100000}
+	if status != "" && status != "pending" && status != "approved" && status != "stale" {
+		query.State = status
+	}
+	rows, err := e.State.Scan(ctx, query)
 	if err != nil {
 		return model.Page[model.Proposal]{}, err
 	}
+	now := time.Now()
 	values := []model.Proposal{}
 	for _, r := range rows.Items {
 		saved, err := store.Decode[proposalRecord](r)
@@ -191,10 +230,9 @@ func (e *Engine) ListProposals(ctx context.Context, p auth.Principal, jobID, sta
 		if !p.Can("proposals:read", saved.View.JobID) {
 			continue
 		}
-		view := saved.View
-		if (view.Status == "pending" || view.Status == "approved") && !time.Now().Before(view.ExpiresAt) {
-			view.Status = "stale"
-			view.StaleReason = "The preview expired; create a new one."
+		view := effectiveProposal(saved.View, now)
+		if status != "" && view.Status != status {
+			continue
 		}
 		values = append(values, e.proposalView(p, view))
 	}
@@ -204,23 +242,24 @@ func (e *Engine) PreviewActions(ctx context.Context, p auth.Principal, id string
 	if err := e.requireList(ctx, p, "proposals:read", ""); err != nil {
 		return model.Page[model.PreviewAction]{}, err
 	}
-	rows, err := e.State.Scan(ctx, store.Query{Kind: "proposal", Limit: 100000})
+	// A preview shares its proposal's ID, so this is two direct reads.
+	r, err := e.State.Get(ctx, "proposal", id)
 	if err != nil {
 		return model.Page[model.PreviewAction]{}, err
 	}
-	for _, r := range rows.Items {
-		saved, err := store.Decode[proposalRecord](r)
-		if err != nil {
-			return model.Page[model.PreviewAction]{}, err
-		}
-		if saved.View.Preview.ID == id {
-			if !p.Can("proposals:read", saved.View.JobID) {
-				return model.Page[model.PreviewAction]{}, auth.ErrForbidden
-			}
-			return page(saved.Plan.Actions, offset, limit), nil
-		}
+	saved, err := store.Decode[proposalRecord](r)
+	if err != nil {
+		return model.Page[model.PreviewAction]{}, err
 	}
-	return model.Page[model.PreviewAction]{}, store.ErrNotFound
+	if !p.Can("proposals:read", saved.View.JobID) {
+		return model.Page[model.PreviewAction]{}, auth.ErrForbidden
+	}
+	plan, err := loadPlan(ctx, e.State, id)
+	if err != nil {
+		// The plan of an expired or rejected preview is removed; its first page stays on the proposal.
+		return model.Page[model.PreviewAction]{}, err
+	}
+	return page(plan.Actions, offset, limit), nil
 }
 func (e *Engine) DecideProposal(ctx context.Context, p auth.Principal, id string, approve bool) (model.Proposal, error) {
 	if err := e.admin(ctx, p); err != nil {
@@ -245,6 +284,11 @@ func (e *Engine) DecideProposal(ctx context.Context, p auth.Principal, id string
 				return nil
 			}
 			saved.View.Status = "rejected"
+			// A rejected plan can never be applied; do not keep it.
+			if err = dropPlan(ctx, tx, id); err != nil {
+				return err
+			}
+			saved.PlanDropped = true
 		} else {
 			if err = proposalCurrent(ctx, tx, saved); err != nil {
 				return err
@@ -257,8 +301,15 @@ func (e *Engine) DecideProposal(ctx context.Context, p auth.Principal, id string
 					return fail("stale_proposal", "Resolve the blocking preview issues first.")
 				}
 			}
+			if saved.View.Status == "approved" {
+				// Repeating an approval changes nothing, including who first gave it.
+				view = saved.View
+				return nil
+			}
 			saved.View.Status = "approved"
 		}
+		decided := time.Now().UTC()
+		saved.DecidedBy, saved.DeciderID, saved.DecidedAt = p.Name, p.CredentialID, &decided
 		next, err := store.Encode("proposal", id, saved)
 		if err != nil {
 			return err

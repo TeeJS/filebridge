@@ -16,13 +16,21 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
 
+// runRecord is rewritten after every file, so it holds no plan: PlanID names the
+// immutable plan record (see plans.go) and the totals it needs are copied in once.
 type runRecord struct {
 	View                   model.Run
-	Snapshot               proposalRecord
 	Principal              auth.Principal
 	AuthorizationExpiresAt time.Time
 	CancelRequested        bool
+	PlanID                 string
+	DestinationRootID      string
+	PlanErrors, FilesTotal int
+	BytesTotal             *int64
 }
+
+// maxConsecutiveFailures stops a run whose files keep failing, for example on a full disk.
+const maxConsecutiveFailures = 3
 type RunRequest struct {
 	ExpectedRevision int64  `json:"expectedRevision"`
 	RequestID        string `json:"requestId"`
@@ -45,7 +53,9 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		return model.Run{}, err
 	}
 	var result model.Run
+	jobChanged := false
 	err = e.State.Update(ctx, func(tx *store.Tx) error {
+		jobChanged = false
 		current, err := e.Auth.RevalidateTx(ctx, tx, p)
 		if err != nil {
 			return err
@@ -73,8 +83,24 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		if err = proposalCurrent(ctx, tx, saved); err != nil {
 			return err
 		}
-		if saved.View.Status != "approved" && (saved.View.Status != "pending" || saved.Job.Authority != "autonomous") {
+		jobRow, err := tx.Get(ctx, "job", jobID)
+		if err != nil {
+			return err
+		}
+		job, err := store.Decode[jobRecord](jobRow)
+		if err != nil {
+			return err
+		}
+		// proposalCurrent has just confirmed the job is at the revision this preview was made for.
+		unchanged := sameDraft(saved.Job, job.View.JobDraft)
+		// Autonomous permission covers the job exactly as configured. A preview that
+		// overrides the source, month or destination needs a person's approval.
+		autonomous := saved.View.Status == "pending" && job.View.Authority == "autonomous" && unchanged
+		if saved.View.Status != "approved" && !autonomous {
 			return auth.ErrForbidden
+		}
+		if saved.PlanDropped {
+			return fail("stale_proposal", "This preview is no longer available; create a new one.")
 		}
 		for _, issue := range saved.View.Preview.Issues {
 			if issue.Blocking {
@@ -90,31 +116,33 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 				return fail("revision_conflict", "This job already has a queued or running transfer.")
 			}
 		}
-		jobRow, err := tx.Get(ctx, "job", jobID)
-		if err != nil {
+		if _, err = tx.Get(ctx, planKind, id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return fail("stale_proposal", "This preview is no longer available; create a new one.")
+			}
 			return err
 		}
-		job, err := store.Decode[jobRecord](jobRow)
-		if err != nil {
-			return err
-		}
-		job.View.JobDraft = saved.Job
-		job.View.Revision++
-		job.View.UpdatedAt = time.Now().UTC()
-		nextJob, err := store.Encode("job", jobID, job)
-		if err != nil {
-			return err
-		}
-		nextJob.State = jobRow.State
-		if _, err = tx.Put(ctx, nextJob, jobRow.Version); err != nil {
-			return err
+		// The job's revision moves only when the approved draft actually changes it.
+		if !unchanged {
+			job.View.JobDraft = saved.Job
+			job.View.Revision++
+			job.View.UpdatedAt = time.Now().UTC()
+			nextJob, err := store.Encode("job", jobID, job)
+			if err != nil {
+				return err
+			}
+			nextJob.State = jobRow.State
+			if _, err = tx.Put(ctx, nextJob, jobRow.Version); err != nil {
+				return err
+			}
+			jobChanged = true
 		}
 		trigger := "agent"
 		if current.Role == "admin" {
 			trigger = "manual"
 		}
 		result = model.Run{ID: model.ID(), JobID: jobID, JobName: job.View.Name, Revision: job.View.Revision, State: "queued", Trigger: trigger, ProposalID: id, CreatedAt: time.Now().UTC(), Warnings: []string{}}
-		run := runRecord{View: result, Snapshot: saved, Principal: current, AuthorizationExpiresAt: saved.View.ExpiresAt}
+		run := runRecord{View: result, Principal: current, AuthorizationExpiresAt: saved.View.ExpiresAt, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
 		nextRun, err := store.Encode("run", result.ID, run)
 		if err != nil {
 			return err
@@ -140,7 +168,10 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		return model.Run{}, err
 	}
 	e.Events.Publish(events.Change{Kind: "run", ID: result.ID, JobID: jobID})
-	e.Events.Publish(events.Change{Kind: "job", ID: jobID, JobID: jobID})
+	e.Events.Publish(events.Change{Kind: "proposal", ID: id, JobID: jobID})
+	if jobChanged {
+		e.Events.Publish(events.Change{Kind: "job", ID: jobID, JobID: jobID})
+	}
 	e.signal()
 	return result, nil
 }
@@ -210,6 +241,16 @@ func (e *Engine) GetRun(ctx context.Context, p auth.Principal, id string, offset
 	}
 	if err = e.require(ctx, p, "runs:read", saved.View.JobID); err != nil {
 		return model.RunDetail{}, err
+	}
+	// Clamp before reading, so the rows fetched and the page reported agree.
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
 	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "outcome", JobID: id, Offset: offset, Limit: limit})
 	if err != nil {
@@ -363,7 +404,16 @@ func (e *Engine) loop(ctx context.Context) {
 		}
 		rows, err := e.State.Scan(ctx, store.Query{Kind: "run", State: "queued", Limit: 100000})
 		if err == nil && len(rows.Items) > 0 {
-			e.execute(ctx, rows.Items[len(rows.Items)-1].ID)
+			if !e.execute(ctx, rows.Items[len(rows.Items)-1].ID) {
+				continue
+			}
+			// The store could not be read or written. Wait before trying again rather
+			// than spinning on the same run.
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
 			continue
 		}
 		select {
@@ -374,7 +424,9 @@ func (e *Engine) loop(ctx context.Context) {
 		}
 	}
 }
-func (e *Engine) execute(parent context.Context, id string) {
+// execute runs one queued run to a final state. It returns true only when the run
+// could not be claimed or closed because of a store failure, so the caller backs off.
+func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	e.mu.Lock()
@@ -400,8 +452,8 @@ func (e *Engine) execute(parent context.Context, id string) {
 		now := time.Now().UTC()
 		run.View.State = "running"
 		run.View.StartedAt = &now
-		total := len(run.Snapshot.Plan.Copies)
-		run.View.Progress = &model.Progress{Phase: "downloading", FilesTotal: &total, BytesTotal: run.Snapshot.View.Preview.Counts.Bytes}
+		total := run.FilesTotal
+		run.View.Progress = &model.Progress{Phase: "downloading", FilesTotal: &total, BytesTotal: run.BytesTotal}
 		next, err := store.Encode("run", id, run)
 		if err != nil {
 			return err
@@ -411,22 +463,36 @@ func (e *Engine) execute(parent context.Context, id string) {
 		_, err = tx.Put(ctx, next, r.Version)
 		return err
 	})
+	closing := context.WithoutCancel(parent)
 	if err != nil {
-		if run.View.ID != "" && run.View.State == "queued" {
-			e.finish(context.WithoutCancel(parent), id, "failed", safeMessage(err))
+		if parent.Err() != nil {
+			return false
 		}
-		return
+		if run.View.ID == "" {
+			// The run row itself could not be read.
+			return true
+		}
+		if run.View.State == "queued" {
+			// Refused: revoked credential, changed job or expired authorization.
+			return e.finish(closing, id, "failed", safeMessage(err)) != nil
+		}
+		return false
 	}
 	e.Events.Publish(events.Change{Kind: "run", ID: id, JobID: run.View.JobID})
-	source := e.driveSource()
-	_, writer, err := e.Root(run.Snapshot.Job.DestinationRootID)
+	plan, err := loadPlan(ctx, e.State, run.PlanID)
 	if err != nil {
-		e.finish(context.WithoutCancel(parent), id, "failed", safeMessage(err))
-		return
+		return e.finish(closing, id, "failed", "The approved plan for this run could not be read; create a fresh preview.") != nil
 	}
-	failures := len(run.Snapshot.Plan.Errors)
+	source := e.driveSource()
+	_, writer, err := e.Root(run.DestinationRootID)
+	if err != nil {
+		return e.finish(closing, id, "failed", safeMessage(err)) != nil
+	}
+	failures := run.PlanErrors
+	consecutive := 0
+	stoppedEarly := false
 	needsLogin := false
-	for _, copy := range run.Snapshot.Plan.Copies {
+	for _, copy := range plan.Copies {
 		if ctx.Err() != nil {
 			break
 		}
@@ -452,7 +518,7 @@ func (e *Engine) execute(parent context.Context, id string) {
 			e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "failed", Message: safeMessage(err)})
 			break
 		}
-		if _, _, err = e.Root(run.Snapshot.Job.DestinationRootID); err != nil {
+		if _, _, err = e.Root(run.DestinationRootID); err != nil {
 			failures++
 			e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "failed", Message: safeMessage(err)})
 			break
@@ -461,7 +527,7 @@ func (e *Engine) execute(parent context.Context, id string) {
 		var result transfer.Result
 		if openErr == nil {
 			size, _ := copy.File.ByteSize()
-			result, openErr = writer.Write(ctx, transfer.Spec{RunID: id, RootID: run.Snapshot.Job.DestinationRootID, RelativePath: copy.RelativePath, ExpectedBytes: size, ExpectedMD5: copy.File.MD5, ExpectedSHA256: copy.File.SHA256, Destination: copy.Destination, ModifiedAt: copy.File.ModifiedAt()}, body)
+			result, openErr = writer.Write(ctx, transfer.Spec{RunID: id, RootID: run.DestinationRootID, RelativePath: copy.RelativePath, ExpectedBytes: size, ExpectedMD5: copy.File.MD5, ExpectedSHA256: copy.File.SHA256, Destination: copy.Destination, ModifiedAt: copy.File.ModifiedAt()}, body)
 			body.Close()
 		}
 		if openErr != nil {
@@ -473,17 +539,21 @@ func (e *Engine) execute(parent context.Context, id string) {
 				needsLogin = true
 			}
 			if err = e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "failed", Message: safeMessage(openErr)}); err != nil {
-				e.finish(context.WithoutCancel(parent), id, "failed", "Could not record the file result; restart to reconcile the durable journal.")
-				return
+				return e.finish(closing, id, "failed", "Could not record the file result; restart to reconcile the durable journal.") != nil
 			}
 			if needsLogin {
 				break
 			}
+			consecutive++
+			if consecutive >= maxConsecutiveFailures {
+				stoppedEarly = true
+				break
+			}
 			continue
 		}
+		consecutive = 0
 		if err = e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "downloaded", Bytes: result.Bytes, SHA256: result.SHA256}); err != nil {
-			e.finish(context.WithoutCancel(parent), id, "failed", "Could not record the committed file; restart to reconcile the durable journal.")
-			return
+			return e.finish(closing, id, "failed", "Could not record the committed file; restart to reconcile the durable journal.") != nil
 		}
 		if len(result.Warnings) > 0 {
 			e.addWarnings(context.WithoutCancel(ctx), id, result.Warnings)
@@ -493,6 +563,9 @@ func (e *Engine) execute(parent context.Context, id string) {
 	if failures > 0 {
 		state = "failed"
 		message = fmt.Sprintf("%d item errors/conflicts; verified successful files were kept.", failures)
+	}
+	if stoppedEarly {
+		message = fmt.Sprintf("Stopped after %d files in a row failed; the remaining files were not attempted. Verified successful files were kept.", maxConsecutiveFailures)
 	}
 	if needsLogin {
 		state = "needs_login"
@@ -505,7 +578,7 @@ func (e *Engine) execute(parent context.Context, id string) {
 			message = "Engine stopped; completed verified files were kept."
 		}
 	}
-	e.finish(context.WithoutCancel(parent), id, state, message)
+	return e.finish(closing, id, state, message) != nil
 }
 func (e *Engine) dispatchAllowed(ctx context.Context, tx *store.Tx, run runRecord) error {
 	if run.CancelRequested {
@@ -534,12 +607,22 @@ func (e *Engine) dispatchAllowed(ctx context.Context, tx *store.Tx, run runRecor
 	}
 	return nil
 }
+// recordOutcome stores one file's result and adjusts the run's counters by the
+// difference from that file's previous result, so recording the same file twice
+// (as startup reconciliation may) never counts it twice and nothing is rescanned.
 func (e *Engine) recordOutcome(ctx context.Context, id string, value model.FileOutcome) error {
+	jobID := ""
 	err := e.State.Update(ctx, func(tx *store.Tx) error {
 		outcomeID := model.RequestKey(id, value.RelativePath)
 		old, err := tx.Get(ctx, "outcome", outcomeID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
+		}
+		var previous model.FileOutcome
+		if err == nil {
+			if previous, err = store.Decode[model.FileOutcome](old); err != nil {
+				return err
+			}
 		}
 		next, err := store.Encode("outcome", outcomeID, value)
 		if err != nil {
@@ -558,19 +641,14 @@ func (e *Engine) recordOutcome(ctx context.Context, id string, value model.FileO
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Scan(ctx, store.Query{Kind: "outcome", JobID: id, State: "downloaded", Limit: 100000})
-		if err != nil {
-			return err
+		jobID = run.View.JobID
+		if previous.State == "downloaded" {
+			run.View.Files--
+			run.View.Bytes -= previous.Bytes
 		}
-		run.View.Files = 0
-		run.View.Bytes = 0
-		for _, row := range rows.Items {
-			outcome, err := store.Decode[model.FileOutcome](row)
-			if err != nil {
-				return err
-			}
+		if value.State == "downloaded" {
 			run.View.Files++
-			run.View.Bytes += outcome.Bytes
+			run.View.Bytes += value.Bytes
 		}
 		if run.View.Progress != nil {
 			run.View.Progress.FilesDone = run.View.Files
@@ -587,7 +665,7 @@ func (e *Engine) recordOutcome(ctx context.Context, id string, value model.FileO
 		return err
 	})
 	if err == nil {
-		e.Events.Publish(events.Change{Kind: "run", ID: id})
+		e.Events.Publish(events.Change{Kind: "run", ID: id, JobID: jobID})
 	}
 	return err
 }
@@ -613,11 +691,13 @@ func (e *Engine) addWarnings(ctx context.Context, id string, warnings []string) 
 	})
 }
 func (e *Engine) finish(ctx context.Context, id, state, message string) error {
+	jobID := ""
 	err := e.State.Update(ctx, func(tx *store.Tx) error {
 		r, err := tx.Get(ctx, "run", id)
 		if err != nil {
 			return err
 		}
+		jobID = r.JobID
 		run, err := store.Decode[runRecord](r)
 		if err != nil {
 			return err
@@ -637,7 +717,7 @@ func (e *Engine) finish(ctx context.Context, id, state, message string) error {
 		return err
 	})
 	if err == nil {
-		e.Events.Publish(events.Change{Kind: "run", ID: id})
+		e.Events.Publish(events.Change{Kind: "run", ID: id, JobID: jobID})
 	}
 	return err
 }
