@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
@@ -19,6 +20,8 @@ func (s *Store) Put(ctx context.Context, intent transfer.Intent) error {
 		if err != nil {
 			return err
 		}
+		// For kind=intent this generic scope column is the owning RUN id.
+		// Run/proposal records use the job id; callers must not mix kind scopes.
 		r.State, r.JobID = intent.State, intent.RunID
 		if old.Version != 0 {
 			r.CreatedAt = old.CreatedAt
@@ -29,17 +32,27 @@ func (s *Store) Put(ctx context.Context, intent transfer.Intent) error {
 }
 
 func (s *Store) Pending(ctx context.Context) ([]transfer.Intent, error) {
-	result, err := s.Scan(ctx, Query{Kind: "intent", ExcludeStates: []string{"cleaned", "needs_review"}, Limit: 100000})
+	rows, err := s.db.QueryContext(ctx, `SELECT id,payload FROM records WHERE kind='intent' AND state NOT IN ('cleaned','needs_review') ORDER BY seq`)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]transfer.Intent, 0, len(result.Items))
-	for _, record := range result.Items {
-		value, err := Decode[transfer.Intent](record)
+	defer rows.Close()
+	out := []transfer.Intent{}
+	for rows.Next() {
+		var id string
+		var encrypted []byte
+		if err := rows.Scan(&id, &encrypted); err != nil {
+			return nil, err
+		}
+		data, err := s.open("intent", id, encrypted)
 		if err != nil {
+			return nil, err
+		}
+		var value transfer.Intent
+		if err := json.Unmarshal(data, &value); err != nil {
 			return nil, err
 		}
 		out = append(out, value)
 	}
-	return out, nil
+	return out, rows.Err()
 }

@@ -1,0 +1,493 @@
+// Package engine is the shared authority for browser, REST and MCP operations.
+// Importing it never starts a scheduler. Start is an explicit runtime operation.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TeeJS/filebridge/v3/internal/auth"
+	"github.com/TeeJS/filebridge/v3/internal/events"
+	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/store"
+	"github.com/TeeJS/filebridge/v3/internal/transfer"
+)
+
+type Error struct {
+	Code, Message string
+	Fields        map[string]string
+}
+
+func (e *Error) Error() string        { return e.Message }
+func fail(code, message string) error { return &Error{Code: code, Message: message} }
+func validation(fields map[string]string) error {
+	return &Error{Code: "validation", Message: "Correct the highlighted settings.", Fields: fields}
+}
+
+type Options struct {
+	ManagementToken, DataDirectory, TimeZone, WorkerURL, PublicURL string
+	Roots                                                          []model.Root
+	GoogleHTTP                                                     *http.Client
+}
+type settings struct {
+	InstanceID, TimeZone string
+	SchedulesPaused      bool
+	WebhookURL           string
+}
+type jobRecord struct {
+	View           model.Job      `json:"view"`
+	OwnerID        string         `json:"ownerId"`
+	ScheduleAnchor time.Time      `json:"scheduleAnchor"`
+	Legacy         map[string]any `json:"legacy,omitempty"`
+}
+type rootHandle struct {
+	view   model.Root
+	root   *os.Root
+	writer *transfer.Writer
+}
+
+type Engine struct {
+	State      *store.Store
+	Auth       *auth.Manager
+	Events     events.Bus
+	InstanceID string
+	Options    Options
+	mu         sync.Mutex
+	oauthMu    sync.Mutex
+	roots      map[string]*rootHandle
+}
+
+func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, resultErr error) {
+	if options.TimeZone == "" {
+		options.TimeZone = "America/Denver"
+	}
+	if _, err := time.LoadLocation(options.TimeZone); err != nil {
+		return nil, errors.New("instance time zone is invalid")
+	}
+	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}}
+	defer func() {
+		if resultErr != nil {
+			e.Close()
+		}
+	}()
+	var saved settings
+	err := state.Update(ctx, func(tx *store.Tx) error {
+		r, err := tx.Get(ctx, "settings", "main")
+		if errors.Is(err, store.ErrNotFound) {
+			saved = settings{InstanceID: model.ID(), TimeZone: options.TimeZone}
+			r, err = store.Encode("settings", "main", saved)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Put(ctx, r, 0)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		saved, err = store.Decode[settings](r)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	e.InstanceID = saved.InstanceID
+	e.Auth, err = auth.New(state, saved.InstanceID, options.ManagementToken)
+	if err != nil {
+		return nil, err
+	}
+	for _, root := range options.Roots {
+		if root.ID == "" || e.roots[root.ID] != nil {
+			return nil, errors.New("destination root IDs must be nonempty and unique")
+		}
+		absolute, err := filepath.Abs(root.Path)
+		if err != nil {
+			return nil, err
+		}
+		root.Path = absolute
+		if overlaps(canonicalPath(absolute), canonicalPath(options.DataDirectory)) {
+			return nil, errors.New("destination roots must not contain or sit inside the engine state directory")
+		}
+		for _, other := range e.roots {
+			if overlaps(canonicalPath(absolute), canonicalPath(other.view.Path)) {
+				return nil, errors.New("destination roots must not overlap each other")
+			}
+		}
+		handle := &rootHandle{view: root}
+		handle.view.Available = false
+		handle.root, err = os.OpenRoot(absolute)
+		if err != nil {
+			handle.view.Reason = "Destination root is not mounted or accessible."
+		} else {
+			handle.view.Available = true
+			handle.writer = &transfer.Writer{Root: handle.root, Journal: state}
+		}
+		if handle.view.Label == "" {
+			handle.view.Label = root.ID
+		}
+		e.roots[root.ID] = handle
+	}
+	return e, nil
+}
+func canonicalPath(value string) string {
+	if value == "" {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(value)
+	if err == nil {
+		return resolved
+	}
+	return value
+}
+func overlaps(a, b string) bool {
+	if b == "" {
+		return false
+	}
+	b, _ = filepath.Abs(b)
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		rel, err := filepath.Rel(pair[0], pair[1])
+		if err == nil && (rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")) {
+			return true
+		}
+	}
+	return false
+}
+func (e *Engine) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var first error
+	for _, root := range e.roots {
+		if root.root != nil {
+			if err := root.root.Close(); first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+func (e *Engine) require(ctx context.Context, p auth.Principal, scope, jobID string) error {
+	current, err := e.Auth.Revalidate(ctx, p)
+	if err != nil {
+		return err
+	}
+	if !current.Can(scope, jobID) {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+func (e *Engine) admin(ctx context.Context, p auth.Principal) error {
+	if err := e.require(ctx, p, "", ""); err != nil {
+		return err
+	}
+	if p.Role != "admin" {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+func (e *Engine) rootViews() []model.Root {
+	out := []model.Root{}
+	for _, configured := range e.Options.Roots {
+		if root := e.roots[configured.ID]; root != nil {
+			out = append(out, root.view)
+		}
+	}
+	return out
+}
+func (e *Engine) Settings(ctx context.Context) (settings, error) {
+	r, err := e.State.Get(ctx, "settings", "main")
+	if err != nil {
+		return settings{}, err
+	}
+	return store.Decode[settings](r)
+}
+func (e *Engine) Config(ctx context.Context, p auth.Principal) (model.Config, error) {
+	if err := e.require(ctx, p, "jobs:read", ""); err != nil {
+		return model.Config{}, err
+	}
+	saved, err := e.Settings(ctx)
+	if err != nil {
+		return model.Config{}, err
+	}
+	google, err := e.GoogleConfig(ctx)
+	if err != nil {
+		return model.Config{}, err
+	}
+	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: e.rootViews(), SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: false, WebhookConfigured: saved.WebhookURL != "", Google: google, Scopes: auth.GrantableScopes}, nil
+}
+
+type ConfigPatch struct {
+	TimeZone        *string `json:"timeZone,omitempty"`
+	SchedulesPaused *bool   `json:"schedulesPaused,omitempty"`
+	WebhookURL      *string `json:"webhookUrl,omitempty"`
+}
+
+func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch ConfigPatch) (model.Config, error) {
+	if err := e.admin(ctx, p); err != nil {
+		return model.Config{}, err
+	}
+	if patch.TimeZone != nil {
+		if _, err := time.LoadLocation(*patch.TimeZone); err != nil {
+			return model.Config{}, validation(map[string]string{"timeZone": "Choose an IANA time zone."})
+		}
+	}
+	err := e.State.Update(ctx, func(tx *store.Tx) error {
+		r, err := tx.Get(ctx, "settings", "main")
+		if err != nil {
+			return err
+		}
+		value, err := store.Decode[settings](r)
+		if err != nil {
+			return err
+		}
+		if patch.TimeZone != nil {
+			value.TimeZone = *patch.TimeZone
+		}
+		if patch.SchedulesPaused != nil {
+			value.SchedulesPaused = *patch.SchedulesPaused
+		}
+		if patch.WebhookURL != nil {
+			value.WebhookURL = *patch.WebhookURL
+		}
+		next, err := store.Encode("settings", "main", value)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Put(ctx, next, r.Version)
+		return err
+	})
+	if err != nil {
+		return model.Config{}, err
+	}
+	e.Events.Publish(events.Change{Kind: "settings"})
+	return e.Config(ctx, p)
+}
+
+func (e *Engine) GetJob(ctx context.Context, p auth.Principal, id string) (model.Job, error) {
+	if err := e.require(ctx, p, "jobs:read", id); err != nil {
+		return model.Job{}, err
+	}
+	r, err := e.State.Get(ctx, "job", id)
+	if err != nil {
+		return model.Job{}, err
+	}
+	if r.State == "deleted" {
+		return model.Job{}, store.ErrNotFound
+	}
+	saved, err := store.Decode[jobRecord](r)
+	if err != nil {
+		return model.Job{}, err
+	}
+	return e.jobView(p, saved.View), nil
+}
+func (e *Engine) jobView(p auth.Principal, job model.Job) model.Job {
+	if p.Role != "admin" {
+		redacted := model.RedactURL(job.SourceURL)
+		job.SourceURLRedacted = redacted != job.SourceURL
+		job.SourceURL = redacted
+	}
+	return job
+}
+func page[T any](values []T, offset, limit int) model.Page[T] {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	total := len(values)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return model.Page[T]{Items: values[offset:end], Total: total, Offset: offset, Limit: limit}
+}
+func (e *Engine) ListJobs(ctx context.Context, p auth.Principal, offset, limit int, provider string) (model.Page[model.Job], error) {
+	if err := e.require(ctx, p, "jobs:read", ""); err != nil {
+		return model.Page[model.Job]{}, err
+	}
+	rows, err := e.State.Scan(ctx, store.Query{Kind: "job", ExcludeStates: []string{"deleted"}, Limit: 100000})
+	if err != nil {
+		return model.Page[model.Job]{}, err
+	}
+	if rows.Total > len(rows.Items) {
+		return model.Page[model.Job]{}, fail("unavailable", "Job index exceeds this installation's supported limit.")
+	}
+	views := []model.Job{}
+	for _, r := range rows.Items {
+		saved, err := store.Decode[jobRecord](r)
+		if err != nil {
+			return model.Page[model.Job]{}, err
+		}
+		if !p.Can("jobs:read", saved.View.ID) || (provider != "" && saved.View.Provider != provider) {
+			continue
+		}
+		views = append(views, e.jobView(p, saved.View))
+	}
+	return page(views, offset, limit), nil
+}
+func (e *Engine) SaveJob(ctx context.Context, p auth.Principal, id string, expected int64, draft model.JobDraft) (model.Job, error) {
+	if err := e.admin(ctx, p); err != nil {
+		return model.Job{}, err
+	}
+	settings, err := e.Settings(ctx)
+	if err != nil {
+		return model.Job{}, err
+	}
+	draft.Defaults(settings.TimeZone)
+	if fields := draft.Validate(e.rootViews()); len(fields) != 0 {
+		return model.Job{}, validation(fields)
+	}
+	if draft.Provider == "web" {
+		r, err := e.State.Get(ctx, "rule", draft.Web.RuleID)
+		if err != nil || r.State != "valid" {
+			return model.Job{}, validation(map[string]string{"web.ruleId": "Choose a configured valid site rule."})
+		}
+	}
+	if id == "" {
+		if expected != 0 {
+			return model.Job{}, store.ErrConflict
+		}
+		id = model.ID()
+	}
+	var result model.Job
+	err = e.State.Update(ctx, func(tx *store.Tx) error {
+		old, err := tx.Get(ctx, "job", id)
+		var saved jobRecord
+		if errors.Is(err, store.ErrNotFound) {
+			if expected != 0 {
+				return store.ErrConflict
+			}
+			saved = jobRecord{View: model.Job{ID: id, CreatedAt: time.Now().UTC()}, OwnerID: e.InstanceID, ScheduleAnchor: time.Now().UTC()}
+		} else if err != nil {
+			return err
+		} else {
+			if old.State == "deleted" {
+				return store.ErrNotFound
+			}
+			saved, err = store.Decode[jobRecord](old)
+			if err != nil {
+				return err
+			}
+			if saved.View.Revision != expected {
+				return store.ErrConflict
+			}
+		}
+		for _, state := range []string{"queued", "running"} {
+			active, err := tx.Scan(ctx, store.Query{Kind: "run", JobID: id, State: state, Limit: 1})
+			if err != nil {
+				return err
+			}
+			if active.Total > 0 {
+				return fail("revision_conflict", "Cancel or finish the queued/running job before editing it.")
+			}
+		}
+		saved.View.JobDraft = draft
+		saved.View.Revision = expected + 1
+		saved.View.UpdatedAt = time.Now().UTC()
+		saved.View.SourceURLRedacted = false
+		next, err := store.Encode("job", id, saved)
+		if err != nil {
+			return err
+		}
+		next.State = "disabled"
+		if draft.Enabled {
+			next.State = "enabled"
+		}
+		_, err = tx.Put(ctx, next, old.Version)
+		result = saved.View
+		return err
+	})
+	if err != nil {
+		return model.Job{}, err
+	}
+	e.Events.Publish(events.Change{Kind: "job", ID: id, JobID: id})
+	return result, nil
+}
+func (e *Engine) DeleteJob(ctx context.Context, p auth.Principal, id string, expected int64) error {
+	if err := e.admin(ctx, p); err != nil {
+		return err
+	}
+	err := e.State.Update(ctx, func(tx *store.Tx) error {
+		r, err := tx.Get(ctx, "job", id)
+		if err != nil {
+			return err
+		}
+		saved, err := store.Decode[jobRecord](r)
+		if err != nil {
+			return err
+		}
+		if saved.View.Revision != expected {
+			return store.ErrConflict
+		}
+		for _, state := range []string{"queued", "running"} {
+			runs, err := tx.Scan(ctx, store.Query{Kind: "run", JobID: id, State: state, Limit: 1})
+			if err != nil {
+				return err
+			}
+			if runs.Total > 0 {
+				return fail("revision_conflict", "Cancel or finish the run before removing this job.")
+			}
+		}
+		r.State = "deleted"
+		_, err = tx.Put(ctx, r, r.Version)
+		return err
+	})
+	if err == nil {
+		e.Events.Publish(events.Change{Kind: "job", ID: id, JobID: id})
+	}
+	return err
+}
+func (e *Engine) Recoveries(ctx context.Context, p auth.Principal) ([]model.Recovery, error) {
+	if err := e.require(ctx, p, "runs:read", ""); err != nil {
+		return nil, err
+	}
+	if p.Role != "admin" {
+		return []model.Recovery{}, nil
+	}
+	rows, err := e.State.Scan(ctx, store.Query{Kind: "intent", State: "needs_review", Limit: 100000})
+	if err != nil {
+		return nil, err
+	}
+	out := []model.Recovery{}
+	for _, r := range rows.Items {
+		value, err := store.Decode[transfer.Intent](r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, model.Recovery{ID: value.ID, RunID: value.RunID, RootID: value.RootID, RelativePath: value.RelativePath, Message: value.Fault, UpdatedAt: value.UpdatedAt})
+	}
+	return out, nil
+}
+func (e *Engine) Root(id string) (*os.Root, *transfer.Writer, error) {
+	root := e.roots[id]
+	if root == nil || root.root == nil {
+		return nil, nil, fail("unavailable", "Destination root is not mounted or accessible.")
+	}
+	held, err := root.root.Stat(".")
+	if err != nil {
+		return nil, nil, fail("unavailable", "Destination root cannot be checked.")
+	}
+	current, err := os.Stat(root.view.Path)
+	if err != nil || !os.SameFile(held, current) {
+		return nil, nil, fail("unavailable", "Destination root changed or was unmounted; restart after checking the mount.")
+	}
+	return root.root, root.writer, nil
+}
+func (e *Engine) DebugState() string {
+	return fmt.Sprintf("FileBridge %s instance %s", model.Version, e.InstanceID)
+}

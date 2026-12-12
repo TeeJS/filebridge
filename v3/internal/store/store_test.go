@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func fixtureStore(t *testing.T) (*Store, string, []byte) {
@@ -131,5 +132,37 @@ func TestLegacyDirectoryIsNeverInitialized(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(directory, "state.db")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("created database in legacy directory")
+	}
+}
+
+func TestTransactionRequestLookupDoesNotReenterStore(t *testing.T) {
+	s, _, _ := fixtureStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := s.Update(ctx, func(tx *Tx) error {
+		r, _ := Encode("run", "r1", map[string]string{"state": "queued"})
+		r.RequestKey = "opaque-request-hash"
+		if _, err := tx.Put(ctx, r, 0); err != nil {
+			return err
+		}
+		found, err := tx.ByRequest(ctx, "run", r.RequestKey)
+		if err != nil {
+			return err
+		}
+		if found.ID != "r1" {
+			t.Fatal("wrong request identity")
+		}
+		r.ID = "r2"
+		if _, err := tx.Put(ctx, r, 0); !errors.Is(err, ErrDuplicateRequest) {
+			t.Fatalf("expected duplicate request classification, got %v", err)
+		}
+		r.ID = "r1"
+		r.RequestKey = "different-request"
+		if _, err := tx.Put(ctx, r, 0); !errors.Is(err, ErrDuplicateID) {
+			t.Fatalf("expected duplicate ID classification, got %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -23,8 +23,10 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("record not found")
-	ErrConflict = errors.New("record changed; reload before retrying")
+	ErrNotFound         = errors.New("record not found")
+	ErrConflict         = errors.New("record changed; reload before retrying")
+	ErrDuplicateID      = fmt.Errorf("record ID already exists: %w", ErrConflict)
+	ErrDuplicateRequest = fmt.Errorf("request was already recorded: %w", ErrConflict)
 )
 
 type Store struct {
@@ -210,6 +212,9 @@ func (s *Store) open(kind, id string, data []byte) ([]byte, error) {
 	return plain, nil
 }
 
+// Update owns the store's sole connection until commit. The callback must use
+// only Tx.Get/Scan/ByRequest/Put, never Store.Get/Scan/ByRequest (which would wait
+// for that same connection). Do provider/network work before opening a transaction.
 func (s *Store) Update(ctx context.Context, apply func(*Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
@@ -274,7 +279,10 @@ func (t *Tx) Put(ctx context.Context, r Record, expected int64) (int64, error) {
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			return 0, ErrConflict
+			if strings.Contains(err.Error(), "records.request_key") {
+				return 0, ErrDuplicateRequest
+			}
+			return 0, ErrDuplicateID
 		}
 		return 0, err
 	}
@@ -358,12 +366,18 @@ func (s *Store) scan(ctx context.Context, q rowsQueryer, filter Query) (Result, 
 func (s *Store) Scan(ctx context.Context, q Query) (Result, error) { return s.scan(ctx, s.db, q) }
 func (t *Tx) Scan(ctx context.Context, q Query) (Result, error)    { return t.store.scan(ctx, t.sql, q) }
 
-func (s *Store) ByRequest(ctx context.Context, kind, key string) (Record, error) {
+func (s *Store) byRequest(ctx context.Context, q queryer, kind, key string) (Record, error) {
 	var id string
-	if err := s.db.QueryRowContext(ctx, "SELECT id FROM records WHERE kind=? AND request_key=?", kind, key).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRowContext(ctx, "SELECT id FROM records WHERE kind=? AND request_key=?", kind, key).Scan(&id); errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	} else if err != nil {
 		return Record{}, err
 	}
-	return s.Get(ctx, kind, id)
+	return s.get(ctx, q, kind, id)
+}
+func (s *Store) ByRequest(ctx context.Context, kind, key string) (Record, error) {
+	return s.byRequest(ctx, s.db, kind, key)
+}
+func (t *Tx) ByRequest(ctx context.Context, kind, key string) (Record, error) {
+	return t.store.byRequest(ctx, t.sql, kind, key)
 }
