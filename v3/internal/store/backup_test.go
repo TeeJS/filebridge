@@ -337,6 +337,193 @@ func TestVerifySnapshotRejectsWrongKeysAndDamage(t *testing.T) {
 	}
 }
 
+func TestFailedSnapshotLeavesItsPartialFileInPlace(t *testing.T) {
+	s, _, _ := populated(t)
+	file := filepath.Join(t.TempDir(), "state.snapshot")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Snapshot(cancelled, file); err == nil {
+		t.Fatal("a cancelled snapshot succeeded")
+	}
+	// The name was created by this snapshot and is kept for the owner to look at.
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the unfinished snapshot file is gone: %v", err)
+	}
+	before := stateOf(t, file)
+	// It is never reused or cleaned up by a later snapshot.
+	if _, err := s.Snapshot(context.Background(), file); err == nil {
+		t.Fatal("a later snapshot reused the unfinished file's name")
+	}
+	if after := stateOf(t, file); after != before {
+		t.Fatalf("the unfinished file was changed: %+v -> %+v", before, after)
+	}
+	// The store itself is unharmed.
+	if _, err := s.Snapshot(context.Background(), file+".second"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSnapshotReportsItsDirectoryFlush(t *testing.T) {
+	file, key, info := snapshot(t)
+	// Whatever this file system can do, verification alone never claims the limit.
+	verified, err := VerifySnapshot(context.Background(), file, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.DirectoryFlushLimited {
+		t.Fatal("verification reported a directory flush it never attempts")
+	}
+	if runtime.GOOS == "linux" && info.DirectoryFlushLimited {
+		t.Fatal("a local Linux directory could not be flushed")
+	}
+}
+
+func TestVerifySnapshotNoticesAChangeWhileItReads(t *testing.T) {
+	ctx := context.Background()
+	t.Cleanup(func() { snapshotVerifyHook = nil })
+
+	t.Run("same size and time, other content", func(t *testing.T) {
+		file, key, _ := snapshot(t)
+		info, err := os.Lstat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hookErr error
+		snapshotVerifyHook = func(target string) {
+			hookErr = func() error {
+				handle, err := os.OpenFile(target, os.O_RDWR, 0)
+				if err != nil {
+					return err
+				}
+				defer handle.Close()
+				// Flip one byte well inside the file, in place.
+				at := info.Size() / 2
+				one := make([]byte, 1)
+				if _, err := handle.ReadAt(one, at); err != nil {
+					return err
+				}
+				one[0] ^= 0xff
+				if _, err := handle.WriteAt(one, at); err != nil {
+					return err
+				}
+				if err := handle.Close(); err != nil {
+					return err
+				}
+				return os.Chtimes(target, info.ModTime(), info.ModTime())
+			}()
+		}
+		_, err = VerifySnapshot(ctx, file, key)
+		snapshotVerifyHook = nil
+		if hookErr != nil {
+			t.Fatalf("could not change the file: %v", hookErr)
+		}
+		after, statErr := os.Lstat(file)
+		if statErr != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+			t.Fatalf("the change did not keep size and time: %v", statErr)
+		}
+		if err == nil {
+			t.Fatal("a same-size, same-time content change went unnoticed")
+		}
+	})
+
+	t.Run("replaced by another file", func(t *testing.T) {
+		file, key, _ := snapshot(t)
+		info, err := os.Lstat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A byte-identical copy with the same time: only its identity differs.
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		twin := filepath.Join(t.TempDir(), "twin")
+		if err := os.WriteFile(twin, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(twin, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		var hookErr error
+		snapshotVerifyHook = func(target string) { hookErr = os.Rename(twin, target) }
+		_, err = VerifySnapshot(ctx, file, key)
+		snapshotVerifyHook = nil
+		if hookErr != nil {
+			// Where an open file cannot be replaced, the open handle is the protection.
+			t.Skipf("this platform refuses to replace a file that is open: %v", hookErr)
+		}
+		if err == nil {
+			t.Fatal("a replaced snapshot verified")
+		}
+	})
+
+	t.Run("replaced by a link", func(t *testing.T) {
+		file, key, _ := snapshot(t)
+		moved := file + ".moved"
+		var hookErr error
+		snapshotVerifyHook = func(target string) {
+			if hookErr = os.Rename(target, moved); hookErr == nil {
+				hookErr = os.Symlink(moved, target)
+			}
+		}
+		_, err := VerifySnapshot(ctx, file, key)
+		snapshotVerifyHook = nil
+		if hookErr != nil {
+			t.Skipf("this platform refuses the swap: %v", hookErr)
+		}
+		if err == nil {
+			t.Fatal("a snapshot swapped for a link verified")
+		}
+	})
+
+	t.Run("companion appears", func(t *testing.T) {
+		file, key, _ := snapshot(t)
+		snapshotVerifyHook = func(target string) { os.WriteFile(target+"-wal", nil, 0600) }
+		_, err := VerifySnapshot(ctx, file, key)
+		snapshotVerifyHook = nil
+		if err == nil {
+			t.Fatal("a snapshot that gained a -wal file verified")
+		}
+	})
+}
+
+func TestVerifySnapshotRejectsRecordsTheStoreCouldNotReadBack(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]string{
+		"version zero":              "UPDATE records SET version=0 WHERE kind='run'",
+		"negative version":          "UPDATE records SET version=-3 WHERE kind='run'",
+		"version is text":           "UPDATE records SET version='next' WHERE kind='run'",
+		"creation time not a time":  "UPDATE records SET created_at='yesterday' WHERE kind='run'",
+		"creation time other shape": "UPDATE records SET created_at='2026-01-02 03:04:05' WHERE kind='run'",
+		"creation time is a number": "UPDATE records SET created_at=1767322245 WHERE kind='run'",
+		"column renamed":            "ALTER TABLE records RENAME COLUMN job_id TO owner_id",
+	}
+	for name, statement := range cases {
+		t.Run(name, func(t *testing.T) {
+			file, key, _ := snapshot(t)
+			tamper(t, file, statement)
+			before, names := stateOf(t, file), listing(t, filepath.Dir(file))
+			if _, err := VerifySnapshot(ctx, file, key); err == nil {
+				t.Fatal("a snapshot the store could not read back verified")
+			}
+			if after := stateOf(t, file); after != before {
+				t.Fatalf("verification changed the file: %+v -> %+v", before, after)
+			}
+			if got := listing(t, filepath.Dir(file)); got != names {
+				t.Fatalf("verification left files behind: %s", got)
+			}
+		})
+	}
+	// The same field values a healthy store writes do verify, so the checks above
+	// fail for their own reason.
+	file, key, _ := snapshot(t)
+	tamper(t, file, "UPDATE records SET version=7, job_id='', state='' WHERE kind='run'")
+	if _, err := VerifySnapshot(ctx, file, key); err != nil {
+		t.Fatalf("a well-formed record was refused: %v", err)
+	}
+}
+
 func TestVerifySnapshotRejectsCompanionsLinksAndNonFiles(t *testing.T) {
 	ctx := context.Background()
 	for _, suffix := range snapshotCompanions {
