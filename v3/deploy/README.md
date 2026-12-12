@@ -5,6 +5,11 @@ container. Nothing here has run on any host. Do not point it at real destination
 sign-in profiles or the 2.0.1 installation until the gates at the end of this page are
 passed and recorded.
 
+For Unraid, use the [standalone Compose package](unraid.md): normal YAML, matching
+environment text, an optional container-proxy overlay and exact owner-run commands.
+It keeps the same hardening and can be pasted into Compose Manager. It does not
+install itself or inspect a server; pool paths, hostname and proxy remain explicit.
+
 ## What runs
 
 | Container | What it is | Reaches | Sees on disk |
@@ -19,6 +24,8 @@ Files in this directory:
 
 - `engine.Dockerfile`, `worker.Dockerfile` (and their `.dockerignore` files). Build context is `v3/`.
 - `compose.yaml`: both services, three networks, all hardening.
+- `compose.unraid.yaml`, `filebridge.unraid.env.example`, `unraid.md`: standalone Unraid stack and owner instructions.
+- `compose.unraid.proxy.yaml`: optional existing proxy-network connection with no engine host port.
 - `compose.destinations.example.yaml`: copy to `compose.destinations.yaml` and list your destination mounts.
 - `compose.init.yaml`: one-time creation of state, key and management token.
 - `compose.backup.yaml`: one-shot backup/verification with an explicit separate backup bind.

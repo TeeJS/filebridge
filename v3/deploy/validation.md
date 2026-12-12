@@ -16,9 +16,9 @@ or Docker host was changed. Real destinations and installed 2.0.1 state were unu
 
 These checks do not prove image dependencies, Linux Chromium/VNC, seccomp, arbitrary
 UID runtime behavior, disk-free reporting inside a bind mount, or Unraid publication.
-The real-host gates in README remain open. Publication of newer source checkpoints is
-held pending direct owner approval; no cross-platform CI result exists for these local
-changes yet.
+The real-host gates in README remain open. These initial local checks preceded source
+publication; current source and cross-platform runs are on `codex/filebridge3-feasibility`.
+CI does not substitute for the actual Unraid/container gates.
 
 Destination verification is also a release blocker: create_host_path:false detects a
 missing path, while an unmounted share can leave a directory in its place. Runtime
@@ -65,3 +65,30 @@ pair; the same schema number alone is insufficient. Google's external Testing to
 lifetime and Docker lifecycle semantics were rechecked against primary documentation
 linked in the guide/README. Actual provider consent, container operation and recovery
 against a real installation remain unperformed.
+
+## Standalone Unraid package
+
+On 2026-12-12 the official compose-go 2.18.0 loader/schema validated the standalone
+Unraid model and its existing lifecycle overlays with explicit dummy paths/settings.
+No Docker daemon, image, container, bind path or provider was used by that validation.
+
+| Model | Engine binds / ports / total networks | Default command |
+| --- | --- | --- |
+| Standalone | 5 / 1 (loopback) / 3 | `serve` |
+| Optional proxy network | 5 / 0 / 4 | `serve` |
+| Init | 5 / 0 / 3 | `init` |
+| Proxy + init | 5 / 0 / 4 | `init` |
+| Backup | 6 / 0 / 3 | `state-verify` |
+| Restore | 6 / 0 / 3 | `state-restore` |
+| Proxy + restore | 6 / 0 / 4 | `state-restore` |
+
+Every model retains the worker's three allowed binds, two private/outbound networks
+and zero published ports. Both services default to `99:100`, read-only roots and
+`ALL` capabilities dropped. Every bind refuses host-path creation. Both build contexts
+resolve to the explicit source `v3` directory and the intended Dockerfile; local-image
+pull policy is `never`. Init alone makes engine secrets writable. Restore selects
+only the separate target; normal engine secrets and spool remain read-only. The proxy
+overlay uses only the explicitly named existing external network and never attaches
+the worker. Twelve missing required settings (including source/destination/seccomp,
+proxy, backup and restore paths) fail before runtime. Personal host settings are
+supplied separately from this generic source template.

@@ -2,7 +2,7 @@
 
 The independent Go engine and embedded Vue UI run from this directory. This is an integration build, not a replacement for the running 2.0.1 installation. Do not point it at legacy state, browser profiles or live destinations during development.
 
-The [owner guide](docs/owner-guide.md) covers first run, review controls, routine operation and recovery. Docker templates and their remaining host proof are in [deployment](deploy/README.md).
+The [owner guide](docs/owner-guide.md) covers first run, review controls, routine operation and recovery. Docker templates and their remaining host proof are in [deployment](deploy/README.md). The [Unraid package](deploy/unraid.md) provides a standalone Compose file, matching environment example and optional container-proxy overlay for owner installation.
 
 Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE, scoped MCP tools and durable scheduler dispatch. The browser worker integrates with engine rules, immutable item previews, verified publication, a durable seen ledger and a private interactive login proxy. Real subscription proof, container deployment validation and migration are still in progress.
 
@@ -80,4 +80,4 @@ npm run typecheck
 npm test
 ```
 
-These tests use temporary profiles/spools and a fake subscription site. The Chromium fixture suite runs on Windows and Ubuntu CI with the sandbox enabled; DELL passed the expanded 141-test suite including shared path vectors, spool accounting, exclusive adoption and live/finished item release. CI for the latest local checkpoint awaits publication approval. The ephemeral Ubuntu runner uses a binary-specific AppArmor user-namespace allowance; no global sandbox disable is used. This does not prove Patreon membership, real Mystery Makers downloads, Unraid mount semantics, container sandbox configuration or interactive sign-in.
+These tests use temporary profiles/spools and a fake subscription site. The Chromium fixture suite runs on Windows and Ubuntu CI with the sandbox enabled; DELL passed the expanded 141-test suite including shared path vectors, spool accounting, exclusive adoption and live/finished item release. Current cross-platform results are recorded in the repository's FileBridge 3 checks workflow. The ephemeral Ubuntu runner uses a binary-specific AppArmor user-namespace allowance; no global sandbox disable is used. This does not prove Patreon membership, real Mystery Makers downloads, Unraid mount semantics, container sandbox configuration or interactive sign-in.

@@ -1,0 +1,14 @@
+# Optional: HTTPS reverse proxy is another container on this Unraid host.
+# Add only after compose.unraid.yaml. Same Compose 2.24+ requirement as init.
+# Attach only the engine; the browser worker stays on its original two networks.
+services:
+  engine:
+    ports: !reset []
+    networks:
+      proxy:
+        aliases: [filebridge3-engine]
+
+networks:
+  proxy:
+    external: true
+    name: ${FILEBRIDGE_PROXY_NETWORK:?set FILEBRIDGE_PROXY_NETWORK to the existing proxy network}

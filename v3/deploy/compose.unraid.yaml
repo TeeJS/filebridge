@@ -1,0 +1,140 @@
+# Standalone Unraid stack. Paste into Compose Manager or use this file directly.
+# Read unraid.md and fill filebridge.unraid.env.example before starting it.
+# This is a reviewed configuration draft; actual-host runtime gates remain open.
+# Local images must be explicitly built first; they are not published to a registry.
+name: filebridge3
+
+x-hardening: &hardening
+  restart: unless-stopped
+  user: "${FILEBRIDGE_UID:-99}:${FILEBRIDGE_GID:-100}"
+  read_only: true
+  cap_drop: [ALL]
+  pids_limit: 512
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  engine:
+    <<: *hardening
+    image: ${FILEBRIDGE_ENGINE_IMAGE:-filebridge3-engine:local}
+    pull_policy: never
+    build:
+      # Absolute host checkout/v3 path: independent of Compose Manager storage.
+      context: ${FILEBRIDGE_SOURCE_DIR:?set FILEBRIDGE_SOURCE_DIR to the absolute checkout/v3 path}
+      dockerfile: deploy/engine.Dockerfile
+    command: [serve]
+    stop_grace_period: 60s
+    healthcheck:
+      test: [CMD, /usr/local/bin/filebridge, health, --listen, "127.0.0.1:17331"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    labels:
+      net.unraid.docker.managed: composeman
+      net.unraid.docker.webui: ${FILEBRIDGE_PUBLIC_URL:?set FILEBRIDGE_PUBLIC_URL}
+      net.unraid.docker.shell: sh
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+    environment:
+      FILEBRIDGE_DATA_DIR: /state
+      FILEBRIDGE_KEY_FILE: /secrets/engine/state.key
+      FILEBRIDGE_ADMIN_TOKEN_FILE: /secrets/engine/admin.token
+      FILEBRIDGE_LISTEN: 0.0.0.0:17331
+      FILEBRIDGE_PUBLIC_URL: ${FILEBRIDGE_PUBLIC_URL}
+      FILEBRIDGE_TIME_ZONE: ${FILEBRIDGE_TIME_ZONE:-America/Denver}
+      FILEBRIDGE_ROOTS_JSON: ${FILEBRIDGE_ROOTS_JSON:?set FILEBRIDGE_ROOTS_JSON}
+      FILEBRIDGE_WORKER_URL: http://${FILEBRIDGE_WORKER_IP:-172.31.250.3}:17332
+      FILEBRIDGE_WORKER_TOKEN_FILE: /secrets/worker/worker.token
+      FILEBRIDGE_WORKER_SPOOL: /spool
+      FILEBRIDGE_WEB_MAX_FILE_BYTES: ${FILEBRIDGE_WEB_MAX_FILE_BYTES:-34359738368}
+    volumes:
+      - type: bind
+        source: ${FILEBRIDGE_STATE_DIR:?set FILEBRIDGE_STATE_DIR}
+        target: /state
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${FILEBRIDGE_SECRETS_DIR:?set FILEBRIDGE_SECRETS_DIR}/engine
+        target: /secrets/engine
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${FILEBRIDGE_SECRETS_DIR}/worker
+        target: /secrets/worker
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${FILEBRIDGE_SPOOL_DIR:?set FILEBRIDGE_SPOOL_DIR}
+        target: /spool
+        read_only: true
+        bind: {create_host_path: false}
+      # Existing disposable destination for the pilot. Engine only.
+      - type: bind
+        source: ${FILEBRIDGE_DESTINATION_DIR:?set FILEBRIDGE_DESTINATION_DIR to an existing pilot destination}
+        target: /destinations/pilot
+        bind: {create_host_path: false}
+    networks: [private, engine_out]
+    ports:
+      # Host proxy defaults to loopback. Existing container-to-host proxy routing
+      # can bind an explicit host LAN IP instead; see unraid.md. Never 0.0.0.0.
+      - "${FILEBRIDGE_PUBLISH:-127.0.0.1:17331}:17331"
+    depends_on: [worker]
+
+  worker:
+    <<: *hardening
+    image: ${FILEBRIDGE_WORKER_IMAGE:-filebridge3-worker:local}
+    pull_policy: never
+    build:
+      context: ${FILEBRIDGE_SOURCE_DIR}
+      dockerfile: deploy/worker.Dockerfile
+    labels:
+      net.unraid.docker.managed: composeman
+      net.unraid.docker.shell: sh
+    init: true
+    shm_size: 1gb
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${FILEBRIDGE_CHROMIUM_SECCOMP:?set FILEBRIDGE_CHROMIUM_SECCOMP to the reviewed host profile}
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"]
+    environment:
+      FILEBRIDGE_WORKER_HOST: ${FILEBRIDGE_WORKER_IP:-172.31.250.3}
+      FILEBRIDGE_WORKER_PORT: "17332"
+      FILEBRIDGE_WORKER_TOKEN_FILE: /secrets/worker/worker.token
+      FILEBRIDGE_PROFILE_DIR: /profiles
+      FILEBRIDGE_STAGING_DIR: /spool
+      FILEBRIDGE_WORKER_SPOOL_TTL_HOURS: ${FILEBRIDGE_WORKER_SPOOL_TTL_HOURS:-72}
+      FILEBRIDGE_WORKER_SPOOL_MAX_BYTES: ${FILEBRIDGE_WORKER_SPOOL_MAX_BYTES:-53687091200}
+      FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES: ${FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES:-10737418240}
+      FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES: ${FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES:-0}
+      HOME: /tmp
+    volumes:
+      - type: bind
+        source: ${FILEBRIDGE_PROFILE_DIR:?set FILEBRIDGE_PROFILE_DIR}
+        target: /profiles
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${FILEBRIDGE_SPOOL_DIR}
+        target: /spool
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${FILEBRIDGE_SECRETS_DIR}/worker
+        target: /secrets/worker
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      private:
+        ipv4_address: ${FILEBRIDGE_WORKER_IP:-172.31.250.3}
+      worker_out: {}
+    # No API, VNC, browser-debug or other published port; no engine state/roots.
+
+networks:
+  private:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${FILEBRIDGE_PRIVATE_SUBNET:-172.31.250.0/29}
+  engine_out: {}
+  worker_out: {}
