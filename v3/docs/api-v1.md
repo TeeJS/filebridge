@@ -6,7 +6,7 @@ Serve the UI at `/`, API at `/api/v1`, MCP at `/mcp`. JSON request/response, ISO
 
 ## Access
 
-Use `Authorization: Bearer <management-or-scoped-token>` for every API request. Management token is provided through a deployment secret file, or generated into a mode-0600 file in the separate 3.0 data directory. It is never printed to logs. The UI keeps it in memory only; reloading requires sign-in again. No ambient authentication cookie, no token in URLs, no localStorage. A 401 returns `ApiError` with code `unauthorized`; a 403 is `forbidden`. Check `GET /session` after token entry. Viewer/scoped tokens may read permitted resources; the UI hides unavailable writes based on scopes. Origin checks apply to browser mutations; there is no cross-origin API grant by default. SSE uses authenticated fetch streaming, not a token query string.
+Use `Authorization: Bearer <management-or-scoped-token>` for every API request. Management token is provided through a deployment secret file, or generated into a mode-0600 file in the separate 3.0 data directory. It is never printed to logs. The UI keeps it in memory only; reloading requires sign-in again. No application authentication cookie, no token in URLs, no localStorage. Fetch uses `credentials: 'same-origin'` so an external Authelia proxy can receive its own cookie; the FileBridge application still authenticates the bearer, never that cookie. A 401 returns `ApiError` with code `unauthorized`; a 403 is `forbidden`. Check `GET /session` after token entry. Viewer/scoped tokens may read permitted resources; pilot UI writes are admin-only while scoped agents use REST/MCP. Origin checks apply to browser mutations; there is no cross-origin API grant by default. SSE uses authenticated fetch streaming, not a token query string.
 
 Other failures use `ApiError`: `validation` (400, optional field-path map), `revision_conflict` (409), `not_found` (404), `stale_proposal` (409), `needs_login` (409), `unavailable` (503). Show the supplied message; never display raw stacks or guess a successful result after a lost response. Reuse request IDs on retries.
 
@@ -40,12 +40,15 @@ Other failures use `ApiError`: `validation` (400, optional field-path map), `rev
 | DELETE /accounts/google | Admin `{}` | `{ok:true}`; confirm credential loss in UI |
 | POST /accounts/web/{ruleId}/login | Admin `{}` | `LoginSession`; open a new tab, URL is private and short-lived |
 | GET /rules | | `SiteRule[]` |
+| GET /rules/{id} | Admin | `{definition:unknown}` for the rule editor |
 | PUT /rules/{id} | Admin `{definition:object}` | `SiteRule`; validated declarative provider rule, no arbitrary code |
 | GET /credentials | Admin | `AgentCredential[]` |
 | POST /credentials | Admin `CredentialDraft` | `{credential:AgentCredential,token:string}`; show token once |
 | DELETE /credentials/{id} | Admin `{}` | `{ok:true}`; revoke immediately |
 | POST /notifications/test | Admin `{}` | `{ok:true}` or an actionable failure |
 | GET /events | Bearer, fetch stream | SSE `event: changed`, `data: {kind:string,id?:string}`; heartbeat comments every 20 s |
+
+`Issue.blocking` distinguishes an unsafe/conflicting preview from an advisory note; the server refuses approval/apply when any blocking issue remains. Roots may include `available:false` and an actionable `reason`; do not offer unavailable roots for new jobs. Inbox also includes `recoveries` (possibly absent on an older slice) for conflicts whose files were preserved and require review. A separate recovery action contract will be added with the tested filesystem resolver; do not invent a destructive dismissal or silently discard a backup. Run state filters may contain comma-separated state names (`running,queued`). Web `Account.id` is the site's rule ID. Blank Google client secret preserves the saved value only when the client ID is unchanged.
 
 OAuth callback is `/api/v1/oauth/google/callback`. It validates a single-use expiring state tied to the initiating credential, exchanges the code server-side, stores encrypted tokens, then redirects to `/accounts?connected=google`. It does not expose tokens or accept an unbound pasted callback.
 

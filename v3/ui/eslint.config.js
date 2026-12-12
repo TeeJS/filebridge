@@ -9,7 +9,9 @@ export default ts.config(
   {
     files: ['**/*.vue'],
     languageOptions: { parserOptions: { parser: ts.parser } },
-    rules: { 'vue/multi-word-component-names': 'off' },
+    // vue-tsc checks runtime names and DOM types in these TypeScript SFCs.
+    // Core no-undef misclassifies their TypeScript-only DOM type references.
+    rules: { 'vue/multi-word-component-names': 'off', 'no-undef': 'off' },
   },
   { ignores: ['../internal/webui/dist/**'] },
 )

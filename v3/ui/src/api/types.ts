@@ -41,8 +41,8 @@ export interface Job extends JobDraft {
   needsLogin: boolean
   sourceUrlRedacted: boolean
 }
-export interface Root { id: string; label: string; path: string }
-export interface Issue { path?: string; code: string; message: string }
+export interface Root { id: string; label: string; path: string; available?: boolean; reason?: string }
+export interface Issue { path?: string; code: string; message: string; blocking: boolean }
 export interface PreviewAction { relativePath: string; action: 'download' | 'unchanged' | 'skip'; reason: string; bytes: number | null; overwrites: boolean }
 export interface Preview {
   id: string
@@ -118,5 +118,6 @@ export interface Config {
   google: GoogleConfig
   scopes: string[]
 }
-export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[] }
+export interface RecoveryIssue { id: string; runId: string; rootId: string; relativePath: string; message: string; updatedAt: string }
+export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[]; recoveries?: RecoveryIssue[] }
 export interface LoginSession { id: string; url: string; expiresAt: string }
