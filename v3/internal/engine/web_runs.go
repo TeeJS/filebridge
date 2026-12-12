@@ -36,6 +36,9 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 	}
 	task := e.webTask(plan, browserworker.KindCrawl, ids, []string{})
 	task.MaxItems = len(ids)
+	if task.Limits.MaxFileBytes > e.Options.WebMaxFileBytes {
+		task.Limits.MaxFileBytes = e.Options.WebMaxFileBytes
+	}
 	defer e.cleanupWebTask(task.TaskID)
 	var active webItem
 	staged := []browserworker.Event{}
@@ -153,6 +156,15 @@ func (e *Engine) publishWebItem(ctx context.Context, run runRecord, plan webPlan
 		}
 	}
 	outcomes := []model.FileOutcome{}
+	anySelected := false
+	for _, yes := range selected {
+		anySelected = anySelected || yes
+	}
+	if !anySelected {
+		if err = e.recordOutcome(ctx, run.View.ID, model.FileOutcome{RelativePath: path.Join(plan.Destination, item.Folder), State: "skipped", Message: "All files of this item were excluded by the configured filters."}); err != nil {
+			return err
+		}
+	}
 	for i, file := range staged {
 		if !selected[i] {
 			continue

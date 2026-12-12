@@ -189,7 +189,12 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		}
 		return e.SaveRule(r.Context(), p, r.PathValue("id"), input.Definition)
 	})
-	route("POST /api/v1/accounts/web/{id}/login", unavailable("Interactive browser sign-in is not available in this build yet."))
+	secured.HandleFunc("POST /api/v1/accounts/web/{id}/login", s.webLoginStart)
+	route("GET /api/v1/accounts/web/{id}/login/{lease}", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.WebLoginStatus(r.Context(), p, r.PathValue("id"), r.PathValue("lease"), false)
+	})
+	secured.HandleFunc("POST /api/v1/accounts/web/{id}/login/{lease}/complete", s.webLoginComplete)
+	secured.HandleFunc("DELETE /api/v1/accounts/web/{id}/login/{lease}", s.webLoginClose)
 	route("GET /api/v1/credentials", func(p auth.Principal, r *http.Request) (any, error) { return e.Credentials(r.Context(), p) })
 	route("POST /api/v1/credentials", func(p auth.Principal, r *http.Request) (any, error) {
 		var input engine.CredentialDraft
@@ -205,6 +210,7 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	secured.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, store.ErrNotFound) })
 	public.Handle("/api/", s.authenticate(secured))
 	public.Handle("/mcp", s.authenticate(s.mcpHandler()))
+	public.HandleFunc("GET /interactive/{lease}/{tail...}", s.webInteractive)
 	public.HandleFunc("/", s.ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.allowedHost(r) {

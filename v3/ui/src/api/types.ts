@@ -123,3 +123,4 @@ export interface Config {
 export interface RecoveryIssue { id: string; runId: string; rootId: string; relativePath: string; message: string; updatedAt: string }
 export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[]; recoveries?: RecoveryIssue[] }
 export interface LoginSession { id: string; url: string; expiresAt: string }
+export interface WebLoginStatus { state: 'waiting' | 'connected' | 'expired' | 'failed'; message?: string }

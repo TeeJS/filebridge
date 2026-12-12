@@ -42,6 +42,7 @@ type Options struct {
 	DriveSource                                                    drive.Source
 	Worker                                                         *browserworker.Client
 	WorkerSpool                                                    string
+	WebMaxFileBytes                                                int64
 }
 type settings struct {
 	InstanceID, TimeZone string
@@ -71,6 +72,9 @@ type Engine struct {
 	oauthMu           sync.Mutex
 	scheduleMu        sync.Mutex
 	workerMu          sync.Mutex
+	webLoginMu        sync.Mutex
+	loginCancels      map[string]map[string]context.CancelFunc
+	closed            bool
 	workerHealthUntil time.Time
 	workerHealthValue browserworker.Health
 	workerHealthError error
@@ -83,13 +87,19 @@ type Engine struct {
 }
 
 func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, resultErr error) {
+	if options.WebMaxFileBytes == 0 {
+		options.WebMaxFileBytes = 32 << 30
+	}
+	if options.WebMaxFileBytes < 1 || options.WebMaxFileBytes > 1<<40 {
+		return nil, errors.New("web file size limit must be between one byte and one TiB")
+	}
 	if options.TimeZone == "" {
 		options.TimeZone = "America/Denver"
 	}
 	if _, err := model.LoadTimeZone(options.TimeZone); err != nil {
 		return nil, errors.New("instance time zone is invalid")
 	}
-	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, previewing: map[string]string{}}
+	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, previewing: map[string]string{}, loginCancels: map[string]map[string]context.CancelFunc{}}
 	defer func() {
 		if resultErr != nil {
 			e.Close()
@@ -225,6 +235,13 @@ func (e *Engine) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var first error
+	e.closed = true
+	for _, views := range e.loginCancels {
+		for _, cancel := range views {
+			cancel()
+		}
+	}
+	e.loginCancels = map[string]map[string]context.CancelFunc{}
 	for _, root := range e.roots {
 		if root.root != nil {
 			if err := root.root.Close(); first == nil {

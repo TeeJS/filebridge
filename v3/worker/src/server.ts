@@ -30,7 +30,10 @@ const VIEWER = `<!doctype html>
 <style>html,body{height:100%;margin:0;background:#0e1014;color:#f4f6f8;font-family:"Avenir Next","Segoe UI",sans-serif}
 #bar{padding:.6rem 1rem;background:#15181e;border-bottom:1px solid #2c323c}#screen{height:calc(100% - 2.8rem)}</style></head>
 <body><div id="bar" role="status">Connecting to the sign-in browser…</div><div id="screen"></div>
-<script type="module">
+<script type="module" src="./viewer.js"></script></body></html>
+`
+
+const VIEWER_SCRIPT = `
 import RFB from './novnc/core/rfb.js'
 const bar = document.getElementById('bar')
 const url = new URL('./websockify', location.href)
@@ -39,7 +42,6 @@ const rfb = new RFB(document.getElementById('screen'), url.href)
 rfb.scaleViewport = true
 rfb.addEventListener('connect', () => { bar.textContent = 'Sign in to the site in the window below. Return to FileBridge when you are done.' })
 rfb.addEventListener('disconnect', () => { bar.textContent = 'The sign-in window has closed. You can close this tab.' })
-</script></body></html>
 `
 
 const MIME: Record<string, string> = {
@@ -117,7 +119,7 @@ export function createWorker(config: Config): Worker {
     } catch {
       browserAvailable = false
     }
-    return { status: 'ok', protocol: 1, browserAvailable, interactiveAvailable: interactiveAvailable() }
+    return { status: 'ok', protocol: 1, browserAvailable, interactiveAvailable: interactiveAvailable(), spoolMaxBytes: config.spoolMaxBytes }
   }
 
   const startTask = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -125,6 +127,7 @@ export function createWorker(config: Config): Worker {
     const issues = taskIssues(body, config.fixtureOrigin)
     if (issues.length > 0) throw new HttpError(400, 'validation', 'The task is not valid.', issues)
     const task = asTask(body)
+    if (config.spoolMaxBytes > 0) task.limits.maxFileBytes = Math.min(task.limits.maxFileBytes, config.spoolMaxBytes)
     if (tasks.has(task.taskId)) throw new HttpError(409, 'task_running', 'This task is already running.')
     // Clear abandoned spools first; refuse rather than fill the disk.
     const usage = await spool.sweep({ ttlMs: config.spoolTtlMs, maxBytes: config.spoolMaxBytes, graceMs: SPOOL_GRACE_MS, live: new Set(tasks.keys()) })
@@ -160,6 +163,11 @@ export function createWorker(config: Config): Worker {
     if (rest === '' || rest === 'index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' })
       res.end(VIEWER)
+      return
+    }
+    if (rest === 'viewer.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(VIEWER_SCRIPT)
       return
     }
     const base = novncDir()

@@ -59,11 +59,12 @@ type Options struct {
 
 // Client talks to one browser worker. It is safe for concurrent use.
 type Client struct {
-	base       string
-	token      string
-	http       *http.Client
-	spool      *os.Root
-	streamIdle time.Duration
+	base        string
+	token       string
+	http        *http.Client
+	interactive http.RoundTripper
+	spool       *os.Root
+	streamIdle  time.Duration
 }
 
 // New validates the configuration and opens the spool root. It makes no request.
@@ -100,10 +101,17 @@ func New(options Options) (*Client, error) {
 			DisableCompression: true,
 		}
 	}
+	interactive := transport
+	if base, ok := transport.(*http.Transport); ok {
+		copy := base.Clone()
+		copy.ResponseHeaderTimeout = 10 * time.Second
+		interactive = copy
+	}
 	client := &Client{
-		base:       u.Scheme + "://" + u.Host,
-		token:      token,
-		streamIdle: idle,
+		base:        u.Scheme + "://" + u.Host,
+		token:       token,
+		streamIdle:  idle,
+		interactive: interactive,
 		http: &http.Client{
 			Transport: transport,
 			// A redirect would carry the bearer somewhere else. The worker never redirects API calls.
@@ -123,6 +131,9 @@ func New(options Options) (*Client, error) {
 // Close releases the spool root and idle connections.
 func (c *Client) Close() error {
 	c.http.CloseIdleConnections()
+	if closer, ok := c.interactive.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 	if c.spool == nil {
 		return nil
 	}
@@ -136,7 +147,7 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 	if err := c.call(ctx, healthTimeout, http.MethodGet, "/v1/health", nil, &out); err != nil {
 		return Health{}, err
 	}
-	if out.Status != "ok" || out.Protocol != Protocol {
+	if out.Status != "ok" || out.Protocol != Protocol || out.SpoolMaxBytes < 0 {
 		return Health{}, protocolError("The browser worker reported an unsupported protocol version.")
 	}
 	return out, nil

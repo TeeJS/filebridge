@@ -14,7 +14,7 @@ FILEBRIDGE_PROFILE_DIR and FILEBRIDGE_STAGING_DIR are operator paths, not task f
 
 | Route | Behavior |
 | --- | --- |
-| GET /v1/health | `{status:'ok',protocol:1,browserAvailable:boolean,interactiveAvailable:boolean}`; actual checks, no guessed success |
+| GET /v1/health | `{status:'ok',protocol:1,browserAvailable:boolean,interactiveAvailable:boolean,spoolMaxBytes:number}`; actual checks, no guessed success; zero quota means unlimited |
 | POST /v1/tasks | `Task` -> NDJSON `WorkerEvent`, one object per line; stream heartbeat blank lines allowed. Return initial validation/auth errors as JSON before opening the stream. |
 | DELETE /v1/tasks/{id} | Cancel a live task/close its context, or remove only that finished task's derived spool. `{ok:true}`; idempotent. |
 | POST /v1/rules/validate | `{definition:unknown}` -> `{valid:boolean,issues:[{path,message}]}`; no browser execution |
@@ -22,7 +22,7 @@ FILEBRIDGE_PROFILE_DIR and FILEBRIDGE_STAGING_DIR are operator paths, not task f
 | GET /v1/login-sessions/{id}/status | `{state:'waiting'|'connected'|'expired'|'failed',message?:string}`; connected only after the configured site-origin/probe succeeds |
 | POST /v1/login-sessions/{id}/complete | Probe sign-in and close the browser if confirmed; no password passes through a custom form |
 | DELETE /v1/login-sessions/{id} | Close/abandon the login and release the profile |
-| /v1/interactive/{id}/... | Authenticated noVNC assets/WebSocket view for that live session. Go proxies it behind an engine-issued short-lived URL and supplies the worker bearer. Never return a raw debug port. |
+| /v1/interactive/{id}/... | Authenticated noVNC assets (`viewer.js`, `novnc/core/`, `novnc/vendor/`) and `websockify` WebSocket for that live session. Go requires a short-lived owner browser cookie and supplies the private worker bearer. The URL alone grants no access. Never return a raw debug port. |
 
 Interactive rendering needs Xvfb/x11vnc in Linux Docker. Return a real unavailable state when absent on Windows rather than pretending headed Chrome is remotely visible. Windows local headed sign-in may be supported separately. Only one visible login session per display; fail clearly if busy. Login leases expire and close after ten minutes. Use the packaged noVNC client and ws-to-local-RFB bridge; ports stay private.
 

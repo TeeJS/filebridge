@@ -39,7 +39,7 @@ export function googleResult(pathname: string, search: string): GoogleResult | n
   const failure = googleFailure(query.get('googleError'))
   if (failure !== null) return { ok: false, title: 'Google Drive was not connected', message: failure }
   if (query.get('connected') === 'google') {
-    return { ok: true, title: 'Google Drive is connected', message: 'FileBridge can now read the Drive folders your jobs point to.' }
+    return { ok: true, title: 'Google sign-in returned', message: 'Return to Accounts in your original tab to check the connection.' }
   }
   return null
 }

@@ -206,6 +206,7 @@ func (s *streamState) accept(event *Event) error {
 		return outOfContract("an event for another task")
 	}
 	// Display text is cleaned; identity, path and code fields must already be clean.
+	event.RawName, event.RawCollection = event.Name, event.Collection
 	event.Name = cleanText(event.Name, maxNameRunes)
 	event.Collection = cleanText(event.Collection, maxNameRunes)
 	event.Phase = cleanText(event.Phase, 80)

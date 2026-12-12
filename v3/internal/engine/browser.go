@@ -35,6 +35,7 @@ type webPlan struct {
 	Draft                                 model.JobDraft
 	RunDate, IssueDate                    string
 	Items                                 []webItem
+	Limits                                browserworker.Limits
 }
 type webSeen struct {
 	ItemID, IssuePeriod, RuleHash string
@@ -98,6 +99,19 @@ func (e *Engine) SaveRule(ctx context.Context, p auth.Principal, id string, defi
 		}
 		if current.Role != "admin" {
 			return auth.ErrForbidden
+		}
+		leases, err := tx.Scan(ctx, store.Query{Kind: "web_login", JobID: id, State: "active", Limit: 100})
+		if err != nil {
+			return err
+		}
+		for _, row := range leases.Items {
+			lease, err := store.Decode[webLogin](row)
+			if err != nil {
+				return err
+			}
+			if time.Now().Before(lease.ExpiresAt) {
+				return fail("revision_conflict", "Close this site's sign-in session before editing its rule.")
+			}
 		}
 		old, err := tx.Get(ctx, "rule", id)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -197,7 +211,7 @@ func webScope(jobID string, draft model.JobDraft, rule browserworker.Rule) strin
 	}{Source: draft.SourceURL, Root: draft.DestinationRootID, Path: draft.RelativeDestination, Period: draft.IssueMonth, Rule: rule.ID, Pattern: rule.PathPattern, SiteName: siteName, Include: draft.Include, Exclude: draft.Exclude}))
 }
 func (e *Engine) webTask(plan webPlan, kind string, ids, seen []string) browserworker.Task {
-	return browserworker.Task{Protocol: 1, TaskID: model.ID(), Kind: kind, Profile: plan.Profile, StartURL: plan.Draft.SourceURL, Rule: plan.Rule, AllowedHosts: permittedHosts(plan.Rule, plan.Draft), SeenItemIDs: seen, ItemIDs: ids, MaxItems: plan.Draft.Web.MaxItems, RunDate: plan.RunDate, IssueDate: plan.IssueDate, Limits: browserworker.Limits{DownloadStartMs: 120000, ItemMaxMs: 6 * 60 * 60 * 1000, MaxFileBytes: 1 << 40, ItemDelayMs: 1500}}
+	return browserworker.Task{Protocol: 1, TaskID: model.ID(), Kind: kind, Profile: plan.Profile, StartURL: plan.Draft.SourceURL, Rule: plan.Rule, AllowedHosts: permittedHosts(plan.Rule, plan.Draft), SeenItemIDs: seen, ItemIDs: ids, MaxItems: plan.Draft.Web.MaxItems, RunDate: plan.RunDate, IssueDate: plan.IssueDate, Limits: plan.Limits}
 }
 func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDraft, runDate time.Time) (drive.Plan, *webPlan, error) {
 	common := drive.Plan{Actions: []model.PreviewAction{}, Copies: []drive.Copy{}, Errors: []drive.Note{}, Skips: []drive.Note{}}
@@ -228,6 +242,11 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	if !health.BrowserAvailable {
 		return common, nil, fail("unavailable", "Chromium is not available in the browser worker.")
 	}
+	maxBytes := e.Options.WebMaxFileBytes
+	if health.SpoolMaxBytes > 0 && health.SpoolMaxBytes < maxBytes {
+		maxBytes = health.SpoolMaxBytes
+	}
+	plan.Limits = browserworker.Limits{DownloadStartMs: 120000, ItemMaxMs: 6 * 60 * 60 * 1000, MaxFileBytes: maxBytes, ItemDelayMs: 1500}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "web_seen", JobID: plan.Scope, Limit: 10000})
 	if err != nil {
 		return common, nil, err
@@ -254,7 +273,8 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 		case browserworker.EventItem:
 			folder, err := resolvedWebFolder(*plan, event)
 			if err != nil {
-				return err
+				common.Errors = append(common.Errors, drive.Note{Path: event.RelativeFolder, Code: "item_folder", Message: "This item could not map to the configured folder rule; it was excluded."})
+				return nil
 			}
 			plan.Items = append(plan.Items, webItem{ID: event.ItemID, Name: event.Name, Collection: event.Collection, Folder: folder, IssueDate: event.IssueDate})
 		case browserworker.EventItemDone:
@@ -327,6 +347,39 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	}
 	return common, plan, nil
 }
+func (e *Engine) claimWebPreview(ctx context.Context, p auth.Principal, jobID, scope string) error {
+	return e.State.Update(ctx, func(tx *store.Tx) error {
+		current, err := e.Auth.RevalidateTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if !current.Can(scope, jobID) {
+			return auth.ErrForbidden
+		}
+		row, err := tx.Get(ctx, "web_preview_gate", jobID)
+		var prior struct{ At time.Time }
+		if err == nil {
+			prior, err = store.Decode[struct{ At time.Time }](row)
+			if err != nil {
+				return err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		now := time.Now().UTC()
+		if current.Role != "admin" && current.Role != "system" && now.Before(prior.At.Add(15*time.Minute)) {
+			return previewBusy("This web job was previewed recently. Wait fifteen minutes or use the owner interface.")
+		}
+		next, err := store.Encode("web_preview_gate", jobID, struct{ At time.Time }{now})
+		if err != nil {
+			return err
+		}
+		next.JobID = jobID
+		_, err = tx.Put(ctx, next, row.Version)
+		return err
+	})
+}
+
 func workerFailure(err error) error {
 	if err == nil {
 		return nil

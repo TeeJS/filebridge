@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -43,11 +44,13 @@ type options struct {
 	data, key, admin, listen, public, zone string
 	rootsJSON                              string
 	workerURL, workerToken, workerSpool    string
+	webMaxFileBytes                        int64
 	roots                                  rootFlags
 }
 
 func parse(command string, args []string) (options, error) {
 	var value options
+	var webLimit string
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.StringVar(&value.data, "data-dir", env("FILEBRIDGE_DATA_DIR", ""), "Separate local 3.0 state directory (required)")
@@ -61,12 +64,18 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&value.workerURL, "worker-url", env("FILEBRIDGE_WORKER_URL", ""), "Private browser worker origin")
 	flags.StringVar(&value.workerToken, "worker-token-file", env("FILEBRIDGE_WORKER_TOKEN_FILE", ""), "Private worker bearer file")
 	flags.StringVar(&value.workerSpool, "worker-spool", env("FILEBRIDGE_WORKER_SPOOL", ""), "Existing read-only worker spool mount")
+	flags.StringVar(&webLimit, "web-max-file-bytes", env("FILEBRIDGE_WEB_MAX_FILE_BYTES", "34359738368"), "Per-file browser download limit (default32GiB; also capped by worker quota)")
 	if err := flags.Parse(args); err != nil {
 		return value, err
 	}
 	if flags.NArg() != 0 {
 		return value, errors.New("unexpected positional arguments")
 	}
+	limit, limitErr := strconv.ParseInt(webLimit, 10, 64)
+	if limitErr != nil || limit < 1 || limit > 1<<40 {
+		return value, errors.New("web file limit must be between one byte and one TiB")
+	}
+	value.webMaxFileBytes = limit
 	if value.data == "" || value.key == "" {
 		return value, errors.New("--data-dir and --key-file are required; use a separate 3.0 state directory")
 	}
@@ -248,7 +257,7 @@ func serve(ctx context.Context, value options) error {
 	if value.workerToken != "" {
 		secretFiles = append(secretFiles, value.workerToken)
 	}
-	e, err := engine.New(ctx, state, engine.Options{ManagementToken: token, DataDirectory: value.data, TimeZone: value.zone, PublicURL: value.public, Roots: roots, SecretFiles: secretFiles, Worker: worker, WorkerSpool: value.workerSpool})
+	e, err := engine.New(ctx, state, engine.Options{ManagementToken: token, DataDirectory: value.data, TimeZone: value.zone, PublicURL: value.public, Roots: roots, SecretFiles: secretFiles, Worker: worker, WorkerSpool: value.workerSpool, WebMaxFileBytes: value.webMaxFileBytes})
 	for i := range tokenBytes {
 		tokenBytes[i] = 0
 	}

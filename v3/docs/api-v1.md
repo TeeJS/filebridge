@@ -60,6 +60,9 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | POST /accounts/google/connect | Admin `{}` | `{url:string,expiresAt:string}` for a new tab |
 | DELETE /accounts/google | Admin `{}` | `{ok:true}`; confirm credential loss in UI |
 | POST /accounts/web/{ruleId}/login | Admin `{}` | `LoginSession`; open a new tab, URL is private and short-lived |
+| GET /accounts/web/{ruleId}/login/{leaseId} | Admin | `WebLoginStatus`; status only, no automatic completion |
+| POST /accounts/web/{ruleId}/login/{leaseId}/complete | Admin `{}` | `WebLoginStatus`; verify the protected page, close the browser on confirmation |
+| DELETE /accounts/web/{ruleId}/login/{leaseId} | Admin `{}` | `{ok:true}`; revoke the viewer and close the session |
 | GET /rules | | `SiteRule[]` |
 | GET /rules/{id} | Admin | `{definition:unknown}` for the rule editor |
 | PUT /rules/{id} | Admin `{definition:object}` | `SiteRule`; validated declarative provider rule, no arbitrary code |
@@ -88,3 +91,7 @@ New jobs compare size and modified time by default. Optional content comparison 
 Changing Enabled is reversible; apply directly with the current revision. Do not add confirmation dialogs for every action. Confirm only credential revocation/disconnection or permanent removal, naming the affected item. Cancel may preserve already verified files and reports a cancelled run.
 
 Interactive web login is user-started and served through an engine-authorized private session URL. If the worker/login route is unavailable, show that actual state and setup guidance; never expose a raw browser debugging endpoint or pretend a headless sign-in succeeded.
+
+Start sets a ten-minute HttpOnly, SameSite=Strict viewer cookie scoped to `/interactive/{leaseId}/` (Secure at the canonical proxy origin). It grants no API authentication. Viewer HTTP/WebSocket requests require that cookie, the initiating owner credential still valid and the same rule revision. The proxy strips incoming browser credentials/identity headers and injects the worker bearer only toward its fixed origin/session. Completion/close/replacement/expiry cancel active tunnels. Starting again replaces the prior open lease for that rule, so reloading the owner tab is recoverable. `WebLoginStatus` has `state: waiting|connected|expired|failed` and an optional fixed message. Only an explicit completed source-page probe reports connected.
+
+Agent web source overrides are refused before browsing; Drive monthly-link proposals retain their separate approval flow. Web agent preview attempts have a durable fifteen-minute cooldown, failures included; owner and explicit schedule attempts are exempt. Item counts/bytes stay unknown until staging, with no overwrite/deletion authorization. Rules/accounts lists and account SSE events follow job restrictions.

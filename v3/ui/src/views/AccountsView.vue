@@ -17,7 +17,7 @@ const accounts = ref<Account[] | null>(null)
 const error = ref('')
 /** The outcome of a Google sign-in that returned to this tab; cleared by the next action. */
 const googleError = ref(googleFailure(route.query.googleError) ?? '')
-const notice = ref(googleError.value === '' && route.query.connected === 'google' ? 'Google Drive is connected.' : '')
+const notice = ref(googleError.value === '' && route.query.connected === 'google' ? 'Google sign-in returned. Check the connection status below.' : '')
 /** A change that was made here but that Google did not confirm on its side. */
 const warning = ref('')
 const busy = ref(false)
@@ -235,7 +235,7 @@ function closeWebLogin(): Promise<void> {
     }
     webLogin.value = null
     webWaiting.value = ''
-    notice.value = `The sign-in page for ${open.label} is closed. The account was not changed.`
+    notice.value = `The sign-in page for ${open.label} is closed.`
     await load()
   })
 }

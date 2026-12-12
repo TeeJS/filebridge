@@ -28,6 +28,7 @@ type webFixture struct {
 	files                                   []webFixtureFile
 	items                                   []browserworker.Event
 	tasks                                   []browserworker.Task
+	spoolMaxBytes                           int64
 	corrupt, failedItem, truncated, changed bool
 }
 
@@ -41,7 +42,7 @@ func (f *webFixture) serve(w http.ResponseWriter, r *http.Request) {
 	jsonReply := func(value any) { w.Header().Set("Content-Type", "application/json"); json.NewEncoder(w).Encode(value) }
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/v1/health":
-		jsonReply(browserworker.Health{Status: "ok", Protocol: 1, BrowserAvailable: true})
+		jsonReply(browserworker.Health{Status: "ok", Protocol: 1, BrowserAvailable: true, SpoolMaxBytes: f.spoolMaxBytes})
 		return
 	case r.Method == "POST" && r.URL.Path == "/v1/rules/validate":
 		jsonReply(browserworker.RuleValidation{Valid: true, Issues: []browserworker.Issue{}})
@@ -434,5 +435,73 @@ func TestScopedRulesAndAccountsFollowJobRestrictions(t *testing.T) {
 	accounts, err := e.Accounts(context.Background(), p)
 	if err != nil || len(accounts) != 1 || accounts[0].ID != job.Web.RuleID {
 		t.Fatalf("accounts leaked: %+v %v", accounts, err)
+	}
+}
+
+func TestAgentWebPreviewCannotSteerSessionAndFailedAttemptsAreRateLimited(t *testing.T) {
+	e, owner, job, f, _ := setupWeb(t)
+	agent, _ := testAgent(t, e, job.ID, "Agent")
+	badURL := "https://site.example.test/logout?consume=credit"
+	if _, err := e.Preview(context.Background(), agent, job.ID, model.PreviewRequest{ExpectedRevision: job.Revision, RequestID: "web-agent-steer", SourceURL: &badURL}); err == nil {
+		t.Fatal("agent steered signed-in browser")
+	}
+	f.mu.Lock()
+	browsed := len(f.tasks)
+	f.mu.Unlock()
+	if browsed != 0 {
+		t.Fatal("forbidden override visited source")
+	}
+	client := e.Options.Worker
+	e.Options.Worker = nil
+	if _, err := e.Preview(context.Background(), agent, job.ID, model.PreviewRequest{ExpectedRevision: job.Revision, RequestID: "web-agent-failed"}); err == nil {
+		t.Fatal("missing worker succeeded")
+	}
+	e.Options.Worker = client
+	if _, err := e.Preview(context.Background(), agent, job.ID, model.PreviewRequest{ExpectedRevision: job.Revision, RequestID: "web-agent-too-soon"}); !retryPreviewLater(err) {
+		t.Fatal("failed attempt did not throttle agent", err)
+	}
+	webPreview(t, e, owner, job, "web-owner-can-retry")
+}
+func TestWebProviderBraceTextStaysLiteralAndBadItemIsExcluded(t *testing.T) {
+	e, p, job, f, _ := setupWeb(t)
+	f.mu.Lock()
+	f.items = []browserworker.Event{{ItemID: "/projects/braces", Name: "Model {dd}", RelativeFolder: "Site/2026-12/Model {dd}", IssueDate: "2026-12-01"}, {ItemID: "/projects/bad", Name: "Bad", RelativeFolder: "safe-but-unexpected", IssueDate: "2026-12-01"}}
+	f.mu.Unlock()
+	proposal := webPreview(t, e, p, job, "web-braces-and-bad-item")
+	if len(proposal.Preview.Actions.Items) != 1 || !strings.Contains(proposal.Preview.Actions.Items[0].RelativePath, "{dd}") || len(proposal.Preview.Issues) != 1 {
+		t.Fatalf("literal/bad item handling: %+v", proposal.Preview)
+	}
+	result := webRun(t, e, p, proposal)
+	if result.State != "failed" || result.Files != 2 {
+		t.Fatalf("good item did not finish beside bad item: %+v", result)
+	}
+	rows, _ := e.State.Scan(context.Background(), store.Query{Kind: "web_seen", Limit: 10})
+	if rows.Total != 1 {
+		t.Fatal("good completion not retained")
+	}
+}
+func TestWebQuotaBoundsDownloadAndAllFilteredItemHasOutcome(t *testing.T) {
+	e, p, job, f, _ := setupWeb(t)
+	f.mu.Lock()
+	f.spoolMaxBytes = 1 << 30
+	f.mu.Unlock()
+	e.Options.WebMaxFileBytes = 1 << 40
+	draft := job.JobDraft
+	draft.Include = []string{"*.never"}
+	var err error
+	job, err = e.SaveJob(context.Background(), p, job.ID, job.Revision, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := webRun(t, e, p, webPreview(t, e, p, job, "web-quota-filtered"))
+	if result.State != "succeeded" || result.Files != 0 || len(result.Outcomes.Items) != 1 || result.Outcomes.Items[0].State != "skipped" {
+		t.Fatalf("filtered outcome missing: %+v", result)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, task := range f.tasks {
+		if task.Limits.MaxFileBytes != 1<<30 {
+			t.Fatal("task exceeded spool quota")
+		}
 	}
 }

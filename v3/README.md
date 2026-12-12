@@ -2,7 +2,7 @@
 
 The independent Go engine and embedded Vue UI run from this directory. This is an integration build, not a replacement for the running 2.0.1 installation. Do not point it at legacy state, browser profiles or live destinations during development.
 
-Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE, scoped MCP tools and durable scheduler dispatch. The browser worker now integrates with engine rules, immutable item previews, verified publication and a durable seen ledger. Interactive login proxy, real subscription proof, deployment validation and migration are still in progress.
+Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE, scoped MCP tools and durable scheduler dispatch. The browser worker integrates with engine rules, immutable item previews, verified publication, a durable seen ledger and a private interactive login proxy. Real subscription proof, container deployment validation and migration are still in progress.
 
 ## Build and run locally on Windows
 
@@ -43,7 +43,11 @@ Schedules start only with the explicit engine runtime. Enabled jobs owned by thi
 
 Configure all three operator settings together: `--worker-url` / `FILEBRIDGE_WORKER_URL`, `--worker-token-file` / `FILEBRIDGE_WORKER_TOKEN_FILE`, and `--worker-spool` / `FILEBRIDGE_WORKER_SPOOL`. The worker origin is private; the token is a protected file, and the spool is an existing read-only mount in the engine. Keep the spool separate from state, secrets and destinations. The worker receives only its own token, profiles and writable spool. Engine keys/database/destinations are never mounted into it.
 
-Save declarative site rules in Settings, then allow the source and required download hosts on each job. Profiles are derived from the installation and rule IDs. Web previews authorize exact items and folders with file counts/bytes unknown until staging. Existing different bytes are preserved as conflicts; identical verified bytes support retry. See [web provider](docs/web-provider.md) for ledger and publication boundaries. Interactive sign-in is still unavailable at the engine route in this slice.
+Save declarative site rules in Settings, then allow the source and required download hosts on each job. Profiles are derived from the installation and rule IDs. Web previews authorize exact items and folders with file counts/bytes unknown until staging. Existing different bytes are preserved as conflicts; identical verified bytes support retry. Agents cannot override web source URLs; their previews have a durable fifteen-minute cooldown, including failed attempts. Owner actions and explicit schedules retain their configured frequency.
+
+In Accounts choose Start sign-in, open the private window in that same browser, sign in there, then choose Finish sign-in. The engine verifies the protected start page before reporting success. The ten-minute HttpOnly viewer cookie authorizes only that window, with a fixed private worker route; it grants no API access. Closing, replacing, completing or expiring the lease closes its WebSocket. A new Start recovers from a reloaded Accounts page by replacing the prior lease for that rule. Windows reports unavailable when the worker has no Linux display service. See [web provider](docs/web-provider.md).
+
+Per-file web downloads default to 32 GiB, configurable with `--web-max-file-bytes` / `FILEBRIDGE_WEB_MAX_FILE_BYTES` (one byte to one TiB). The plan also caps that value at the worker-reported spool quota. A lower current engine limit applies at dispatch. The worker enforces its own per-file quota cap independently. Total spool peak usage during a task is a separate deployment validation gate.
 
 ## Google Drive setup
 
@@ -65,4 +69,4 @@ npm run typecheck
 npm test
 ```
 
-These tests use temporary profiles/spools and a fake subscription site. Windows and Ubuntu CI pass all 41 worker tests with Chromium's sandbox enabled. The ephemeral Ubuntu runner uses a binary-specific AppArmor user-namespace allowance; no global sandbox disable is used. This does not prove Patreon membership, real Mystery Makers downloads, Unraid mount semantics, container sandbox configuration or interactive sign-in.
+These tests use temporary profiles/spools and a fake subscription site. The Chromium fixture suite runs on Windows and Ubuntu CI with the sandbox enabled; DELL also passed the expanded 100-test suite including shared path vectors. The ephemeral Ubuntu runner uses a binary-specific AppArmor user-namespace allowance; no global sandbox disable is used. This does not prove Patreon membership, real Mystery Makers downloads, Unraid mount semantics, container sandbox configuration or interactive sign-in.

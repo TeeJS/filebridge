@@ -110,6 +110,9 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		}
 	}
 	draft := job.View.JobDraft
+	if p.Role != "admin" && draft.Provider == "web" && input.SourceURL != nil && *input.SourceURL != draft.SourceURL {
+		return model.Proposal{}, auth.ErrForbidden
+	}
 	if input.SourceURL != nil {
 		draft.SourceURL = *input.SourceURL
 	}
@@ -144,6 +147,9 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		sourceURL, _ := url.Parse(draft.SourceURL)
 		planned, err = drive.PlanDrive(ctx, e.driveSource(), root, draft, folderID, sourceURL.Query().Get("resourcekey"), runDate)
 	} else {
+		if err = e.claimWebPreview(ctx, p, jobID, scope); err != nil {
+			return model.Proposal{}, err
+		}
 		planned, web, err = e.previewWeb(ctx, jobID, draft, runDate)
 	}
 	if err != nil {

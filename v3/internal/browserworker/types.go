@@ -106,6 +106,10 @@ const (
 // length-checked and stripped of control characters before a caller sees them; they
 // are still untrusted and must be re-validated before use as a path.
 type Event struct {
+	// Path expansion needs the original provider text, while the public display
+	// fields are cleaned. These inputs never become JSON output or paths directly.
+	RawName            string   `json:"-"`
+	RawCollection      string   `json:"-"`
 	Type               string   `json:"type"`
 	TaskID             string   `json:"taskId"`
 	ItemID             string   `json:"itemId,omitempty"`
@@ -132,6 +136,7 @@ type Health struct {
 	Protocol             int    `json:"protocol"`
 	BrowserAvailable     bool   `json:"browserAvailable"`
 	InteractiveAvailable bool   `json:"interactiveAvailable"`
+	SpoolMaxBytes        int64  `json:"spoolMaxBytes,omitempty"`
 }
 
 type Issue struct {

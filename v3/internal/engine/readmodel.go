@@ -30,7 +30,14 @@ func (e *Engine) EventVisible(ctx context.Context, p auth.Principal, change even
 	case "proposal":
 		scope, kind = "proposals:read", "proposal"
 	case "account":
-		return current.HasScope("accounts:read")
+		if !current.HasScope("accounts:read") {
+			return false
+		}
+		if current.Role == "admin" {
+			return true
+		}
+		allowed, err := e.permittedSources(ctx, current, "accounts:read")
+		return err == nil && allowed[change.ID]
 	case "settings":
 		return current.HasScope("jobs:read")
 	case "recovery":
