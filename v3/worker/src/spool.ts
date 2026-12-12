@@ -2,7 +2,8 @@
 // supply a path. The engine mounts this directory read-only and re-checks each file.
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, open, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { chmod, link, lstat, mkdir, open, readFile, readdir, rm, rmdir, statfs, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { TASK_ID } from './validate.js'
 
@@ -31,18 +32,41 @@ export interface SweepResult {
   bytes: number
 }
 
-/** Bytes of regular files under a directory. Symbolic links are neither followed nor counted. */
+/** True for "it is not there", the only failure a size measurement may treat as zero. */
+function missing(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+/** Lists a directory; a missing one is empty. Any other failure is an error, never "nothing there". */
+async function namesIn(dir: string): Promise<string[]> {
+  try {
+    return await readdir(dir)
+  } catch (err) {
+    if (missing(err)) return []
+    throw err
+  }
+}
+
+/** lstat, or null when the entry has gone. Any other failure is an error. */
+async function statOrGone(entry: string): Promise<Stats | null> {
+  try {
+    return await lstat(entry)
+  } catch (err) {
+    if (missing(err)) return null
+    throw err
+  }
+}
+
+/**
+ * Bytes of regular files under a directory. Symbolic links are neither followed nor
+ * counted. Only a missing entry counts as zero; a directory or file that cannot be
+ * read is an error, so that the caller never mistakes "unknown" for "empty".
+ */
 async function treeBytes(dir: string): Promise<number> {
   let total = 0
-  let names: string[]
-  try {
-    names = await readdir(dir)
-  } catch {
-    return 0
-  }
-  for (const name of names) {
+  for (const name of await namesIn(dir)) {
     const entry = path.join(dir, name)
-    const info = await lstat(entry).catch(() => null)
+    const info = await statOrGone(entry)
     if (!info) continue
     if (info.isFile()) total += info.size
     else if (info.isDirectory()) total += await treeBytes(entry)
@@ -206,30 +230,124 @@ export class Spool {
     return { removed, bytes }
   }
 
+  /** Bytes held by owned task directories other than the live ones. For the spool budget. */
+  async ownedBytes(live: ReadonlySet<string>): Promise<number> {
+    let total = 0
+    for (const name of await namesIn(this.root)) {
+      if (!TASK_ID.test(name) || live.has(name)) continue
+      if (!(await this.owned(name))) continue
+      total += await treeBytes(path.join(this.root, name))
+    }
+    return total
+  }
+
+  /** Free bytes on the spool's file system that an unprivileged process may use. */
+  async freeBytes(): Promise<number> {
+    const info = await statfs(this.root)
+    return info.bavail * info.bsize
+  }
+
+  /**
+   * Makes a finished browser download a staged file without copying it. The download
+   * must be a regular file directly inside this task's downloads directory with no
+   * other name. It gets a second name at the staged path through a hard link, which
+   * fails rather than replace anything already there. The caller then deletes the
+   * browser's own name. There is no fallback: where hard links are not available the
+   * file is not staged.
+   */
+  async adopt(taskId: string, artifactPath: string, fileId: string): Promise<number> {
+    const target = this.filePath(taskId, fileId)
+    const source = path.resolve(artifactPath)
+    if (path.dirname(source) !== path.resolve(this.downloadsDir(taskId))) {
+      throw new Error('the download is not in this task\'s downloads directory')
+    }
+    const before = await lstat(source, { bigint: true })
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) {
+      throw new Error('the download is not a plain file with a single name')
+    }
+    await link(source, target)
+    try {
+      const [from, to] = await Promise.all([lstat(source, { bigint: true }), lstat(target, { bigint: true })])
+      // The source must still be the very file that was checked before the link, and
+      // the target must be that same file: nothing was swapped in between.
+      const plain = (info: typeof from): boolean => info.isFile() && !info.isSymbolicLink()
+      const unchanged = plain(from) && from.dev === before.dev && from.ino === before.ino && from.size === before.size
+      const same = plain(to) && to.dev === before.dev && to.ino === before.ino && to.size === before.size
+      if (!unchanged || !same || from.nlink !== 2n || to.nlink !== 2n) {
+        throw new Error('the staged file is not the download that was checked')
+      }
+      await chmod(target, 0o640)
+    } catch (err) {
+      await rm(target, { force: true }).catch(() => undefined)
+      throw err
+    }
+    return Number(before.size)
+  }
+
+  /** True when a staged file is a regular file with exactly one name. */
+  async soleName(taskId: string, fileId: string): Promise<boolean> {
+    const info = await lstat(this.filePath(taskId, fileId), { bigint: true }).catch(() => null)
+    return info !== null && info.isFile() && !info.isSymbolicLink() && info.nlink === 1n
+  }
+
+  /** Size of one staged file, or 0 when it is not there. */
+  async fileBytes(taskId: string, fileId: string): Promise<number> {
+    const info = await lstat(this.filePath(taskId, fileId)).catch(() => null)
+    return info && info.isFile() ? info.size : 0
+  }
+
+  /**
+   * Removes the staged files of one item and returns the bytes freed. Only regular
+   * files named for that item, in a task directory this worker owns, are removed;
+   * links and anything else are left. A missing task or item frees nothing.
+   * This does not know whether the item is complete: call it only for an item whose
+   * item-done event has been sent and whose files are no longer being read.
+   */
+  async removeItem(taskId: string, itemIndex: number): Promise<number> {
+    if (!Number.isInteger(itemIndex) || itemIndex < 1 || itemIndex > 9999) throw new Error('invalid item index')
+    if (!(await this.owned(taskId))) return 0
+    const dir = this.taskDir(taskId)
+    const prefix = `i${String(itemIndex).padStart(4, '0')}-f`
+    let freed = 0
+    for (const name of await readdir(dir)) {
+      if (!name.startsWith(prefix) || !FILE_ID.test(name)) continue
+      const entry = path.join(dir, name)
+      const info = await lstat(entry).catch(() => null)
+      if (!info || !info.isFile() || info.isSymbolicLink()) continue
+      await rm(entry, { force: true })
+      freed += info.size
+    }
+    return freed
+  }
+
   /** Where the browser writes in-progress downloads. */
   downloadsDir(taskId: string): string {
     return path.join(this.scratchDir(taskId), 'downloads')
   }
 
+  /** Bytes of all in-progress downloads of a task, for the budget guard. */
+  async downloadBytes(taskId: string): Promise<number> {
+    return (await this.downloadSizes(taskId)).reduce((sum, size) => sum + size, 0)
+  }
+
   /** Largest in-progress download, for the size guard. */
   async largestDownload(taskId: string): Promise<number> {
-    let largest = 0
-    let names: string[]
+    return (await this.downloadSizes(taskId)).reduce((largest, size) => Math.max(largest, size), 0)
+  }
+
+  /**
+   * Sizes of the files in a task's downloads directory. A file the browser removed
+   * between the listing and the look is skipped; any other failure is an error, so a
+   * guard never reads "could not look" as "nothing there".
+   */
+  private async downloadSizes(taskId: string): Promise<number[]> {
     const dir = this.downloadsDir(taskId)
-    try {
-      names = await readdir(dir)
-    } catch {
-      return 0
+    const sizes: number[] = []
+    for (const name of await namesIn(dir)) {
+      const info = await statOrGone(path.join(dir, name))
+      if (info?.isFile()) sizes.push(info.size)
     }
-    for (const name of names) {
-      try {
-        const info = await lstat(path.join(dir, name))
-        if (info.isFile() && info.size > largest) largest = info.size
-      } catch {
-        // The browser may remove a file between the listing and the stat.
-      }
-    }
-    return largest
+    return sizes
   }
 }
 
