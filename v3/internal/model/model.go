@@ -244,6 +244,27 @@ type RecoveryReview struct {
 	ReviewedAt time.Time `json:"reviewedAt"`
 	ReviewedBy string    `json:"reviewedBy"`
 }
+type WebSeenItem struct {
+	ID          string    `json:"id"`
+	Version     int64     `json:"version"`
+	ItemID      string    `json:"itemId"`
+	IssuePeriod string    `json:"issuePeriod"`
+	RunID       string    `json:"runId"`
+	CompletedAt time.Time `json:"completedAt"`
+}
+type WebSeenPage struct {
+	Page[WebSeenItem]
+	JobID       string `json:"jobId"`
+	JobRevision int64  `json:"jobRevision"`
+	Scope       string `json:"scope"`
+}
+type WebSeenForget struct {
+	JobID         string    `json:"jobId"`
+	Forgotten     int       `json:"forgotten"`
+	StalePreviews int       `json:"stalePreviews"`
+	At            time.Time `json:"at"`
+	By            string    `json:"by"`
+}
 type Inbox struct {
 	Proposals  []Proposal `json:"proposals"`
 	SignIns    []Account  `json:"signIns"`

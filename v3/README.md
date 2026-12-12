@@ -28,6 +28,8 @@ Every root also needs offline owner enrollment. `serve` never creates or repairs
 
 An optional owner-configured public HTTPS [notification webhook](docs/notifications.md) delivers bounded JSON attention alerts. Inbox remains the source of truth, and notification delivery cannot authorize work.
 
+Owner [recovery review](docs/recovery-review.md) records acknowledgement without changing preserved files or root availability. Owner [fetched-item history](docs/web-seen.md) lists the current web-job context and permits deliberate selected forgetting; future previews retain normal job authority. The isolated [health command](docs/health.md) checks engine liveness without reading state or secrets.
+
 Offline [state backup, verification and restore](docs/backups.md) use an encrypted SQLite snapshot plus an authenticated manifest. Restore keeps history and destination bindings, disables jobs, pauses schedules, revokes agents and requires sign-in/configuration review. Keep keys and tokens separately; never run the original and restored copy together.
 
 Non-loopback binding requires the canonical HTTPS reverse-proxy origin through `--public-url`. The proxy must preserve that exact Host and provide HTTPS to clients. Restrict the engine port to the proxy host or a private container network; the Host gate does not encrypt the proxy-to-engine connection. Only the configured canonical Host is accepted remotely. Literal loopback/localhost also requires a loopback peer address. No unauthenticated API is provided beyond health and the browser-bound OAuth callback. Twenty failed bearer attempts from the direct peer address in one minute temporarily block that peer; forwarded-address headers are not trusted, so users behind one proxy share this limit.

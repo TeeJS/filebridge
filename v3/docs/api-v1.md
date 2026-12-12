@@ -43,6 +43,8 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | PATCH /config | Admin `{timeZone?,schedulesPaused?,webhookUrl?}`; webhook is write-only | `Config` |
 | GET /jobs | Optional enabled/provider filters and paging | `Page<Job>` |
 | GET /jobs/{id} | | `Job` |
+| GET /jobs/{id}/seen | Admin, paging; current configuration context only | `WebSeenPage`; item metadata, no per-file paths |
+| POST /jobs/{id}/seen/forget | Admin `{expectedRevision,scope,entries:[{id,version}],requestId,confirmForget:true}`; 1–50 selections | `{jobId,forgotten,stalePreviews,at,by}`; retires entries, invalidates old previews, changes no files/policy and dispatches nothing |
 | POST /jobs | Admin `JobDraft` | `Job` with revision 1; validated roots and provider |
 | PUT /jobs/{id} | Admin `{expectedRevision:number,job:JobDraft}` | `Job`; stale edits return 409 |
 | DELETE /jobs/{id} | Admin `{expectedRevision:number}` | `{ok:true}`; running job cannot be deleted |
@@ -57,6 +59,7 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | GET /runs/{id} | Paging for outcomes | `RunDetail` |
 | POST /runs/{id}/cancel | `{}` | `Run`; no per-file pause in pilot |
 | GET /inbox | | `Inbox` |
+| POST /recoveries/{id}/reviewed | Admin `{expectedVersion,confirmReviewed:true}` | `{id,reviewedAt,reviewedBy}`; database-only acknowledgement, no filesystem action or root unlatch |
 | GET /accounts | | `Account[]` |
 | PUT /accounts/google/config | Admin `{clientId,clientSecret,redirectUrl}` | `GoogleConfig`; secret never returned |
 | POST /accounts/google/connect | Admin `{}` | `{url:string,expiresAt:string}` for a new tab |
@@ -74,7 +77,7 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | POST /notifications/test | Admin `{}`; durable one-minute cooldown | `{ok:true}` after receiver acceptance or a fixed actionable failure |
 | GET /events | Bearer, fetch stream | SSE `event: changed`, `data: {kind:string,id?:string}`; heartbeat comments every 20 s |
 
-`Issue.blocking` means a proposal-wide refusal: the server refuses approval/apply when any such issue remains. A conflict affecting only specific items removes those items and their subtrees from executable actions; unrelated items can still run. Per-item errors have `blocking:false`, are shown in the preview, and make the final run `failed` with verified successes retained. They never count as unchanged. Roots may include `available:false` and an actionable `reason`; both the UI and server refuse unavailable roots for new or edited jobs. Inbox also includes `recoveries` (possibly absent on an older slice) for conflicts whose files were preserved and require review. A separate recovery action contract will be added with the tested filesystem resolver; do not invent a destructive dismissal or silently discard a backup. Run state filters may contain comma-separated state names (`running,queued`). Web `Account.id` is the site's rule ID. Blank Google client secret preserves the saved value only when the client ID is unchanged. Web maxItems defaults to 4; 0 fetches no items. Non-admin source URLs hide the path as well as query/userinfo because a Drive folder ID may itself grant access.
+`Issue.blocking` means a proposal-wide refusal: the server refuses approval/apply when any such issue remains. A conflict affecting only specific items removes those items and their subtrees from executable actions; unrelated items can still run. Per-item errors have `blocking:false`, are shown in the preview, and make the final run `failed` with verified successes retained. They never count as unchanged. Roots may include `available:false` and an actionable `reason`; both the UI and server refuse unavailable roots for new or edited jobs. Inbox includes owner-only `recoveries` with `version` and exact journal-derived `artifactPaths` candidates, without claiming those files exist. The [review action](recovery-review.md) records completed owner review and preserves the original fault/audit; it never moves/deletes files or clears the root latch. [Fetched-item history](web-seen.md) is also owner-only; forgetting selected entries keeps tombstones, prevents stale-selection replay after a later completion and preserves normal job authority. Run state filters may contain comma-separated state names (`running,queued`). Web `Account.id` is the site's rule ID. Blank Google client secret preserves the saved value only when the client ID is unchanged. Web maxItems defaults to 4; 0 fetches no items. Non-admin source URLs hide the path as well as query/userinfo because a Drive folder ID may itself grant access.
 
 OAuth callback is `/api/v1/oauth/google/callback`. It validates a single-use expiring state tied to the initiating credential and a ten-minute HttpOnly, Secure, SameSite=Lax browser correlation cookie scoped to that callback path. This cookie authenticates no API request. The callback exchanges the code server-side, verifies Drive access and account identity, stores encrypted tokens, then redirects to `/accounts?connected=google`. Switching Google identity requires disconnecting the existing account first. It does not expose tokens or accept an unbound pasted callback. Disconnect voids pending sign-in states. Token exchange and refresh have a 60-second deadline; valid cached tokens do not rewrite the database per file.
 
@@ -90,7 +93,7 @@ Preview is synchronous for the first slice, cancellable by closing the request, 
 
 New jobs compare size and modified time by default. Optional content comparison reads existing bytes and is cancellable. Every downloaded file is checked against provider size/checksums independently of that setting. Existing files are SHA-256 fingerprinted for replacement only when the plan will overwrite them; unchanged libraries do not get an unnecessary full content scan.
 
-Changing Enabled is reversible; apply directly with the current revision. Do not add confirmation dialogs for every action. Confirm only credential revocation/disconnection or permanent removal, naming the affected item. Cancel may preserve already verified files and reports a cancelled run.
+Changing Enabled is reversible; apply directly with the current revision. Do not add confirmation dialogs for every action. Confirm credential revocation/disconnection and permanent removal, naming the affected item. Owner recovery acknowledgement explicitly confirms completed offline review. Selected fetched-item forgetting confirms no file change and warns that a future autonomous run may download the items again. Cancel interrupts active streaming, preserves already verified files and reports a cancelled run.
 
 Interactive web login is user-started and served through an engine-authorized private session URL. If the worker/login route is unavailable, show that actual state and setup guidance; never expose a raw browser debugging endpoint or pretend a headless sign-in succeeded.
 

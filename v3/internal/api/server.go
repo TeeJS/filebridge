@@ -80,6 +80,17 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	route("GET /api/v1/jobs/{id}", func(p auth.Principal, r *http.Request) (any, error) {
 		return e.GetJob(r.Context(), p, r.PathValue("id"))
 	})
+	route("GET /api/v1/jobs/{id}/seen", func(p auth.Principal, r *http.Request) (any, error) {
+		offset, limit := paging(r)
+		return e.ListWebSeen(r.Context(), p, r.PathValue("id"), offset, limit)
+	})
+	route("POST /api/v1/jobs/{id}/seen/forget", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.ForgetWebSeenInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.ForgetWebSeen(r.Context(), p, r.PathValue("id"), input)
+	})
 	route("POST /api/v1/jobs", func(p auth.Principal, r *http.Request) (any, error) {
 		var input model.JobDraft
 		if err := decode(r, &input); err != nil {

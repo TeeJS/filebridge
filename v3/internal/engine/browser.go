@@ -247,7 +247,7 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 		maxBytes = health.SpoolMaxBytes
 	}
 	plan.Limits = browserworker.Limits{DownloadStartMs: 120000, ItemMaxMs: 6 * 60 * 60 * 1000, MaxFileBytes: maxBytes, ItemDelayMs: 1500}
-	rows, err := e.State.Scan(ctx, store.Query{Kind: "web_seen", JobID: plan.Scope, Limit: 10000})
+	rows, err := e.State.Scan(ctx, store.Query{Kind: "web_seen", JobID: plan.Scope, State: "complete", Limit: 10000})
 	if err != nil {
 		return common, nil, err
 	}
