@@ -420,6 +420,15 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
   const budget = deps.budget ?? budgetFor(config, spool)
   let lease: Lease | null = null
   let context: BrowserContext | null = null
+  let closing: Promise<void> | null = null
+  const closeContext = (): Promise<void> => {
+    if (context === null) return Promise.resolve()
+    // A second Playwright close returns while the first is still in progress.
+    // Cancellation and final cleanup must await the same browser teardown.
+    closing ??= context.close().catch(() => undefined)
+    return closing
+  }
+  const abortContext = (): void => { void closeContext() }
   let spooled = false
   let stopped = false
   let endKind: string | undefined
@@ -454,7 +463,8 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
       throw new WorkerError('spool_full', 'The download spool could not be measured, so the task was not started.')
     })
     context = await openContext(config, { profile: task.profile, pins, scratchDir: spool.scratchDir(id), headless: config.headless })
-    signal.addEventListener('abort', () => void context?.close().catch(() => undefined), { once: true })
+    signal.addEventListener('abort', abortContext, { once: true })
+    check(signal)
     await installGuard(context, allHosts, config.fixtureOrigin, (host) => emit({ type: 'blocked-request', taskId: id, finalUrlHost: host }))
     const hub = new DownloadHub(context)
     const page = context.pages()[0] ?? (await context.newPage())
@@ -533,7 +543,8 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
       emit({ type: 'fatal', taskId: id, errorKind: failure.kind, error: failure.message })
     }
   } finally {
-    await context?.close().catch(() => undefined)
+    signal.removeEventListener('abort', abortContext)
+    await closeContext()
     if (spooled) await spool.removeScratch(id).catch(() => undefined)
     // A preview never leaves files behind; a crawl's spool stays until the engine deletes the task.
     if (spooled && task.kind === 'preview') await spool.removeTask(id).catch(() => undefined)

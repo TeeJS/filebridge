@@ -43,7 +43,7 @@ Finished downloads are adopted with an exclusive hard link inside the same owned
 
 Operator settings: `FILEBRIDGE_WORKER_SPOOL_MAX_BYTES` defaults to 50 GiB (zero removes the logical cap), `FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES` defaults to 2 GiB of real free space, and `FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES` defaults to zero meaning min(64 MiB, quota/8). Browser cache allowance/cap is min(256 MiB, quota/8). Unlimited logical quota retains the 64 MiB floor and 256 MiB cache cap. Admission returns 507 `spool_full` when there is no start budget. Mid-task exhaustion emits failed item `spool-full` and stopped end `spool_full`; completed items remain valid and incomplete items stay unseen.
 
-Only after publishing and committing an item's seen record does Go release its temporary files. A release failure adds a fixed warning and keeps successful publication; final task cleanup and configured retention remain fallback cleanup paths. Live-task DELETE cancels first and removes owned spool after the task finishes, without racing an active download.
+Only after publishing and committing an item's seen record does Go release its temporary files. A release failure adds a fixed warning and keeps successful publication; final task cleanup and configured retention remain fallback cleanup paths. Live-task DELETE cancels first and removes owned spool after the task finishes, without racing an active download. Abort and finalization await the same browser-close operation before scratch cleanup, so a repeated Playwright close cannot report completion while Chromium still holds files open.
 
 ## Tests and real proof
 
