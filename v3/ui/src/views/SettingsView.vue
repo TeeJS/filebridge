@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { AgentCredential, CredentialDraft, SiteRule } from '../api/types'
@@ -19,7 +19,9 @@ const credentials = ref<AgentCredential[]>([])
 const rules = ref<SiteRule[]>([])
 const revoking = ref<AgentCredential | null>(null)
 const newToken = ref<{ name: string; token: string } | null>(null)
-const draft = reactive({ name: '', scopes: [] as string[], jobIds: [] as string[], expires: '' })
+const draft = reactive({ name: '', scopes: [] as string[], jobIds: [] as string[], allJobs: false, expires: '' })
+// A token is never given every job by leaving boxes empty; that has to be chosen.
+const jobsChosen = computed(() => draft.allJobs || draft.jobIds.length > 0)
 
 async function run(work: () => Promise<void>): Promise<void> {
   busy.value = true
@@ -116,13 +118,20 @@ function testNotification(): Promise<void> {
 
 function createCredential(): Promise<void> {
   return run(async () => {
-    const body: CredentialDraft = { name: draft.name.trim(), scopes: [...draft.scopes], jobIds: [...draft.jobIds] }
+    if (!jobsChosen.value) throw new Error('Choose the jobs this token may use, or tick All jobs.')
+    const body: CredentialDraft = {
+      name: draft.name.trim(),
+      scopes: [...draft.scopes],
+      jobIds: draft.allJobs ? [] : [...draft.jobIds],
+      allJobs: draft.allJobs,
+    }
     if (draft.expires !== '') body.expiresAt = new Date(`${draft.expires}T23:59:59`).toISOString()
     const created = await api.createCredential(body)
     newToken.value = { name: created.credential.name, token: created.token }
     draft.name = ''
     draft.scopes = []
     draft.jobIds = []
+    draft.allJobs = false
     draft.expires = ''
     await loadLists()
   })
@@ -491,13 +500,17 @@ onMounted(() => {
                 :value="scope"
               > <span class="mono">{{ scope }}</span>
             </label>
+            <span
+              v-if="draft.scopes.includes('jobs:propose')"
+              class="hint"
+            >
+              With jobs:propose, this token can ask for a preview of a different Google Drive link.
+              FileBridge reads that folder with your Google account to build the preview. The file
+              list stays hidden from the token until you approve the proposal.
+            </span>
           </div>
-          <div
-            v-if="data.jobs.length > 0"
-            class="field"
-          >
-            <span class="label">Limit to jobs</span>
-            <span class="hint">Leave all unticked to allow every job.</span>
+          <div class="field">
+            <span class="label">Jobs</span>
             <label
               v-for="job in data.jobs"
               :key="job.id"
@@ -507,8 +520,23 @@ onMounted(() => {
                 v-model="draft.jobIds"
                 type="checkbox"
                 :value="job.id"
+                :disabled="draft.allJobs"
               > {{ job.name }}
             </label>
+            <span
+              v-if="data.jobs.length === 0"
+              class="hint"
+            >There are no jobs yet.</span>
+            <label class="check">
+              <input
+                v-model="draft.allJobs"
+                type="checkbox"
+              > All jobs, including jobs created later
+            </label>
+            <span
+              v-if="!jobsChosen"
+              class="hint"
+            >Tick at least one job, or tick All jobs.</span>
           </div>
           <div class="field">
             <label for="cred-exp">Expires on</label>
@@ -524,7 +552,7 @@ onMounted(() => {
             <button
               type="submit"
               class="primary"
-              :disabled="busy || draft.scopes.length === 0"
+              :disabled="busy || draft.scopes.length === 0 || !jobsChosen"
             >
               Create token
             </button>
