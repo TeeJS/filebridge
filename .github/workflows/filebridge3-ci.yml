@@ -1,0 +1,48 @@
+name: FileBridge 3 checks
+
+on:
+  push:
+    branches: ['codex/filebridge3-*']
+    paths: ['v3/**', '.github/workflows/filebridge3-ci.yml']
+  pull_request:
+    paths: ['v3/**', '.github/workflows/filebridge3-ci.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: filebridge3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: v3/go.mod
+          cache-dependency-path: v3/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: v3/ui/package-lock.json
+      - run: npm ci
+        working-directory: v3/ui
+      - run: npm run typecheck
+        working-directory: v3/ui
+      - run: npm run lint
+        working-directory: v3/ui
+      - run: npm run build
+        working-directory: v3/ui
+      - run: go test ./internal/...
+        working-directory: v3
+      - run: go vet ./internal/...
+        working-directory: v3
+      - run: node v3/tools/legacy-drive-fixtures.mjs

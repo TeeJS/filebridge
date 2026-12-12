@@ -5,16 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type testJournal struct {
 	items map[string]Intent
 	fail  string
+	hook  func(Intent)
 }
 
 func (j *testJournal) Put(_ context.Context, i Intent) error {
@@ -22,20 +25,23 @@ func (j *testJournal) Put(_ context.Context, i Intent) error {
 		return errors.New("simulated database unavailable")
 	}
 	j.items[i.ID] = i
+	if j.hook != nil {
+		j.hook(i)
+	}
 	return nil
 }
 
 func (j *testJournal) Pending(context.Context) ([]Intent, error) {
 	var out []Intent
 	for _, i := range j.items {
-		if i.State != "cleaned" {
+		if i.State != "cleaned" && i.State != "needs_review" {
 			out = append(out, i)
 		}
 	}
 	return out, nil
 }
 
-func setup(t *testing.T) (Writer, string, *testJournal) {
+func setup(t *testing.T) (*Writer, string, *testJournal) {
 	t.Helper()
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)
@@ -44,7 +50,7 @@ func setup(t *testing.T) (Writer, string, *testJournal) {
 	}
 	t.Cleanup(func() { root.Close() })
 	j := &testJournal{items: map[string]Intent{}}
-	return Writer{Root: root, Journal: j}, dir, j
+	return &Writer{Root: root, Journal: j}, dir, j
 }
 
 func digest(value string) string {
@@ -228,4 +234,129 @@ func TestLegacyRecoveryFileBlocksNewWrite(t *testing.T) {
 	if _, err := w.Root.Stat("file.zip"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("created a file before reconciling the old recovery copy")
 	}
+}
+
+func TestConcurrentDestinationIsNeverReplaced(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint(existing), func(t *testing.T) {
+			w, _, j := setup(t)
+			if existing {
+				w.Root.WriteFile("file.zip", []byte("original"), 0600)
+			}
+			previous, _ := Inspect(w.Root, "file.zip")
+			phase := "replacing"
+			if existing {
+				phase = "preserved"
+			}
+			j.hook = func(i Intent) {
+				if i.State == phase {
+					w.Root.WriteFile("file.zip", []byte("concurrent-file"), 0600)
+				}
+			}
+			_, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip", Destination: previous}, strings.NewReader("download"))
+			if err == nil {
+				t.Fatal("publication unexpectedly succeeded over a concurrent file")
+			}
+			assertContents(t, w.Root, "file.zip", "concurrent-file")
+			if existing {
+				for _, i := range j.items {
+					assertContents(t, w.Root, i.backup(), "original")
+				}
+			}
+		})
+	}
+}
+
+func TestEditDuringBackupIsRetained(t *testing.T) {
+	w, _, j := setup(t)
+	w.Root.WriteFile("file.zip", []byte("previewed"), 0600)
+	previous, _ := Inspect(w.Root, "file.zip")
+	j.hook = func(i Intent) {
+		if i.State == "replacing" {
+			w.Root.WriteFile("file.zip", []byte("edited-late"), 0600)
+		}
+	}
+	_, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip", Destination: previous}, strings.NewReader("new"))
+	if err == nil {
+		t.Fatal("accepted a destination edit after its fingerprint check")
+	}
+	assertContents(t, w.Root, "file.zip", "edited-late")
+}
+
+func TestTimestampSurvivesPublicationAndJournalRecovery(t *testing.T) {
+	w, _, j := setup(t)
+	j.fail = "committed"
+	stamp := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	_, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip", ModifiedAt: stamp}, strings.NewReader("new"))
+	if err == nil {
+		t.Fatal("expected a simulated journal failure after publication")
+	}
+	j.fail = ""
+	if failures := w.Recover(context.Background(), "test"); len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	info, err := w.Root.Stat("file.zip")
+	if err != nil || !info.ModTime().Equal(stamp) {
+		t.Fatalf("lost source timestamp: %v, %v", info, err)
+	}
+}
+
+type pausedReader struct {
+	started, release chan struct{}
+	done             bool
+}
+
+func (r *pausedReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	close(r.started)
+	<-r.release
+	r.done = true
+	return copy(p, "completed"), nil
+}
+
+func TestRecoveryWaitsForActiveWriter(t *testing.T) {
+	w, _, _ := setup(t)
+	r := &pausedReader{started: make(chan struct{}), release: make(chan struct{})}
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := w.Write(context.Background(), Spec{RunID: "live", RootID: "test", RelativePath: "file.zip"}, r)
+		writeDone <- err
+	}()
+	<-r.started
+	recoveryDone := make(chan []error, 1)
+	go func() { recoveryDone <- w.Recover(context.Background(), "test") }()
+	select {
+	case result := <-recoveryDone:
+		t.Fatalf("recovery ran during active write: %v", result)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(r.release)
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+	if result := <-recoveryDone; len(result) != 0 {
+		t.Fatal(result)
+	}
+	assertContents(t, w.Root, "file.zip", "completed")
+}
+
+func TestSignedSourceErrorsAreRedacted(t *testing.T) {
+	w, _, j := setup(t)
+	_, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip"}, errorReader{})
+	if err == nil || strings.Contains(err.Error(), "secret-signature") {
+		t.Fatalf("unsafe error: %v", err)
+	}
+	for _, i := range j.items {
+		if strings.Contains(i.Fault, "secret-signature") {
+			t.Fatal("secret reached journal")
+		}
+	}
+}
+
+type errorReader struct{}
+
+func (errorReader) Read([]byte) (int, error) {
+	return 0, errors.New("GET https://cdn.example/file?token=secret-signature: connection reset")
 }

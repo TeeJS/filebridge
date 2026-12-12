@@ -26,7 +26,7 @@ func Relative(name string) error {
 				return fmt.Errorf("path contains a nonportable character")
 			}
 		}
-		base := strings.ToUpper(strings.SplitN(part, ".", 2)[0])
+		base := strings.TrimRight(strings.ToUpper(strings.SplitN(part, ".", 2)[0]), " ")
 		if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" || base == "CONOUT$" || numberedDevice(base) {
 			return fmt.Errorf("path contains a Windows device name")
 		}
