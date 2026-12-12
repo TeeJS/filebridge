@@ -1,0 +1,80 @@
+{
+  "about": [
+    "Shared folder-name vectors for web jobs. The browser worker (TypeScript, resolveFolder) and the engine (Go) must both produce exactly 'expect' for every vector, or refuse where 'error' is true.",
+    "A text value is either a string or a list of parts. A part is a string or a pair [text, times], meaning the text repeated that many times. Parts are joined with nothing between them.",
+    "Missing fields take the values in 'defaults'. Non-ASCII and invisible characters are written as \\u escapes on purpose.",
+    "Rules covered: NFC; control characters and < > : \" / \\ | ? * become a space; runs of white space (including U+00A0 and U+FEFF) collapse to one space and are trimmed; a segment is cut to 150 code points and then to 240 UTF-8 bytes, never inside a code point; trailing dots and spaces are removed after cutting; an empty result is '_'; a Windows device name before the first dot, and the private prefix '.filebridge3-', get a leading '_'; placeholders are replaced in one pass, so braces in site text are never expanded; a segment that is only an empty {collection} is dropped."
+  ],
+  "defaults": {
+    "pattern": "{site}/{collection}/{yyyy}-{mm}/{item}",
+    "site": "Example Mag",
+    "collection": "",
+    "item": "Issue 12",
+    "date": "2026-12-05"
+  },
+  "vectors": [
+    { "name": "plain", "collection": "Weekly", "expect": "Example Mag/Weekly/2026-12/Issue 12" },
+    { "name": "empty collection drops its segment", "expect": "Example Mag/2026-12/Issue 12" },
+    { "name": "blank collection drops its segment", "collection": " \t ", "expect": "Example Mag/2026-12/Issue 12" },
+    { "name": "collection of forbidden characters only is kept as underscore", "collection": "???", "expect": "Example Mag/_/2026-12/Issue 12" },
+    { "name": "all date parts", "pattern": "{yyyy}/{mm}/{dd}/{item}", "date": "2026-01-09", "expect": "2026/01/09/Issue 12" },
+    { "name": "fixed text around placeholders", "pattern": "Magazines/{site} - {item}", "expect": "Magazines/Example Mag - Issue 12" },
+    { "name": "empty collection inside a longer segment", "pattern": "{collection} {item}", "expect": "Issue 12" },
+    { "name": "empty collection beside fixed text keeps the segment", "pattern": "{collection}-{yyyy}/{item}", "expect": "-2026/Issue 12" },
+
+    { "name": "braces in an item title stay literal", "item": "Set {A}", "expect": "Example Mag/2026-12/Set {A}" },
+    { "name": "placeholder text in an item title is not expanded", "item": "Best of {dd} {item} {site} {yyyy}", "expect": "Example Mag/2026-12/Best of {dd} {item} {site} {yyyy}" },
+    { "name": "placeholder text in a collection is not expanded", "collection": "{yyyy}", "expect": "Example Mag/{yyyy}/2026-12/Issue 12" },
+    { "name": "placeholder text in the site name is not expanded", "site": "The {item} Review", "expect": "The {item} Review/2026-12/Issue 12" },
+    { "name": "unbalanced braces in a title", "item": "}{ odd {", "expect": "Example Mag/2026-12/}{ odd {" },
+
+    { "name": "decomposed accents are composed", "item": "Café Résumé", "expect": "Example Mag/2026-12/Café Résumé" },
+    { "name": "already composed text is unchanged", "item": "Café", "expect": "Example Mag/2026-12/Café" },
+    { "name": "hangul jamo are composed", "item": "한", "expect": "Example Mag/2026-12/한" },
+
+    { "name": "forbidden characters become spaces", "item": "A/B\\C:D*E?F\"G<H>I|J", "expect": "Example Mag/2026-12/A B C D E F G H I J" },
+    { "name": "path climbing text is flattened", "item": "../../etc/passwd", "expect": "Example Mag/2026-12/.. .. etc passwd" },
+    { "name": "control characters become spaces", "item": "Line1\n\tLine2\u0000\u007f\u0085End", "expect": "Example Mag/2026-12/Line1 Line2 End" },
+    { "name": "runs of white space collapse", "item": "  spaced   out  ", "expect": "Example Mag/2026-12/spaced out" },
+    { "name": "no-break and ideographic spaces count as white space", "item": "A B　C", "expect": "Example Mag/2026-12/A B C" },
+    { "name": "byte order mark is white space", "item": "﻿Title﻿", "expect": "Example Mag/2026-12/Title" },
+    { "name": "line and paragraph separators are white space", "item": "A B C", "expect": "Example Mag/2026-12/A B C" },
+
+    { "name": "trailing dots and spaces are removed", "item": "Vol. 3... ", "expect": "Example Mag/2026-12/Vol. 3" },
+    { "name": "a single dot becomes underscore", "item": ".", "expect": "Example Mag/2026-12/_" },
+    { "name": "two dots become underscore", "item": "..", "expect": "Example Mag/2026-12/_" },
+    { "name": "only forbidden characters become underscore", "item": "???", "expect": "Example Mag/2026-12/_" },
+    { "name": "a leading dot is kept", "item": ".hidden", "expect": "Example Mag/2026-12/.hidden" },
+
+    { "name": "device name", "item": "CON", "expect": "Example Mag/2026-12/_CON" },
+    { "name": "device name with an extension", "item": "nul.txt", "expect": "Example Mag/2026-12/_nul.txt" },
+    { "name": "device name with two extensions", "item": "aux.tar.gz", "expect": "Example Mag/2026-12/_aux.tar.gz" },
+    { "name": "device name followed by a space before the dot", "item": "con .txt", "expect": "Example Mag/2026-12/_con .txt" },
+    { "name": "numbered device name", "item": "COM1", "expect": "Example Mag/2026-12/_COM1" },
+    { "name": "superscript numbered device name", "item": "LPT¹", "expect": "Example Mag/2026-12/_LPT¹" },
+    { "name": "console device", "item": "conin$", "expect": "Example Mag/2026-12/_conin$" },
+    { "name": "a word that only starts like a device name", "item": "console", "expect": "Example Mag/2026-12/console" },
+    { "name": "device name formed by joining two values", "pattern": "{collection}{item}", "collection": "co", "item": "n", "expect": "_con" },
+    { "name": "device name as the site", "site": "PRN", "expect": "_PRN/2026-12/Issue 12" },
+    { "name": "private prefix", "item": ".filebridge3-part", "expect": "Example Mag/2026-12/_.filebridge3-part" },
+    { "name": "private prefix in another case", "item": ".FileBridge3-X", "expect": "Example Mag/2026-12/_.FileBridge3-X" },
+    { "name": "private prefix without its hyphen is ordinary", "item": ".filebridge3", "expect": "Example Mag/2026-12/.filebridge3" },
+
+    { "name": "long ASCII is cut to 150 code points", "pattern": "{item}", "item": [["a", 200]], "expect": [["a", 150]] },
+    { "name": "exactly 150 code points is kept", "pattern": "{item}", "item": [["a", 150]], "expect": [["a", 150]] },
+    { "name": "a space left at the cut is removed", "pattern": "{item}", "item": [["a", 149], " b"], "expect": [["a", 149]] },
+    { "name": "a dot left at the cut is removed", "pattern": "{item}", "item": [["a", 148], "..b"], "expect": [["a", 148]] },
+    { "name": "two-byte characters are cut to 240 bytes", "pattern": "{item}", "item": [["é", 150]], "expect": [["é", 120]] },
+    { "name": "decomposed text is composed before it is cut", "pattern": "{item}", "item": [["é", 150]], "expect": [["é", 120]] },
+    { "name": "three-byte characters are cut to 240 bytes", "pattern": "{item}", "item": [["日", 100]], "expect": [["日", 80]] },
+    { "name": "exactly 240 bytes is kept", "pattern": "{item}", "item": [["日", 80]], "expect": [["日", 80]] },
+    { "name": "four-byte characters are cut whole", "pattern": "{item}", "item": [["😀", 100]], "expect": [["😀", 60]] },
+    { "name": "the byte cut never splits a character", "pattern": "{item}", "item": ["a", ["日", 80]], "expect": ["a", ["日", 79]] },
+    { "name": "a device-name prefix added to a full-length name is cut again", "pattern": "{item}", "item": ["con.", ["a", 200]], "expect": ["_con.", ["a", 145]] },
+    { "name": "two values joined in one segment are cut together", "pattern": "{site} {item}", "site": [["a", 100]], "item": [["b", 100]], "expect": [["a", 100], " ", ["b", 49]] },
+    { "name": "each segment is cut on its own", "pattern": "{site}/{item}", "site": [["a", 200]], "item": [["日", 100]], "expect": [["a", 150], "/", ["日", 80]] },
+
+    { "name": "unknown placeholder is refused", "pattern": "{site}/{title}", "error": true },
+    { "name": "date in another format is refused", "date": "12/05/2026", "error": true }
+  ]
+}
