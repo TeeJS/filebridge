@@ -198,9 +198,11 @@ for an unprivileged container, so the worker is given its own profile:
 - It applies to the worker container only (`security_opt: seccomp=...`). No host-wide
   sysctl is changed, no AppArmor profile is loaded or disabled, the container is not
   privileged, and no capability is added. `cap_drop: ALL` and `no-new-privileges` stay.
-- The profile is not shipped in this repository yet. It has to be produced from the
-  host's own Docker default and reviewed, which is a pending gate below. `compose.yaml`
-  has no default for it on purpose: without the file the worker does not start.
+- The [Docker 29.8.2 profile](seccomp/README.md) is supplied with the exact vendored
+  upstream baseline, license/notice and a complete-difference checker. It adds only
+  the three namespace calls above. Use it for that reviewed Docker version; another
+  version requires its own baseline review. The actual host sandbox proof remains
+  pending. `compose.yaml` has no profile-path default: the file must be selected.
 
 If the host kernel does not allow unprivileged user namespaces at all, the sandbox cannot
 start and neither will web-site jobs. That is a stop, to be raised with the owner. It is

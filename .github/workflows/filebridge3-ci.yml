@@ -50,6 +50,7 @@ jobs:
       - run: go build ./cmd/filebridge
         working-directory: v3
       - run: node v3/tools/legacy-drive-fixtures.mjs
+      - run: node v3/tools/check-seccomp.mjs
       - run: npm ci
         working-directory: v3/worker
       - run: npm run typecheck
