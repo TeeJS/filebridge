@@ -163,7 +163,8 @@ func TestAPIFilteredPagingAndScopedConfig(t *testing.T) {
 	status, body, _ = call(t, server, created.Token, "GET", "/api/v1/config", nil, "")
 	var config model.Config
 	json.Unmarshal(body, &config)
-	if status != 200 || config.Roots[0].Path != "" || config.Google.ClientID != "" {
+	// A scoped token is told nothing about the destination roots.
+	if status != 200 || len(config.Roots) != 0 || config.Google.ClientID != "" {
 		t.Fatalf("config leaked owner details: %d %s", status, body)
 	}
 	status, _, _ = call(t, server, created.Token, "POST", "/api/v1/jobs", jobDraft("Denied", true), server.URL)
