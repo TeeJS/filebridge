@@ -80,11 +80,13 @@ test('resolveFolder cannot be steered outside its folder by provider text', () =
 })
 
 test('address checks refuse every internal range', () => {
-  for (const address of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.20.0.1', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:10.0.0.1']) {
+  for (const address of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.20.0.1', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:10.0.0.1', '::ffff:93.184.216.34', '::10.0.0.1', '192.88.99.1', '240.0.0.1', '255.255.255.255', '64:ff9b::a00:1', '64:ff9b:1::1', '100::1', '2001::1', '2001:db8::1', '2002:a00:1::1', '3fff::1', 'fec0::1', 'ff02::1', 'fe80::1%eth0']) {
     assert.equal(isPublicAddress(address), false, address)
   }
   assert.equal(isPublicAddress('93.184.216.34'), true)
-  assert.equal(isPublicAddress('2606:2800:220:1:248:1893:25c8:1946'), true)
+  for (const address of ['2606:2800:220:1:248:1893:25c8:1946', '2a00:1450:4001:81b::200e', '2001:4860:4860::8888', '8.8.8.8', '172.32.0.1', '100.128.0.1']) {
+    assert.equal(isPublicAddress(address), true, address)
+  }
   assert.equal(isPublicAddress('not-an-address'), false)
 })
 
