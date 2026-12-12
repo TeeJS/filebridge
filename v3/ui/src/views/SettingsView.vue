@@ -1,0 +1,269 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref, watch } from 'vue'
+import { errorMessage } from '../api/client'
+import { api } from '../api/endpoints'
+import type { AgentCredential, CredentialDraft, SiteRule } from '../api/types'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { formatDate, formatDateTime } from '../lib/format'
+import { data, scheduleRefresh } from '../stores/data'
+import { canWrite, session } from '../stores/session'
+
+const error = ref('')
+const notice = ref('')
+const busy = ref(false)
+
+const timeZone = ref('')
+const webhookUrl = ref('')
+
+const credentials = ref<AgentCredential[]>([])
+const rules = ref<SiteRule[]>([])
+const revoking = ref<AgentCredential | null>(null)
+const newToken = ref<{ name: string; token: string } | null>(null)
+const draft = reactive({ name: '', scopes: [] as string[], jobIds: [] as string[], expires: '' })
+
+async function run(work: () => Promise<void>): Promise<void> {
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await work()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    busy.value = false
+    scheduleRefresh()
+  }
+}
+
+async function loadLists(): Promise<void> {
+  try {
+    rules.value = await api.rules()
+    if (canWrite.value) credentials.value = await api.credentials()
+  } catch (err) {
+    error.value = errorMessage(err)
+  }
+}
+
+function saveTimeZone(): Promise<void> {
+  return run(async () => {
+    await api.patchConfig({ timeZone: timeZone.value.trim() })
+    notice.value = 'Time zone saved.'
+  })
+}
+
+function togglePaused(): Promise<void> {
+  const paused = data.config?.schedulesPaused === true
+  return run(async () => {
+    await api.patchConfig({ schedulesPaused: !paused })
+  })
+}
+
+function saveWebhook(): Promise<void> {
+  return run(async () => {
+    await api.patchConfig({ webhookUrl: webhookUrl.value.trim() })
+    webhookUrl.value = ''
+    notice.value = 'Notification address saved.'
+  })
+}
+
+function testNotification(): Promise<void> {
+  return run(async () => {
+    await api.testNotification()
+    notice.value = 'Test notification sent.'
+  })
+}
+
+function createCredential(): Promise<void> {
+  return run(async () => {
+    const body: CredentialDraft = { name: draft.name.trim(), scopes: [...draft.scopes], jobIds: [...draft.jobIds] }
+    if (draft.expires !== '') body.expiresAt = new Date(`${draft.expires}T23:59:59`).toISOString()
+    const created = await api.createCredential(body)
+    newToken.value = { name: created.credential.name, token: created.token }
+    draft.name = ''
+    draft.scopes = []
+    draft.jobIds = []
+    draft.expires = ''
+    await loadLists()
+  })
+}
+
+async function revoke(): Promise<void> {
+  const target = revoking.value
+  if (!target) return
+  await run(async () => {
+    await api.revokeCredential(target.id)
+    await loadLists()
+  })
+  revoking.value = null
+}
+
+function syncConfig(): void {
+  if (timeZone.value === '' && data.config) timeZone.value = data.config.timeZone
+}
+
+watch(() => data.tick, syncConfig)
+onMounted(() => {
+  syncConfig()
+  void loadLists()
+})
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-head">
+      <h1>Settings</h1>
+    </div>
+
+    <div v-if="notice" class="notice ok" role="status">{{ notice }}</div>
+    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
+    <div v-if="!data.config" class="empty">Loading…</div>
+
+    <template v-if="data.config">
+      <section class="panel">
+        <h2>This installation</h2>
+        <dl class="facts">
+          <dt>Version</dt>
+          <dd>{{ data.config.version }}</dd>
+          <dt>Instance</dt>
+          <dd class="mono">{{ data.config.instanceId }}</dd>
+          <dt>Signed in as</dt>
+          <dd>{{ session.info?.name }} ({{ session.info?.role }})</dd>
+          <dt>Deleting files</dt>
+          <dd>Off. FileBridge only copies; it never deletes at the destination.</dd>
+          <dt>Browser worker</dt>
+          <dd>{{ data.config.workerAvailable ? 'Running' : 'Not running' }}</dd>
+        </dl>
+      </section>
+
+      <section class="panel">
+        <h2>Storage locations</h2>
+        <p class="sub">Set when FileBridge is deployed. Jobs can only write inside these.</p>
+        <dl v-if="data.config.roots.length > 0" class="facts">
+          <template v-for="root in data.config.roots" :key="root.id">
+            <dt>{{ root.label }}</dt>
+            <dd class="mono">{{ root.path }}</dd>
+          </template>
+        </dl>
+        <p v-else class="tone-warn">No storage locations are configured.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Schedules</h2>
+        <p>{{ data.config.schedulesPaused ? 'Schedules are paused. Jobs run only when started by hand.' : 'Schedules are running.' }}</p>
+        <div v-if="canWrite" class="actions" style="margin-bottom: 1rem">
+          <button type="button" :disabled="busy" @click="togglePaused">
+            {{ data.config.schedulesPaused ? 'Resume schedules' : 'Pause all schedules' }}
+          </button>
+        </div>
+        <form class="form" @submit.prevent="saveTimeZone">
+          <div class="field">
+            <label for="set-tz">Default time zone</label>
+            <input id="set-tz" v-model="timeZone" type="text" spellcheck="false" :disabled="!canWrite" style="max-width: 20rem">
+            <span class="hint">An IANA name such as America/Denver.</span>
+          </div>
+          <div v-if="canWrite" class="actions"><button type="submit" :disabled="busy">Save time zone</button></div>
+        </form>
+      </section>
+
+      <section v-if="canWrite" class="panel">
+        <h2>Notifications</h2>
+        <p>{{ data.config.webhookConfigured ? 'A notification address is saved. It is never shown.' : 'No notification address is saved.' }}</p>
+        <form class="form" autocomplete="off" @submit.prevent="saveWebhook">
+          <div class="field">
+            <label for="set-hook">{{ data.config.webhookConfigured ? 'Replace the address' : 'Webhook address' }}</label>
+            <input id="set-hook" v-model="webhookUrl" type="url" required autocomplete="off" spellcheck="false">
+          </div>
+          <div class="actions">
+            <button type="submit" :disabled="busy">Save address</button>
+            <button type="button" :disabled="busy || !data.config.webhookConfigured" @click="testNotification">Send a test</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel">
+        <h2>Site rules</h2>
+        <div v-if="rules.length === 0" class="sub">No site rules are installed.</div>
+        <dl v-else class="facts">
+          <template v-for="rule in rules" :key="rule.id">
+            <dt>{{ rule.name }}</dt>
+            <dd>
+              {{ rule.hosts.join(', ') }}
+              <span v-if="!rule.valid" class="tone-bad"> · Not valid{{ rule.message ? ': ' + rule.message : '' }}</span>
+            </dd>
+          </template>
+        </dl>
+      </section>
+
+      <section v-if="canWrite" class="panel">
+        <h2>Agent and viewer access</h2>
+        <p class="sub">Tokens for other programs or read-only viewers. Each can be limited to certain actions and jobs.</p>
+
+        <div v-if="newToken" class="notice ok">
+          <strong>Token for {{ newToken.name }}</strong>
+          <p>Copy it now. It is shown once and cannot be read again.</p>
+          <code class="token-once">{{ newToken.token }}</code>
+          <button type="button" style="margin-top: 0.75rem" @click="newToken = null">I have copied it</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="stack">
+            <thead><tr><th>Name</th><th>Allowed</th><th>Jobs</th><th>Expires</th><th>Actions</th></tr></thead>
+            <tbody>
+              <tr v-for="credential in credentials" :key="credential.id">
+                <td>
+                  {{ credential.name }}
+                  <div class="sub">Created {{ formatDate(credential.createdAt) }}</div>
+                </td>
+                <td class="wrap">{{ credential.scopes.join(', ') }}</td>
+                <td>{{ credential.jobIds.length === 0 ? 'All jobs' : credential.jobIds.length + ' selected' }}</td>
+                <td>{{ credential.expiresAt ? formatDateTime(credential.expiresAt) : 'Never' }}</td>
+                <td>
+                  <span v-if="credential.revoked" class="tone-muted">Revoked</span>
+                  <button v-else type="button" class="danger" :disabled="busy" @click="revoking = credential">Revoke…</button>
+                </td>
+              </tr>
+              <tr v-if="credentials.length === 0"><td colspan="5" class="empty">No tokens have been created.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <form class="form" @submit.prevent="createCredential">
+          <h3>Create a token</h3>
+          <div class="field">
+            <label for="cred-name">Name</label>
+            <input id="cred-name" v-model="draft.name" type="text" required style="max-width: 24rem">
+          </div>
+          <div class="field">
+            <span class="label">Allowed actions</span>
+            <label v-for="scope in data.config.scopes" :key="scope" class="check">
+              <input v-model="draft.scopes" type="checkbox" :value="scope"> <span class="mono">{{ scope }}</span>
+            </label>
+          </div>
+          <div v-if="data.jobs.length > 0" class="field">
+            <span class="label">Limit to jobs</span>
+            <span class="hint">Leave all unticked to allow every job.</span>
+            <label v-for="job in data.jobs" :key="job.id" class="check">
+              <input v-model="draft.jobIds" type="checkbox" :value="job.id"> {{ job.name }}
+            </label>
+          </div>
+          <div class="field">
+            <label for="cred-exp">Expires on</label>
+            <input id="cred-exp" v-model="draft.expires" type="date" style="max-width: 14rem">
+            <span class="hint">Leave empty for no expiry.</span>
+          </div>
+          <div class="actions"><button type="submit" class="primary" :disabled="busy || draft.scopes.length === 0">Create token</button></div>
+        </form>
+      </section>
+    </template>
+
+    <ConfirmDialog
+      v-if="revoking"
+      title="Revoke this token?"
+      :message="`“${revoking.name}” stops working at once. This cannot be undone.`"
+      confirm-label="Revoke token"
+      :busy="busy"
+      @confirm="revoke"
+      @cancel="revoking = null"
+    />
+  </div>
+</template>

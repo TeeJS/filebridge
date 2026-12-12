@@ -1,0 +1,353 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { errorFields, errorMessage } from '../api/client'
+import { api } from '../api/endpoints'
+import type { Authority, Compare, Job, JobDraft, Provider, Schedule, SiteRule } from '../api/types'
+import { splitLines } from '../lib/format'
+import { data, scheduleRefresh } from '../stores/data'
+import { canWrite } from '../stores/session'
+
+const route = useRoute()
+const router = useRouter()
+const jobId = typeof route.params.id === 'string' ? route.params.id : ''
+const isNew = jobId === ''
+
+interface FormState {
+  name: string
+  provider: Provider
+  sourceUrl: string
+  destinationRootId: string
+  relativeDestination: string
+  issueMonth: string
+  enabled: boolean
+  authority: Authority
+  allowedHosts: string
+  scheduleKind: Schedule['kind']
+  everyMinutes: number
+  cron: string
+  timeZone: string
+  missedPolicy: Schedule['missedPolicy']
+  compare: Compare
+  subfolderFromSource: boolean
+  include: string
+  exclude: string
+  ruleId: string
+  maxItems: number
+}
+
+const form = reactive<FormState>({
+  name: '',
+  provider: 'drive',
+  sourceUrl: '',
+  destinationRootId: '',
+  relativeDestination: '',
+  issueMonth: '',
+  enabled: true,
+  authority: 'approval',
+  allowedHosts: '',
+  scheduleKind: 'manual',
+  everyMinutes: 1440,
+  cron: '0 3 * * *',
+  timeZone: '',
+  missedPolicy: 'once',
+  compare: { mode: 'changed', time: true, size: true, content: true, newerOnly: false },
+  subfolderFromSource: false,
+  include: '',
+  exclude: '',
+  ruleId: '',
+  maxItems: 50,
+})
+
+const original = ref<Job | null>(null)
+const rules = ref<SiteRule[]>([])
+const loading = ref(!isNew)
+const saving = ref(false)
+const error = ref('')
+const fields = ref<Record<string, string>>({})
+
+const roots = computed(() => data.config?.roots ?? [])
+const sourceLocked = computed(() => original.value?.sourceUrlRedacted === true)
+const readOnly = computed(() => !canWrite.value || sourceLocked.value)
+
+function fill(job: Job): void {
+  form.name = job.name
+  form.provider = job.provider
+  form.sourceUrl = job.sourceUrl
+  form.destinationRootId = job.destinationRootId
+  form.relativeDestination = job.relativeDestination
+  form.issueMonth = job.issueMonth ?? ''
+  form.enabled = job.enabled
+  form.authority = job.authority
+  form.allowedHosts = job.allowedHosts.join('\n')
+  form.scheduleKind = job.schedule.kind
+  form.everyMinutes = job.schedule.everyMinutes ?? 1440
+  form.cron = job.schedule.cron ?? '0 3 * * *'
+  form.timeZone = job.schedule.timeZone
+  form.missedPolicy = job.schedule.missedPolicy
+  form.compare = { ...job.compare }
+  form.subfolderFromSource = job.subfolderFromSource
+  form.include = job.include.join('\n')
+  form.exclude = job.exclude.join('\n')
+  form.ruleId = job.web?.ruleId ?? ''
+  form.maxItems = job.web?.maxItems ?? 50
+}
+
+function buildDraft(): JobDraft {
+  const schedule: Schedule = {
+    kind: form.scheduleKind,
+    timeZone: form.timeZone.trim() || data.config?.timeZone || 'UTC',
+    missedPolicy: form.missedPolicy,
+  }
+  if (form.scheduleKind === 'interval') schedule.everyMinutes = Number(form.everyMinutes)
+  if (form.scheduleKind === 'cron') schedule.cron = form.cron.trim()
+
+  const draft: JobDraft = {
+    name: form.name.trim(),
+    provider: form.provider,
+    sourceUrl: form.sourceUrl.trim(),
+    destinationRootId: form.destinationRootId,
+    relativeDestination: form.relativeDestination.trim().replace(/^\/+|\/+$/g, ''),
+    enabled: form.enabled,
+    authority: form.authority,
+    allowedHosts: splitLines(form.allowedHosts),
+    schedule,
+    compare: { ...form.compare },
+    subfolderFromSource: form.subfolderFromSource,
+    include: splitLines(form.include),
+    exclude: splitLines(form.exclude),
+  }
+  if (form.provider === 'drive' && form.issueMonth !== '') draft.issueMonth = form.issueMonth
+  if (form.provider === 'web') draft.web = { ruleId: form.ruleId, maxItems: Number(form.maxItems) }
+  return draft
+}
+
+async function save(): Promise<void> {
+  saving.value = true
+  error.value = ''
+  fields.value = {}
+  try {
+    const draft = buildDraft()
+    if (original.value) await api.updateJob(original.value.id, original.value.revision, draft)
+    else await api.createJob(draft)
+    scheduleRefresh()
+    await router.push('/jobs')
+  } catch (err) {
+    error.value = errorMessage(err)
+    fields.value = errorFields(err)
+  } finally {
+    saving.value = false
+  }
+}
+
+const otherErrors = computed(() => Object.entries(fields.value))
+
+onMounted(async () => {
+  form.timeZone = data.config?.timeZone ?? ''
+  try {
+    const [ruleList, job] = await Promise.all([api.rules(), isNew ? Promise.resolve(null) : api.job(jobId)])
+    rules.value = ruleList
+    if (job) {
+      original.value = job
+      fill(job)
+    } else {
+      if (!form.timeZone) form.timeZone = data.config?.timeZone ?? ''
+      const firstRoot = roots.value[0]
+      if (firstRoot) form.destinationRootId = firstRoot.id
+    }
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    loading.value = false
+  }
+})
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-head">
+      <h1>{{ isNew ? 'Add job' : 'Edit job' }}</h1>
+      <RouterLink class="button" to="/jobs">Back to jobs</RouterLink>
+    </div>
+
+    <div v-if="loading" class="empty">Loading…</div>
+    <form v-else class="form" @submit.prevent="save">
+      <div v-if="sourceLocked" class="notice warn">The source link is hidden for this sign-in, so this job cannot be edited here.</div>
+      <div v-if="error" class="notice bad" role="alert">
+        {{ error }}
+        <ul v-if="otherErrors.length > 0">
+          <li v-for="[path, message] in otherErrors" :key="path"><span class="mono">{{ path }}</span>: {{ message }}</li>
+        </ul>
+      </div>
+
+      <div class="field">
+        <label for="job-name">Name</label>
+        <input id="job-name" v-model="form.name" type="text" required :disabled="readOnly">
+        <span v-if="fields.name" class="error">{{ fields.name }}</span>
+      </div>
+
+      <div class="field">
+        <label for="job-provider">Source type</label>
+        <select id="job-provider" v-model="form.provider" :disabled="readOnly || !isNew">
+          <option value="drive">Google Drive folder</option>
+          <option value="web">Web site (signed-in download)</option>
+        </select>
+        <span v-if="!isNew" class="hint">The source type cannot be changed after the job is created.</span>
+      </div>
+
+      <div class="field">
+        <label for="job-source">{{ form.provider === 'drive' ? 'Drive folder link' : 'Start page address' }}</label>
+        <input id="job-source" v-model="form.sourceUrl" type="url" required autocomplete="off" spellcheck="false" :disabled="readOnly">
+        <span v-if="form.provider === 'drive'" class="hint">For a link that changes each month, set the new link from Preview on the Jobs screen.</span>
+        <span v-if="fields.sourceUrl" class="error">{{ fields.sourceUrl }}</span>
+      </div>
+
+      <fieldset v-if="form.provider === 'web'">
+        <legend>Web site</legend>
+        <div class="field">
+          <label for="job-rule">Site rule</label>
+          <select id="job-rule" v-model="form.ruleId" required :disabled="readOnly">
+            <option value="" disabled>Choose a site rule</option>
+            <option v-for="rule in rules" :key="rule.id" :value="rule.id" :disabled="!rule.valid">
+              {{ rule.name }}{{ rule.valid ? '' : ' (not valid)' }}
+            </option>
+          </select>
+          <span v-if="rules.length === 0" class="hint">No site rules are installed yet.</span>
+          <span v-if="fields['web.ruleId']" class="error">{{ fields['web.ruleId'] }}</span>
+        </div>
+        <div class="field">
+          <label for="job-max">Most items per run</label>
+          <input id="job-max" v-model.number="form.maxItems" type="number" min="1" step="1" :disabled="readOnly" style="max-width: 10rem">
+          <span v-if="fields['web.maxItems']" class="error">{{ fields['web.maxItems'] }}</span>
+        </div>
+        <div class="field">
+          <label for="job-hosts">Allowed hosts</label>
+          <textarea id="job-hosts" v-model="form.allowedHosts" spellcheck="false" :disabled="readOnly" />
+          <span class="hint">One host name per line. Downloads from any other host are refused.</span>
+          <span v-if="fields.allowedHosts" class="error">{{ fields.allowedHosts }}</span>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Destination</legend>
+        <div class="row">
+          <div class="field">
+            <label for="job-root">Storage location</label>
+            <select id="job-root" v-model="form.destinationRootId" required :disabled="readOnly">
+              <option v-for="root in roots" :key="root.id" :value="root.id">{{ root.label }} ({{ root.path }})</option>
+            </select>
+            <span v-if="roots.length === 0" class="hint">No storage locations are configured for this installation.</span>
+            <span v-if="fields.destinationRootId" class="error">{{ fields.destinationRootId }}</span>
+          </div>
+          <div class="field">
+            <label for="job-dest">Folder inside it</label>
+            <input id="job-dest" v-model="form.relativeDestination" type="text" spellcheck="false" :disabled="readOnly">
+            <span class="hint">Use forward slashes, for example Models/Jawa Brothers.</span>
+            <span v-if="fields.relativeDestination" class="error">{{ fields.relativeDestination }}</span>
+          </div>
+        </div>
+        <div v-if="form.provider === 'drive'" class="field">
+          <label for="job-month">Issue month</label>
+          <input id="job-month" v-model="form.issueMonth" type="month" :disabled="readOnly" style="max-width: 14rem">
+          <span class="hint">Optional. Used in the destination when each month goes into its own folder.</span>
+          <span v-if="fields.issueMonth" class="error">{{ fields.issueMonth }}</span>
+        </div>
+        <label class="check">
+          <input v-model="form.subfolderFromSource" type="checkbox" :disabled="readOnly">
+          Put files in a subfolder named after the source folder
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Schedule</legend>
+        <div class="row">
+          <div class="field">
+            <label for="job-kind">Runs</label>
+            <select id="job-kind" v-model="form.scheduleKind" :disabled="readOnly">
+              <option value="manual">Only when started by hand</option>
+              <option value="interval">At a fixed interval</option>
+              <option value="cron">On a cron schedule</option>
+            </select>
+          </div>
+          <div v-if="form.scheduleKind === 'interval'" class="field">
+            <label for="job-every">Every (minutes)</label>
+            <input id="job-every" v-model.number="form.everyMinutes" type="number" min="1" step="1" :disabled="readOnly">
+            <span v-if="fields['schedule.everyMinutes']" class="error">{{ fields['schedule.everyMinutes'] }}</span>
+          </div>
+          <div v-if="form.scheduleKind === 'cron'" class="field">
+            <label for="job-cron">Cron expression</label>
+            <input id="job-cron" v-model="form.cron" type="text" class="mono" spellcheck="false" :disabled="readOnly">
+            <span class="hint">Minute, hour, day, month, weekday. 0 3 * * * is every day at 03:00.</span>
+            <span v-if="fields['schedule.cron']" class="error">{{ fields['schedule.cron'] }}</span>
+          </div>
+        </div>
+        <div v-if="form.scheduleKind !== 'manual'" class="row">
+          <div class="field">
+            <label for="job-tz">Time zone</label>
+            <input id="job-tz" v-model="form.timeZone" type="text" spellcheck="false" :disabled="readOnly">
+            <span v-if="fields['schedule.timeZone']" class="error">{{ fields['schedule.timeZone'] }}</span>
+          </div>
+          <div class="field">
+            <label for="job-missed">If a run time was missed</label>
+            <select id="job-missed" v-model="form.missedPolicy" :disabled="readOnly">
+              <option value="once">Run once when FileBridge is back</option>
+              <option value="skip">Skip it and wait for the next time</option>
+            </select>
+          </div>
+        </div>
+        <label class="check">
+          <input v-model="form.enabled" type="checkbox" :disabled="readOnly">
+          Enabled
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Approval</legend>
+        <div class="field">
+          <label for="job-authority">Before files are written</label>
+          <select id="job-authority" v-model="form.authority" :disabled="readOnly">
+            <option value="approval">A person approves each preview</option>
+            <option value="autonomous">Scheduled and agent runs may proceed without approval</option>
+          </select>
+          <span v-if="fields.authority" class="error">{{ fields.authority }}</span>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Which files</legend>
+        <div class="row">
+          <div class="field">
+            <label for="job-include">Include only</label>
+            <textarea id="job-include" v-model="form.include" spellcheck="false" :disabled="readOnly" />
+            <span class="hint">One pattern per line, for example *.zip. Empty means everything.</span>
+            <span v-if="fields.include" class="error">{{ fields.include }}</span>
+          </div>
+          <div class="field">
+            <label for="job-exclude">Leave out</label>
+            <textarea id="job-exclude" v-model="form.exclude" spellcheck="false" :disabled="readOnly" />
+            <span v-if="fields.exclude" class="error">{{ fields.exclude }}</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="job-mode">Download</label>
+          <select id="job-mode" v-model="form.compare.mode" :disabled="readOnly">
+            <option value="changed">Only new and changed files</option>
+            <option value="all">Every file, every run</option>
+          </select>
+        </div>
+        <div v-if="form.compare.mode === 'changed'" class="field">
+          <span class="label">A file counts as changed when it differs in</span>
+          <label class="check"><input v-model="form.compare.size" type="checkbox" :disabled="readOnly"> Size</label>
+          <label class="check"><input v-model="form.compare.time" type="checkbox" :disabled="readOnly"> Modified time</label>
+          <label class="check"><input v-model="form.compare.content" type="checkbox" :disabled="readOnly"> Content (checksum)</label>
+          <label class="check"><input v-model="form.compare.newerOnly" type="checkbox" :disabled="readOnly"> Only when the source is newer</label>
+        </div>
+      </fieldset>
+
+      <div class="actions">
+        <button v-if="!readOnly" type="submit" class="primary large" :disabled="saving">{{ saving ? 'Saving…' : 'Save job' }}</button>
+        <RouterLink class="button large" to="/jobs">Cancel</RouterLink>
+      </div>
+    </form>
+  </div>
+</template>

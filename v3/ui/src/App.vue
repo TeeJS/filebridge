@@ -1,11 +1,64 @@
-<template>
-  <main>
-    <h1>FileBridge</h1>
-    <p>The isolated 3.0 interface is being connected to its engine.</p>
-  </main>
-</template>
+<script setup lang="ts">
+import { watch } from 'vue'
+import RunBar from './components/RunBar.vue'
+import { data, inboxCount, startData, stopData } from './stores/data'
+import { session, signOut } from './stores/session'
+import SignInView from './views/SignInView.vue'
 
-<style>
-:root { font-family: "Avenir Next", "Segoe UI", sans-serif; color: #f4f6f8; background: #0e1014; }
-main { max-width: 72rem; padding: 3rem; margin: auto; }
-</style>
+watch(
+  () => session.status,
+  (status, previous) => {
+    if (status === 'signed_in') startData()
+    else if (previous === 'signed_in') stopData()
+  },
+)
+</script>
+
+<template>
+  <SignInView v-if="session.status !== 'signed_in'" />
+  <div v-else class="shell">
+    <aside class="rail">
+      <div class="brand">FileBridge <span>3.0</span></div>
+      <nav class="nav" aria-label="Main">
+        <RouterLink to="/jobs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" /></svg>
+          Jobs
+        </RouterLink>
+        <RouterLink to="/inbox">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2-8h12l2 8v6H4v-6zM4 13h5a3 3 0 006 0h5" /></svg>
+          Inbox
+          <span v-if="inboxCount > 0" class="count" :aria-label="inboxCount + ' items need attention'">{{ inboxCount }}</span>
+        </RouterLink>
+        <RouterLink to="/history">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+          History
+        </RouterLink>
+        <RouterLink to="/accounts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21c0-4 4-6 8-6s8 2 8 6" /></svg>
+          Accounts
+        </RouterLink>
+        <RouterLink to="/settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" /></svg>
+          Settings
+        </RouterLink>
+      </nav>
+      <div class="rail-foot">
+        <strong>{{ session.info?.name }}</strong>
+        <div>
+          <span class="dot" :class="data.connected ? 'ok' : 'warn'" />{{ data.connected ? 'Connected' : 'Reconnecting' }}
+          <template v-if="session.info && session.info.role !== 'admin'"> · read only</template>
+        </div>
+        <div v-if="data.config">Version {{ data.config.version }}</div>
+        <button type="button" class="link" @click="signOut()">Sign out</button>
+      </div>
+    </aside>
+    <div class="main">
+      <main class="content">
+        <div v-if="data.error" class="notice bad" role="alert">{{ data.error }}</div>
+        <div v-if="data.config?.schedulesPaused" class="notice warn">Schedules are paused. Jobs run only when started by hand.</div>
+        <RouterView />
+      </main>
+      <RunBar />
+    </div>
+  </div>
+</template>
