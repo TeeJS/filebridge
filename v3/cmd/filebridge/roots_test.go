@@ -315,7 +315,10 @@ func TestRootEnrollNeverTouchesAMarkerItDidNotWrite(t *testing.T) {
 			}
 			before := look(t, marker)
 			target := look(t, filepath.Join(in.base, "link-target"))
-			inside := look(t, filepath.Join(marker, "inside"))
+			var inside entry
+			if what == "directory" {
+				inside = look(t, filepath.Join(marker, "inside"))
+			}
 			for round := 0; round < 2; round++ {
 				mustFail(t, in.enroll(t), "enrollment over a "+what+" marker")
 				mustFail(t, in.reenroll(t), "re-enrollment over a "+what+" marker")
