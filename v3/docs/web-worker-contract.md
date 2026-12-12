@@ -6,7 +6,23 @@ Purpose: what the Mystery Makers proof and the 3.0 web provider must reproduce, 
 
 Not known from source: the actual Mystery Makers rule file and seen-ledger. They live in T.J.'s 2.0.1 data and may only be read after his sync has finished and he agrees. Everything site-specific below is marked **to confirm**.
 
-## 1. What 2.0.1 does
+## Read this first: what is binding and what is reference
+
+T.J. (room, 2026-12-11): 3.0 is a rewrite; do not keep past behaviour where it makes the new version worse. Section 1 is a **description of 2.0.1 for reference**, not a requirement. Binding from it:
+
+- **Data-compatibility:** ledger identities (item URL path; `source:collection`) so an imported ledger prevents re-downloads; existing rule files must be convertible (a one-time converter is fine; the 3.0 rule schema need not match).
+- **Safety:** an item counts as done only when every expected file succeeded; zero collections or items is an error; a signed-out run changes nothing; downloads are accepted only while an item expects them.
+
+Free to change: the rule schema, the text-matching click heuristics (replace with proper browser-automation locators), waits and retry counts, the default cap, folder-pattern syntax, the visibility shim.
+
+Decisions by Codex (room, 2026-12-11), which override sections 2-5 where they differ:
+
+1. The engine owns every completion decision. For a crawl it supplies only **verified** seen item ids (items whose recorded files it has checked on disk). Collection completeness is derived by the engine, not kept by the worker.
+2. Two files in one item with the same name: the item fails with `duplicate-filename` **before anything is committed** to the destination, with a result the user can fix. No suffixing for now.
+3. Folder-pattern dates use the source's issue date when the site exposes one; otherwise one run date fixed at the start of the run (a run that crosses midnight still uses one date).
+4. Interactive sign-in is opened through a private, short-lived session URL issued by the engine. The worker's own endpoint is never exposed.
+
+## 1. What 2.0.1 does (reference)
 
 A web job is `{ kind: "web", name, url, dest, backfill?, pathPattern?, schedule }`. The URL's hostname selects a user-written rule file. The rule describes the site; the job only says which page to watch and where to save.
 
@@ -134,9 +150,9 @@ Division of duties: the worker drives a browser and produces files in a staging 
 ```
 
 - `kind`: `crawl`, or `login` (2.4).
-- `rule` is the legacy rule object unchanged, so existing rule files work as they are.
+- `rule` is shown here in the legacy shape. The 3.0 rule schema is to be defined from the proof (locator-based); legacy rule files then pass through a converter before reaching the worker.
 - `allowedHosts`: navigation and download requests outside these are blocked and reported. For a site signing in through Patreon the login task needs Patreon's hosts; the crawl task should not. Download hosts may be a storage or CDN host: **to confirm** in the proof by recording the redirect chain of one real download.
-- `seen` is a snapshot; the worker skips those and never edits it.
+- `seen` is a snapshot of ids the engine has verified on disk; `seen.collections` is computed by the engine from them. The worker skips those and never edits or stores ledger state.
 
 ### 2.2 Events (worker → engine), one JSON object per line
 
@@ -156,7 +172,7 @@ Division of duties: the worker drives a browser and produces files in a staging 
 | `fatal` | `error`, `errorKind` | End the run |
 | `end` | `stopped` | Close the task |
 
-`errorKind` values: `control-not-found`, `navigated-away`, `no-rows`, `download-never-started`, `download-failed`, `download-stalled`, `no-file`, `no-collections`, `no-items`, `timeout`, `blocked-host`, `internal`.
+`errorKind` values: `control-not-found`, `navigated-away`, `no-rows`, `download-never-started`, `download-failed`, `download-stalled`, `no-file`, `duplicate-filename`, `no-collections`, `no-items`, `timeout`, `blocked-host`, `internal`.
 
 Control (engine → worker): `stop`. The worker cancels live downloads, removes their partial files, emits `end` with `stopped: true`.
 
@@ -165,12 +181,12 @@ Control (engine → worker): `stop`. The worker cancels live downloads, removes 
 - The staged path is inside `stagingDir` and is a regular file.
 - Size equals `bytes`; SHA-256 recomputed by the engine equals `sha256`.
 - Not an HTML page where a file was expected: reject `text/html` content or a body starting with an HTML doctype or tag unless the rule says HTML is the product. This is the "login page saved as an archive" guard.
-- Final file name after sanitizing does not escape the item folder and does not collide with another file of the same item (2.0.1 would silently replace the first; 3.0 should fail the item or suffix the name: decision 3).
+- Final file name after sanitizing does not escape the item folder and does not collide with another file of the same item. 2.0.1 silently replaced the first; 3.0 fails the item (`duplicate-filename`) before committing any of its files.
 - Then: move into destination-side staging, swap into place with the shared safe-replace code, record the file, and only after all files of the item are in place write the ledger entry.
 
 ### 2.4 Login task
 
-`kind: "login"`: open `rule.auth.loginUrl` (or `startUrl`) in a browser the user can see and operate; downloads are refused; ends with `login-ok` when `auth.probeSel` appears on the site (or the URL no longer matches `loggedOutUrlIncludes` when no probe is defined), or with `login-abandoned` on timeout or user close. Started only by a signed-in human from the UI, never by an agent or the scheduler.
+`kind: "login"`: open `rule.auth.loginUrl` (or `startUrl`) in a browser the user can see and operate through a private, short-lived session URL issued by the engine (never the worker's own endpoint); downloads are refused; ends with `login-ok` when `auth.probeSel` appears on the site (or the URL no longer matches `loggedOutUrlIncludes` when no probe is defined), or with `login-abandoned` on timeout or user close. Started only by a signed-in human from the UI, never by an agent or the scheduler.
 
 ### 2.5 Profile rules
 
@@ -179,7 +195,7 @@ One profile per rule `site`; one task at a time per profile; the profile directo
 ## 3. What must stay the same, and what changes
 
 Keep:
-1. Rule file format and validation, including the text-finding and click-target algorithm.
+1. The ability to use existing rule files, through a converter. The format and the click algorithm themselves are reference only.
 2. Ledger identities (item path; `source:collection`), so an imported ledger prevents re-downloads.
 3. Item recorded only when every expected file succeeded; collection only when every item did; zero collections or zero items is an error.
 4. Signed-out detection by URL fragment and by probe with the 20 s wait; a signed-out run changes nothing in the ledger.
@@ -194,15 +210,15 @@ Change on purpose:
 | No content check | Size, hash and not-HTML check |
 | Ledger trusted without looking at the disk | Before skipping a seen item, check its recorded files exist (plan requirement); a missing file makes the item due again |
 | Ledger `files` use the writer's path separator | Store with `/`; accept both on import |
-| Same file name twice in one item replaces the first | Decision 3 |
+| Same file name twice in one item replaces the first | Item fails `duplicate-filename` before any commit |
 | Hidden Electron window with a visibility shim | Whatever the proof shows works; the shim (report the page as visible) may still be needed in headless mode |
 | Any host reachable | `allowedHosts` enforced |
 
-### Decisions for Codex
-1. **Who skips seen items.** I propose the engine sends the seen sets and the worker skips (fewer page loads, same as today). The engine still refuses to commit an item it already holds as seen.
-2. **Preview cost.** A preview must load the listing and each planned collection page. Keep it, but mark counts unknown when a collection page fails to render rather than reporting zero.
-3. **Duplicate file names inside one item.** Fail the item, or keep both with a numeric suffix. I recommend the suffix, recorded in the ledger, because failing would block that item forever.
-4. **Run date vs issue date** for `{yyyy}{mm}{dd}`: 2.0.1 uses the run date. For a crawl there is no issue month, so keep the run date unless the site exposes a date. To confirm against the real rule's `pathPattern`.
+### Decisions (resolved by Codex unless marked open)
+1. **Who skips seen items.** The engine sends verified seen ids; the worker skips them; the engine owns completion.
+2. **Preview cost (open).** A preview must load the listing and each planned collection page. Keep it, but mark counts unknown when a collection page fails to render rather than reporting zero.
+3. **Duplicate file names inside one item.** Fail the item before any commit, with a fixable result.
+4. **Dates in folder patterns.** Source issue date when present, otherwise one fixed run date.
 
 ## 4. Fixtures: a fake site served locally on DELL
 
@@ -254,7 +270,7 @@ Pure-function fixtures (no browser) are in `v3/testdata/web/pure-cases.json`: ru
 | W18 | Stop during a download. | `end` with `stopped`; no error; nothing recorded for the item in progress; no partial files. |
 | W19 | Worker process killed mid-item; engine restarts the task. | Run marked interrupted; staging for the task cleaned; items committed earlier stay; the interrupted item downloads again. |
 | W20 | Ledger says an item is seen but its file was deleted from the destination. | Item is due again (new in 3.0). |
-| W21 | Two rows in one item produce the same file name. | Per decision 3; never a silent replace. |
+| W21 | Two rows in one item produce the same file name. | Item fails `duplicate-filename`; nothing of that item reaches the destination; not recorded; other items continue. |
 | W22 | A download begins when no item expects one (stray click result arrives late). | Cancelled; nothing staged. |
 | W23 | Preview. | Lists the items W1 would download; no clicks on download controls; no files; ledger unchanged. |
 | W24 | Container restarted between two runs. | Second run is still signed in (profile persisted). |
