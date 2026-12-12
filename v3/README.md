@@ -28,6 +28,8 @@ Every root also needs offline owner enrollment. `serve` never creates or repairs
 
 An optional owner-configured public HTTPS [notification webhook](docs/notifications.md) delivers bounded JSON attention alerts. Inbox remains the source of truth, and notification delivery cannot authorize work.
 
+Offline [state backup and read-only verification](docs/backups.md) produce an encrypted SQLite snapshot plus an authenticated manifest. Keep keys and tokens separately; restore/migration authority reset remains a separate development slice.
+
 Non-loopback binding requires the canonical HTTPS reverse-proxy origin through `--public-url`. The proxy must preserve that exact Host and provide HTTPS to clients. Restrict the engine port to the proxy host or a private container network; the Host gate does not encrypt the proxy-to-engine connection. Only the configured canonical Host is accepted remotely. Literal loopback/localhost also requires a loopback peer address. No unauthenticated API is provided beyond health and the browser-bound OAuth callback. Twenty failed bearer attempts from the direct peer address in one minute temporarily block that peer; forwarded-address headers are not trusted, so users behind one proxy share this limit.
 
 Back up the encryption key and management token separately from the state directory, keeping their protected permissions. The management token file defaults inside the state directory; an unattended state backup must protect or exclude that file as appropriate. Never restore a key from another installation. A consistent backup/restore and migration procedure remains a release gate.

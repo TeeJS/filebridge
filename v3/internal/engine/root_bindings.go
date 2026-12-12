@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
@@ -20,6 +21,28 @@ import (
 const rootMarkerName = ".filebridge3-root"
 const rootBindingKind = "root_binding"
 const changedRootBinding = "The destination enrollment changed; create a new preview after checking the mount."
+
+// BackupDestinationPaths keeps decoding of the encrypted binding private to its
+// owning package. The offline CLI uses paths only to refuse unsafe output, never
+// as a DTO or as authority to access a destination.
+func BackupDestinationPaths(ctx context.Context, state *store.Store) ([]string, error) {
+	rows, err := state.Scan(ctx, store.Query{Kind: rootBindingKind, Limit: 100000})
+	if err != nil {
+		return nil, err
+	}
+	if rows.Total > len(rows.Items) {
+		return nil, errors.New("destination index exceeds the supported backup limit")
+	}
+	paths := make([]string, 0, len(rows.Items))
+	for _, row := range rows.Items {
+		value, err := store.Decode[rootBindingRecord](row)
+		if err != nil || value.Path == "" || !filepath.IsAbs(value.Path) {
+			return nil, errors.New("saved destination path needs review before backup")
+		}
+		paths = append(paths, value.Path)
+	}
+	return paths, nil
+}
 
 type rootMarker struct {
 	Format     int       `json:"format"`

@@ -62,6 +62,17 @@ func Decode[T any](record Record) (T, error) {
 }
 
 func Open(ctx context.Context, directory string, key []byte) (_ *Store, err error) {
+	return openStore(ctx, directory, key, false)
+}
+
+// OpenExisting takes the same lifetime lock but cannot initialize missing state.
+// The database existence check happens again after locking, closing the window
+// between a caller's preflight check and opening the database.
+func OpenExisting(ctx context.Context, directory string, key []byte) (*Store, error) {
+	return openStore(ctx, directory, key, true)
+}
+
+func openStore(ctx context.Context, directory string, key []byte, existingOnly bool) (_ *Store, err error) {
 	if len(key) != 32 {
 		return nil, errors.New("state encryption requires a 32-byte key")
 	}
@@ -73,8 +84,15 @@ func Open(ctx context.Context, directory string, key []byte) (_ *Store, err erro
 	if base == "filebridge" || base == "filebridge-dev" || base == "file-bridge" {
 		return nil, errors.New("refusing a legacy FileBridge data directory; choose a separate 3.0 directory")
 	}
-	if err := os.MkdirAll(directory, 0700); err != nil {
-		return nil, err
+	if existingOnly {
+		info, err := os.Stat(directory)
+		if err != nil || !info.IsDir() {
+			return nil, errors.New("existing state directory is missing; no state was initialized")
+		}
+	} else {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			return nil, err
+		}
 	}
 	if err := localFilesystem(directory); err != nil {
 		return nil, err
@@ -113,6 +131,9 @@ func Open(ctx context.Context, directory string, key []byte) (_ *Store, err erro
 	fresh := errors.Is(err, os.ErrNotExist)
 	if err != nil && !fresh {
 		return nil, err
+	}
+	if fresh && existingOnly {
+		return nil, errors.New("existing database is missing; no empty-state replacement was created")
 	}
 	if !fresh && (!info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
 		return nil, errors.New("state database must be a regular local file")

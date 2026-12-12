@@ -59,7 +59,7 @@ func enrollDestination(ctx context.Context, value options, replaceMissing bool) 
 			return err
 		}
 	}
-	state, err := store.Open(ctx, value.data, key)
+	state, err := store.OpenExisting(ctx, value.data, key)
 	if err != nil {
 		return fmt.Errorf("offline enrollment requires the exclusive state lock; stop the engine first: %w", err)
 	}
