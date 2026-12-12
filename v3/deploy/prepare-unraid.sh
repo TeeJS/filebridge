@@ -1,0 +1,299 @@
+#!/bin/bash
+# FileBridge 3.0: prepare a NEW installation tree on an Unraid host.
+#
+# HOST - Unraid terminal, as root. Run it from anywhere:
+#
+#   bash /path/to/checkout/v3/deploy/prepare-unraid.sh --check /path/to/settings.env
+#   bash /path/to/checkout/v3/deploy/prepare-unraid.sh --apply /path/to/settings.env
+#
+# --check validates everything and writes nothing.
+# --apply validates again, then creates, and only creates:
+#   - the state, secrets/engine, secrets/worker, profiles and spool directories,
+#     owned by FILEBRIDGE_UID:FILEBRIDGE_GID, mode 0700;
+#   - the worker token (64 random hex characters), mode 0600, never printed;
+#   - the reviewed Chromium seccomp profile, copied from the checkout;
+#   - the pilot destination directory, owned by FILEBRIDGE_UID:FILEBRIDGE_GID, mode 0770;
+#   - the project directory with docker-compose.yml (copied from the checkout) and
+#     .env (copied from the settings file). The CLI and Compose Manager both use
+#     these two files; there is no second copy.
+#
+# It never builds, pulls, starts or stops anything, never reads or writes an
+# existing FileBridge 2.0.1 installation, never overwrites, removes, follows a
+# symbolic link or reuses an existing path. Every path it creates must not exist yet.
+# If it stops part way, it lists exactly what it had created and leaves it in place.
+#
+# The settings file is read as plain NAME=value lines. It is never executed.
+
+set -euo pipefail
+umask 077
+
+readonly DOCKER_VERSION_REQUIRED="29.8.2"
+readonly COMPOSE_MIN_MINOR=24
+readonly PROFILE_NAME="docker-29.8.2-chromium.json"
+
+created=()
+
+refuse() {
+	printf 'REFUSED: %s\n' "$*" >&2
+	if ((${#created[@]})); then
+		printf 'Created before stopping (left in place for review):\n' >&2
+		printf '  %s\n' "${created[@]}" >&2
+	else
+		printf 'Nothing was created.\n' >&2
+	fi
+	exit 1
+}
+
+stopped() {
+	local status=$?
+	trap - ERR
+	printf 'STOPPED: a command failed (exit %s).\n' "$status" >&2
+	if ((${#created[@]})); then
+		printf 'Created before stopping (left in place for review):\n' >&2
+		printf '  %s\n' "${created[@]}" >&2
+	else
+		printf 'Nothing was created.\n' >&2
+	fi
+	exit 1
+}
+trap stopped ERR
+
+usage() {
+	printf 'Usage: bash prepare-unraid.sh --check|--apply /absolute/path/to/settings.env\n' >&2
+	exit 2
+}
+
+# ---------------------------------------------------------------- arguments
+(($# == 2)) || usage
+mode=$1
+settings=$2
+[[ $mode == --check || $mode == --apply ]] || usage
+((EUID == 0)) || refuse "run this as root in the Unraid terminal"
+[[ $settings == /* ]] || refuse "give the settings file as an absolute path"
+[[ -f $settings && ! -L $settings ]] || refuse "the settings file must be an existing regular file: $settings"
+
+# ---------------------------------------------------------------- settings
+readonly KNOWN=" FILEBRIDGE_UID FILEBRIDGE_GID FILEBRIDGE_SOURCE_DIR FILEBRIDGE_PROJECT_DIR FILEBRIDGE_STATE_DIR FILEBRIDGE_SECRETS_DIR FILEBRIDGE_PROFILE_DIR FILEBRIDGE_SPOOL_DIR FILEBRIDGE_CHROMIUM_SECCOMP FILEBRIDGE_DESTINATION_DIR "
+declare -A cfg=()
+single_quoted="^'(.*)'$"
+double_quoted='^"(.*)"$'
+assignment='^([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+skip='^[[:space:]]*(#.*)?$'
+number=0
+while IFS= read -r line || [[ -n $line ]]; do
+	number=$((number + 1))
+	line=${line%$'\r'}
+	[[ $line =~ $skip ]] && continue
+	[[ $line =~ $assignment ]] || refuse "settings line $number is not NAME=value"
+	key=${BASH_REMATCH[1]}
+	value=${BASH_REMATCH[2]}
+	[[ $KNOWN == *" $key "* ]] || continue
+	if [[ $value =~ $single_quoted || $value =~ $double_quoted ]]; then
+		value=${BASH_REMATCH[1]}
+	fi
+	[[ -z ${cfg[$key]+set} ]] || refuse "$key is set twice in the settings file"
+	cfg[$key]=$value
+done <"$settings"
+
+for key in $KNOWN; do
+	[[ -n ${cfg[$key]:-} ]] || refuse "$key is missing or empty in the settings file"
+done
+
+uid=${cfg[FILEBRIDGE_UID]}
+gid=${cfg[FILEBRIDGE_GID]}
+source_dir=${cfg[FILEBRIDGE_SOURCE_DIR]}
+project_dir=${cfg[FILEBRIDGE_PROJECT_DIR]}
+state_dir=${cfg[FILEBRIDGE_STATE_DIR]}
+secrets_dir=${cfg[FILEBRIDGE_SECRETS_DIR]}
+profile_dir=${cfg[FILEBRIDGE_PROFILE_DIR]}
+spool_dir=${cfg[FILEBRIDGE_SPOOL_DIR]}
+seccomp_file=${cfg[FILEBRIDGE_CHROMIUM_SECCOMP]}
+destination_dir=${cfg[FILEBRIDGE_DESTINATION_DIR]}
+
+[[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] || refuse "FILEBRIDGE_UID and FILEBRIDGE_GID must be numbers"
+((uid != 0 && gid != 0)) || refuse "the containers never run as root; use 99 and 100 on Unraid"
+
+# ---------------------------------------------------------------- path checks
+plain_path() { # NAME PATH
+	local name=$1 path=$2
+	[[ $path == /* ]] || refuse "$name must be an absolute path"
+	[[ $path =~ ^[A-Za-z0-9._/-]+$ ]] || refuse "$name may contain only letters, digits, '.', '_', '-' and '/'"
+	case $path in
+	*/ | *//* | */./* | */../* | */. | */..) refuse "$name must have no trailing '/', no '//', '.' or '..'" ;;
+	esac
+	[[ $(realpath -m -- "$path") == "$path" ]] || refuse "$name passes through a symbolic link; give the real path"
+}
+
+# Direct pool or disk paths only. /mnt/user goes through Unraid's user-share layer,
+# whose file identities and placement (mover) can change under a running engine.
+local_pool() { # NAME PATH
+	local name=$1 path=$2 rest pool kind
+	case $path in
+	/mnt/user | /mnt/user/* | /mnt/user0 | /mnt/user0/* | /mnt/remotes | /mnt/remotes/* | /mnt/rootshare | /mnt/rootshare/*)
+		refuse "$name must be on a direct pool or disk path such as /mnt/cache/..., not $path"
+		;;
+	esac
+	[[ $path == /mnt/*/* ]] || refuse "$name must be below a pool or disk, /mnt/<pool>/..."
+	rest=${path#/mnt/}
+	pool=/mnt/${rest%%/*}
+	mountpoint -q -- "$pool" || refuse "$pool is not a mounted pool or disk"
+	kind=$(stat -f -c %T -- "$pool")
+	case $kind in
+	xfs | btrfs | zfs | ext2/ext3) ;;
+	*) refuse "$pool has file system '$kind'; use a local xfs, btrfs, zfs or ext4 pool" ;;
+	esac
+}
+
+fresh() { # NAME PATH
+	[[ ! -e $2 && ! -L $2 ]] || refuse "$1 already exists: $2. Choose a new path; existing files are never reused or changed"
+}
+
+legacy_name() { # NAME PATH
+	local base=${2##*/}
+	case ${base,,} in
+	filebridge | filebridge-dev | file-bridge) refuse "$1 is named like a FileBridge 2.0.1 data directory; choose another name" ;;
+	esac
+}
+
+inside() { # PARENT CHILD
+	[[ $2 == "$1" || $2 == "$1"/* ]]
+}
+
+declare -A new_dirs=(
+	[FILEBRIDGE_PROJECT_DIR]=$project_dir
+	[FILEBRIDGE_STATE_DIR]=$state_dir
+	[FILEBRIDGE_SECRETS_DIR]=$secrets_dir
+	[FILEBRIDGE_PROFILE_DIR]=$profile_dir
+	[FILEBRIDGE_SPOOL_DIR]=$spool_dir
+	[FILEBRIDGE_DESTINATION_DIR]=$destination_dir
+)
+
+plain_path FILEBRIDGE_SOURCE_DIR "$source_dir"
+plain_path FILEBRIDGE_CHROMIUM_SECCOMP "$seccomp_file"
+for name in "${!new_dirs[@]}"; do
+	path=${new_dirs[$name]}
+	plain_path "$name" "$path"
+	local_pool "$name" "$path"
+	fresh "$name" "$path"
+	legacy_name "$name" "$path"
+done
+local_pool FILEBRIDGE_CHROMIUM_SECCOMP "$seccomp_file"
+fresh FILEBRIDGE_CHROMIUM_SECCOMP "$seccomp_file"
+
+# No directory may contain another, the checkout or the profile file.
+for a in "${!new_dirs[@]}"; do
+	for b in "${!new_dirs[@]}"; do
+		[[ $a == "$b" ]] && continue
+		! inside "${new_dirs[$a]}" "${new_dirs[$b]}" || refuse "$b must not be inside $a"
+	done
+	! inside "${new_dirs[$a]}" "$source_dir" || refuse "the checkout must not be inside $a"
+	! inside "$source_dir" "${new_dirs[$a]}" || refuse "$a must not be inside the checkout"
+	! inside "${new_dirs[$a]}" "$seccomp_file" || refuse "FILEBRIDGE_CHROMIUM_SECCOMP must not be inside $a"
+done
+! inside "$source_dir" "$seccomp_file" || refuse "FILEBRIDGE_CHROMIUM_SECCOMP must not be inside the checkout"
+
+# ---------------------------------------------------------------- checkout
+[[ -d $source_dir && ! -L $source_dir && ${source_dir##*/} == v3 ]] ||
+	refuse "FILEBRIDGE_SOURCE_DIR must be the existing checkout's v3 directory"
+profile_source=$source_dir/deploy/seccomp/$PROFILE_NAME
+compose_source=$source_dir/deploy/compose.unraid.yaml
+for file in deploy/engine.Dockerfile deploy/worker.Dockerfile deploy/compose.unraid.yaml deploy/compose.init.yaml "deploy/seccomp/$PROFILE_NAME"; do
+	[[ -f $source_dir/$file && ! -L $source_dir/$file ]] || refuse "the checkout has no regular file $file"
+done
+[[ -s $profile_source && $(head -c 1 -- "$profile_source") == "{" ]] ||
+	refuse "the checkout's seccomp profile is empty or not JSON"
+
+# ---------------------------------------------------------------- docker
+command -v docker >/dev/null || refuse "docker is not installed"
+docker_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) ||
+	refuse "Docker is not running"
+[[ $docker_version == "$DOCKER_VERSION_REQUIRED" ]] ||
+	refuse "the seccomp profile in this checkout is for Docker $DOCKER_VERSION_REQUIRED; this server runs Docker $docker_version. A matching profile is needed first"
+compose_version=$(docker compose version --short 2>/dev/null) ||
+	refuse "Docker Compose v2 is not available (the Compose Manager plugin installs it)"
+compose_version=${compose_version#v}
+IFS=. read -r compose_major compose_minor _ <<<"$compose_version"
+[[ $compose_major =~ ^[0-9]+$ && $compose_minor =~ ^[0-9]+$ ]] ||
+	refuse "could not read the Docker Compose version '$compose_version'"
+((compose_major > 2 || (compose_major == 2 && compose_minor >= COMPOSE_MIN_MINOR))) ||
+	refuse "Docker Compose $compose_version is too old; 2.$COMPOSE_MIN_MINOR or later is needed"
+
+# ---------------------------------------------------------------- plan
+printf 'Docker %s, Docker Compose %s. Settings: %s\n' "$docker_version" "$compose_version" "$settings"
+printf 'Owner for container directories: %s:%s\n' "$uid" "$gid"
+printf 'Will create:\n'
+printf '  %-44s 0700 %s:%s\n' "$state_dir" "$uid" "$gid"
+printf '  %-44s 0700 %s:%s\n' "$secrets_dir" "$uid" "$gid"
+printf '  %-44s 0700 %s:%s\n' "$secrets_dir/engine" "$uid" "$gid"
+printf '  %-44s 0700 %s:%s\n' "$secrets_dir/worker" "$uid" "$gid"
+printf '  %-44s 0600 %s:%s (random, not shown)\n' "$secrets_dir/worker/worker.token" "$uid" "$gid"
+printf '  %-44s 0700 %s:%s\n' "$profile_dir" "$uid" "$gid"
+printf '  %-44s 0700 %s:%s\n' "$spool_dir" "$uid" "$gid"
+printf '  %-44s 0770 %s:%s\n' "$destination_dir" "$uid" "$gid"
+printf '  %-44s 0644 root:root (copy of %s)\n' "$seccomp_file" "$PROFILE_NAME"
+printf '  %-44s 0755 root:root\n' "$project_dir"
+printf '  %-44s 0644 root:root (copy of compose.unraid.yaml)\n' "$project_dir/docker-compose.yml"
+printf '  %-44s 0644 root:root (copy of the settings file)\n' "$project_dir/.env"
+
+if [[ $mode == --check ]]; then
+	printf 'Check passed. Nothing was created.\n'
+	exit 0
+fi
+
+# ---------------------------------------------------------------- apply
+# Missing parents (for example /mnt/cache/appdata/filebridge3) are created
+# root-owned 0755. The final directory itself is created with plain mkdir, which
+# fails if anything appeared at that name since the check.
+new_dir() { # PATH MODE OWNER
+	local path=$1 mode=$2 owner=$3 parent=${1%/*}
+	if [[ ! -d $parent ]]; then
+		(umask 022 && mkdir -p -- "$parent")
+		created+=("$parent (parent)")
+	fi
+	mkdir -m "$mode" -- "$path"
+	created+=("$path")
+	chown -- "$owner" "$path"
+	chmod -- "$mode" "$path"
+}
+
+# Copies one file to a name that must not exist (noclobber uses O_EXCL).
+new_copy() { # SOURCE TARGET MODE
+	local from=$1 to=$2 mode=$3 parent=${2%/*}
+	if [[ ! -d $parent ]]; then
+		(umask 022 && mkdir -p -- "$parent")
+		created+=("$parent (parent)")
+	fi
+	(set -C && umask 077 && cat -- "$from" >"$to")
+	created+=("$to")
+	chown -- root:root "$to"
+	chmod -- "$mode" "$to"
+	cmp -s -- "$from" "$to" || refuse "the copy of $from does not match the original"
+}
+
+owner=$uid:$gid
+new_dir "$state_dir" 0700 "$owner"
+new_dir "$secrets_dir" 0700 "$owner"
+new_dir "$secrets_dir/engine" 0700 "$owner"
+new_dir "$secrets_dir/worker" 0700 "$owner"
+
+token=$secrets_dir/worker/worker.token
+(set -C && umask 077 && { head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' && printf '\n'; } >"$token")
+created+=("$token")
+chown -- "$owner" "$token"
+chmod -- 0600 "$token"
+[[ $(wc -c <"$token") -eq 65 ]] || refuse "the worker token was not written completely"
+
+new_dir "$profile_dir" 0700 "$owner"
+new_dir "$spool_dir" 0700 "$owner"
+new_dir "$destination_dir" 0770 "$owner"
+new_copy "$profile_source" "$seccomp_file" 0644
+new_dir "$project_dir" 0755 root:root
+new_copy "$compose_source" "$project_dir/docker-compose.yml" 0644
+new_copy "$settings" "$project_dir/.env" 0644
+
+trap - ERR
+printf 'Done. Created:\n'
+printf '  %s\n' "${created[@]}"
+printf 'Seccomp profile SHA-256: %s\n' "$(sha256sum -- "$seccomp_file" | cut -d' ' -f1)"
+printf 'Nothing was built or started. Next: "Build, initialize and enroll" in unraid.md.\n'
+printf 'Exclude %s, %s and %s from any appdata backup job.\n' "$secrets_dir" "$profile_dir" "$spool_dir"
