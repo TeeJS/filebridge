@@ -67,6 +67,15 @@ func (i Intent) probe() string {
 }
 func (i Intent) probeNext() string { return i.probe() + "-next" }
 
+// RecoveryArtifactPaths names only the journal-derived candidates. It never
+// opens the destination or claims that any candidate currently exists.
+func (i Intent) RecoveryArtifactPaths() ([]string, error) {
+	if !validDigest(i.ID, 16) || i.ID != strings.ToLower(i.ID) || pathguard.Relative(i.RelativePath) != nil {
+		return nil, errors.New("invalid recovery record")
+	}
+	return []string{i.stage(), i.backup(), i.probe(), i.probeNext()}, nil
+}
+
 type Journal interface {
 	Put(context.Context, Intent) error
 	Pending(context.Context) ([]Intent, error)

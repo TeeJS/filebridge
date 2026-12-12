@@ -32,7 +32,7 @@ func (s *Store) Put(ctx context.Context, intent transfer.Intent) error {
 }
 
 func (s *Store) Pending(ctx context.Context) ([]transfer.Intent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,payload FROM records WHERE kind='intent' AND state NOT IN ('cleaned','needs_review') ORDER BY seq`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,payload FROM records WHERE kind='intent' AND state NOT IN ('cleaned','needs_review','reviewed') ORDER BY seq`)
 	if err != nil {
 		return nil, err
 	}

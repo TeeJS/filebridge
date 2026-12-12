@@ -629,7 +629,11 @@ func (e *Engine) Recoveries(ctx context.Context, p auth.Principal) ([]model.Reco
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, model.Recovery{ID: value.ID, RunID: value.RunID, RootID: value.RootID, RelativePath: value.RelativePath, Message: value.Fault, UpdatedAt: value.UpdatedAt})
+		artifacts, err := value.RecoveryArtifactPaths()
+		if err != nil || value.ID != r.ID || value.State != "needs_review" {
+			return nil, fail("unavailable", "A recovery record could not be validated; preserve the state and review it offline.")
+		}
+		out = append(out, model.Recovery{ID: value.ID, Version: r.Version, RunID: value.RunID, RootID: value.RootID, RelativePath: value.RelativePath, Message: value.Fault, UpdatedAt: value.UpdatedAt, ArtifactPaths: artifacts})
 	}
 	return out, nil
 }

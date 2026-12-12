@@ -106,7 +106,7 @@ func PrepareRestoredState(ctx context.Context, state *store.Store, expectedInsta
 				report.Runs++
 			}
 		}
-		intents, err := restoreRows(ctx, tx, "intent", "cleaned", "needs_review")
+		intents, err := restoreRows(ctx, tx, "intent", "cleaned", "needs_review", "reviewed")
 		if err != nil {
 			return err
 		}

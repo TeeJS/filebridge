@@ -230,12 +230,19 @@ type Config struct {
 	Scopes            []string     `json:"scopes"`
 }
 type Recovery struct {
-	ID           string    `json:"id"`
-	RunID        string    `json:"runId"`
-	RootID       string    `json:"rootId"`
-	RelativePath string    `json:"relativePath"`
-	Message      string    `json:"message"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID            string    `json:"id"`
+	Version       int64     `json:"version"`
+	RunID         string    `json:"runId"`
+	RootID        string    `json:"rootId"`
+	RelativePath  string    `json:"relativePath"`
+	Message       string    `json:"message"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+	ArtifactPaths []string  `json:"artifactPaths"`
+}
+type RecoveryReview struct {
+	ID         string    `json:"id"`
+	ReviewedAt time.Time `json:"reviewedAt"`
+	ReviewedBy string    `json:"reviewedBy"`
 }
 type Inbox struct {
 	Proposals  []Proposal `json:"proposals"`

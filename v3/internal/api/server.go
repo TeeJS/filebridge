@@ -153,6 +153,16 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		return e.CancelRun(r.Context(), p, r.PathValue("id"))
 	})
 	route("GET /api/v1/inbox", func(p auth.Principal, r *http.Request) (any, error) { return e.Inbox(r.Context(), p) })
+	route("POST /api/v1/recoveries/{id}/reviewed", func(p auth.Principal, r *http.Request) (any, error) {
+		var input struct {
+			ExpectedVersion int64 `json:"expectedVersion"`
+			ConfirmReviewed bool  `json:"confirmReviewed"`
+		}
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.ReviewRecovery(r.Context(), p, r.PathValue("id"), input.ExpectedVersion, input.ConfirmReviewed)
+	})
 	route("GET /api/v1/accounts", func(p auth.Principal, r *http.Request) (any, error) { return e.Accounts(r.Context(), p) })
 	route("PUT /api/v1/accounts/google/config", func(p auth.Principal, r *http.Request) (any, error) {
 		var input engine.GoogleConfigInput
