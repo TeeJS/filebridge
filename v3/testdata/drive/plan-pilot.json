@@ -191,6 +191,11 @@
         "unchanged": 0, "filtered": 0,
         "skips": [ { "path": "x.txt", "kind": "collision" } ],
         "errors": []
+      },
+      "expectedV3": {
+        "copies": [],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "conflicts": [ { "path": "x.txt", "ids": ["f1", "f3"] } ]
       }
     },
     {
@@ -224,6 +229,12 @@
         "unchanged": 0, "filtered": 0,
         "skips": [ { "path": "Thing", "kind": "collision" } ],
         "errors": []
+      },
+      "expectedV3": {
+        "copies": [],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "conflicts": [ { "path": "Thing", "ids": ["f1", "subA"] } ],
+        "foldersNotListed": ["subA"]
       }
     },
     {
@@ -244,6 +255,11 @@
         "unchanged": 0, "filtered": 0,
         "skips": [ { "path": "Guns Ammo", "kind": "collision" } ],
         "errors": []
+      },
+      "expectedV3": {
+        "copies": [],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "conflicts": [ { "path": "Guns Ammo", "ids": ["gSlash", "gSpace"] } ]
       }
     },
     {
@@ -264,6 +280,11 @@
         "unchanged": 0, "filtered": 0,
         "skips": [ { "path": "Guns Ammo", "kind": "collision" } ],
         "errors": []
+      },
+      "expectedV3": {
+        "copies": [],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "conflicts": [ { "path": "Guns Ammo", "ids": ["gSlash", "gSpace"] } ]
       }
     },
     {
@@ -411,6 +432,11 @@
         "unchanged": 0, "filtered": 0,
         "skips": [ { "path": "a.txt", "kind": "collision" } ],
         "errors": []
+      },
+      "expectedV3": {
+        "copies": [],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "conflicts": [ { "path": "A.txt", "ids": ["f1", "f2"] } ]
       }
     },
     {
