@@ -30,9 +30,13 @@ that identity is not guaranteed to stay the same, and the mover can move the fil
 to another disk, so a healthy destination could turn unavailable. A real destination
 on a user share needs its own proof first (README, pending gates).
 
-A top-level folder on a pool is also a user share. For the pilot destination's share,
-and for `appdata` if it is not already set that way, set **Secondary storage to None**
-in the Shares tab so the mover never moves these files.
+`appdata` must stay pool-only throughout: in the Shares tab its Primary storage is
+the pool and its **Secondary storage is None**. A top-level folder on a pool is also a
+user share, so the pilot destination becomes a new share when the preparation script
+creates it. Do not create or configure that share beforehand (the script refuses a
+path that already exists). After the script has run and before the first container
+start, open the new share in the Shares tab and set Primary storage to the pool and
+**Secondary storage to None**, so the mover never moves its files.
 
 **Appdata backup.** If an appdata backup job covers this tree, exclude
 `FILEBRIDGE_SECRETS_DIR`, `FILEBRIDGE_PROFILE_DIR` and `FILEBRIDGE_SPOOL_DIR`. Otherwise
@@ -81,6 +85,9 @@ archive carries the logged-in web-site sessions. State itself is backed up with
 
    From here on, `FILEBRIDGE_PROJECT_DIR` is the only copy of the stack. To change a
    setting later, edit `.env` there (or in Compose Manager, which edits the same file).
+5. **The new pilot share.** In the Shares tab, open the share the script just created
+   for the pilot destination and set Primary storage to the pool and Secondary storage
+   to None. Do this before the first container start.
 
 ## Pick the reverse-proxy connection
 
