@@ -65,8 +65,11 @@ export const api = {
 
   runJob: (jobId: string, expectedRevision: number, requestId: string): Promise<Run> =>
     request('POST', `/jobs/${id(jobId)}/runs`, { expectedRevision, requestId }),
-  runs: (params: Paging & { jobId?: string; state?: RunState } = {}): Promise<Page<Run>> =>
-    request('GET', `/runs${query({ ...params })}`),
+  /** `states` is sent as one comma-separated `state` filter. */
+  runs: (params: Paging & { jobId?: string; states?: RunState[] } = {}): Promise<Page<Run>> => {
+    const { states, ...rest } = params
+    return request('GET', `/runs${query({ ...rest, state: states && states.length > 0 ? states.join(',') : undefined })}`)
+  },
   run: (runId: string, params: Paging = {}): Promise<RunDetail> =>
     request('GET', `/runs/${id(runId)}${query({ ...params })}`),
   cancelRun: (runId: string): Promise<Run> => request('POST', `/runs/${id(runId)}/cancel`, {}),
@@ -82,6 +85,9 @@ export const api = {
     request('POST', `/accounts/web/${id(ruleId)}/login`, {}),
 
   rules: (): Promise<SiteRule[]> => request('GET', '/rules'),
+  ruleDefinition: (ruleId: string): Promise<{ definition: unknown }> => request('GET', `/rules/${id(ruleId)}`),
+  saveRule: (ruleId: string, definition: object): Promise<SiteRule> =>
+    request('PUT', `/rules/${id(ruleId)}`, { definition }),
 
   credentials: (): Promise<AgentCredential[]> => request('GET', '/credentials'),
   createCredential: (draft: CredentialDraft): Promise<{ credential: AgentCredential; token: string }> =>

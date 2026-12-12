@@ -152,7 +152,7 @@ onMounted(async () => {
       fill(job)
     } else {
       if (!form.timeZone) form.timeZone = data.config?.timeZone ?? ''
-      const firstRoot = roots.value[0]
+      const firstRoot = roots.value.find((root) => root.available !== false)
       if (firstRoot) form.destinationRootId = firstRoot.id
     }
   } catch (err) {
@@ -343,8 +343,9 @@ onMounted(async () => {
                 v-for="root in roots"
                 :key="root.id"
                 :value="root.id"
+                :disabled="root.available === false && root.id !== original?.destinationRootId"
               >
-                {{ root.label }} ({{ root.path }})
+                {{ root.label }} ({{ root.path }}){{ root.available === false ? ' · unavailable' : '' }}
               </option>
             </select>
             <span

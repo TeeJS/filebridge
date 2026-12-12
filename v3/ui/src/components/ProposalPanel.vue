@@ -26,6 +26,7 @@ watch(
 )
 
 const counts = computed(() => props.proposal.preview.counts)
+const blocked = computed(() => props.proposal.preview.issues.some((issue) => issue.blocking))
 const sourceChanged = computed(
   () => props.proposal.previousSourceUrl !== '' && props.proposal.previousSourceUrl !== props.proposal.sourceUrl,
 )
@@ -148,14 +149,19 @@ async function reject(): Promise<void> {
 
     <div
       v-if="proposal.preview.issues.length > 0"
-      class="notice warn"
+      class="notice"
+      :class="blocked ? 'bad' : 'warn'"
     >
       <strong>{{ proposal.preview.issues.length }} {{ proposal.preview.issues.length === 1 ? 'problem' : 'problems' }} found</strong>
+      <p v-if="blocked">
+        This preview cannot be approved until the problems marked “Must fix” are resolved at the source or destination. Then preview again.
+      </p>
       <ul>
         <li
           v-for="(issue, index) in proposal.preview.issues"
           :key="index"
         >
+          <strong v-if="issue.blocking">Must fix: </strong>
           <span
             v-if="issue.path"
             class="mono"
@@ -180,7 +186,7 @@ async function reject(): Promise<void> {
       <button
         type="button"
         class="primary large"
-        :disabled="busy"
+        :disabled="busy || blocked"
         @click="approveAndRun"
       >
         {{ proposal.status === 'pending' ? 'Approve and run' : 'Run now' }}

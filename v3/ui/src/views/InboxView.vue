@@ -17,9 +17,19 @@ const busy = ref(false)
 const proposals = computed(() => data.inbox?.proposals ?? [])
 const signIns = computed(() => data.inbox?.signIns ?? [])
 const failures = computed(() => data.inbox?.failures ?? [])
+const recoveries = computed(() => data.inbox?.recoveries ?? [])
 const nothing = computed(
-  () => data.inbox !== null && proposals.value.length === 0 && signIns.value.length === 0 && failures.value.length === 0,
+  () =>
+    data.inbox !== null &&
+    proposals.value.length === 0 &&
+    signIns.value.length === 0 &&
+    failures.value.length === 0 &&
+    recoveries.value.length === 0,
 )
+
+function rootLabel(rootId: string): string {
+  return data.config?.roots.find((root) => root.id === rootId)?.label ?? rootId
+}
 
 function jobName(proposal: Proposal): string {
   return data.jobs.find((j) => j.id === proposal.jobId)?.name ?? 'Job'
@@ -175,6 +185,34 @@ async function startLogin(account: Account): Promise<void> {
               <td class="wrap">
                 {{ run.error ?? '' }}
               </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section v-if="recoveries.length > 0">
+      <h2>Files kept for review</h2>
+      <p class="sub">
+        An interrupted download left these in a state FileBridge will not settle by itself. Nothing was deleted: the earlier file and
+        the new one are both still on disk. They stay listed here until they are resolved.
+      </p>
+      <div class="table-wrap">
+        <table class="stack">
+          <thead><tr><th>File</th><th>What happened</th><th>When</th><th>Run</th></tr></thead>
+          <tbody>
+            <tr
+              v-for="item in recoveries"
+              :key="item.id"
+            >
+              <td class="wrap mono">
+                {{ rootLabel(item.rootId) }}/{{ item.relativePath }}
+              </td>
+              <td class="wrap">
+                {{ item.message }}
+              </td>
+              <td>{{ formatDateTime(item.updatedAt) }}</td>
+              <td><RouterLink :to="{ name: 'run', params: { id: item.runId } }">Open run</RouterLink></td>
             </tr>
           </tbody>
         </table>

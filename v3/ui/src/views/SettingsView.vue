@@ -35,6 +35,47 @@ async function run(work: () => Promise<void>): Promise<void> {
   }
 }
 
+const editingRule = ref<SiteRule | null>(null)
+const ruleText = ref('')
+const ruleError = ref('')
+
+async function editRule(rule: SiteRule): Promise<void> {
+  ruleError.value = ''
+  await run(async () => {
+    const loaded = await api.ruleDefinition(rule.id)
+    ruleText.value = JSON.stringify(loaded.definition, null, 2)
+    editingRule.value = rule
+  })
+}
+
+async function saveRule(): Promise<void> {
+  const rule = editingRule.value
+  if (!rule) return
+  ruleError.value = ''
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(ruleText.value)
+  } catch {
+    ruleError.value = 'This is not valid JSON. Nothing was saved.'
+    return
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    ruleError.value = 'A rule must be a JSON object. Nothing was saved.'
+    return
+  }
+  const definition: object = parsed
+  await run(async () => {
+    const saved = await api.saveRule(rule.id, definition)
+    await loadLists()
+    if (saved.valid) {
+      editingRule.value = null
+      notice.value = `Rule “${saved.name}” saved.`
+    } else {
+      ruleError.value = saved.message ?? 'The rule was saved but is not valid.'
+    }
+  })
+}
+
 async function loadLists(): Promise<void> {
   try {
     rules.value = await api.rules()
@@ -168,8 +209,14 @@ onMounted(() => {
             :key="root.id"
           >
             <dt>{{ root.label }}</dt>
-            <dd class="mono">
-              {{ root.path }}
+            <dd>
+              <span class="mono">{{ root.path }}</span>
+              <div
+                v-if="root.available === false"
+                class="tone-bad"
+              >
+                Cannot be used: {{ root.reason ?? 'the engine reported this location as unavailable.' }}
+              </div>
             </dd>
           </template>
         </dl>
@@ -290,9 +337,58 @@ onMounted(() => {
                 v-if="!rule.valid"
                 class="tone-bad"
               > · Not valid{{ rule.message ? ': ' + rule.message : '' }}</span>
+              <button
+                v-if="canWrite"
+                type="button"
+                class="link"
+                style="margin-left: 0.75rem"
+                :disabled="busy"
+                @click="editRule(rule)"
+              >
+                Edit
+              </button>
             </dd>
           </template>
         </dl>
+        <form
+          v-if="editingRule"
+          class="form"
+          style="margin-top: 1rem; max-width: none"
+          @submit.prevent="saveRule"
+        >
+          <div class="field">
+            <label for="rule-text">Definition of {{ editingRule.name }} (JSON)</label>
+            <textarea
+              id="rule-text"
+              v-model="ruleText"
+              class="mono"
+              spellcheck="false"
+              style="min-height: 22rem"
+            />
+            <span class="hint">The engine checks the rule before saving. A rule describes pages and links only; it cannot contain code.</span>
+            <span
+              v-if="ruleError"
+              class="error"
+              role="alert"
+            >{{ ruleError }}</span>
+          </div>
+          <div class="actions">
+            <button
+              type="submit"
+              class="primary"
+              :disabled="busy"
+            >
+              Save rule
+            </button>
+            <button
+              type="button"
+              :disabled="busy"
+              @click="editingRule = null"
+            >
+              Close without saving
+            </button>
+          </div>
+        </form>
       </section>
 
       <section

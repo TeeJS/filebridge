@@ -21,9 +21,9 @@ const states: RunState[] = ['succeeded', 'failed', 'cancelled', 'interrupted', '
 
 async function load(): Promise<void> {
   try {
-    const params: { offset: number; limit: number; jobId?: string; state?: RunState } = { offset: offset.value, limit: LIMIT }
+    const params: { offset: number; limit: number; jobId?: string; states?: RunState[] } = { offset: offset.value, limit: LIMIT }
     if (jobFilter.value !== '') params.jobId = jobFilter.value
-    if (stateFilter.value !== '') params.state = stateFilter.value
+    if (stateFilter.value !== '') params.states = [stateFilter.value]
     page.value = await api.runs(params)
     error.value = ''
   } catch (err) {

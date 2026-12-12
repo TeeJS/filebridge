@@ -35,7 +35,12 @@ export const data = reactive<DataState>({
 export const inboxCount = computed<number>(() => {
   const inbox = data.inbox
   if (!inbox) return 0
-  return inbox.proposals.filter((p) => p.status === 'pending').length + inbox.signIns.length + inbox.failures.length
+  return (
+    inbox.proposals.filter((p) => p.status === 'pending').length +
+    inbox.signIns.length +
+    inbox.failures.length +
+    (inbox.recoveries?.length ?? 0)
+  )
 })
 
 export const pendingApprovals = computed<number>(
@@ -49,11 +54,9 @@ let refreshing = false
 let refreshAgain = false
 
 async function loadActiveRuns(): Promise<void> {
-  const [running, queued] = await Promise.all([
-    api.runs({ state: 'running', limit: 20 }),
-    api.runs({ state: 'queued', limit: 20 }),
-  ])
-  data.activeRuns = [...running.items, ...queued.items]
+  const page = await api.runs({ states: ['running', 'queued'], limit: 20 })
+  // The list is newest first; keep the running one in front for the run bar.
+  data.activeRuns = [...page.items].sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running'))
 }
 
 export async function refresh(): Promise<void> {
