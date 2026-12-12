@@ -120,7 +120,8 @@ export interface Config {
   google: GoogleConfig
   scopes: string[]
 }
-export interface RecoveryIssue { id: string; runId: string; rootId: string; relativePath: string; message: string; updatedAt: string }
+export interface RecoveryIssue { id: string; version: number; runId: string; rootId: string; relativePath: string; message: string; updatedAt: string; artifactPaths: string[] }
+export interface RecoveryReview { id: string; reviewedAt: string; reviewedBy: string }
 export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[]; recoveries?: RecoveryIssue[] }
 export interface LoginSession { id: string; url: string; expiresAt: string }
 export interface WebLoginStatus { state: 'waiting' | 'connected' | 'expired' | 'failed'; message?: string }

@@ -16,6 +16,7 @@ import type {
   Proposal,
   ProposalState,
   Provider,
+  RecoveryReview,
   Run,
   RunDetail,
   RunState,
@@ -76,6 +77,8 @@ export const api = {
   cancelRun: (runId: string): Promise<Run> => request('POST', `/runs/${id(runId)}/cancel`, {}),
 
   inbox: (): Promise<Inbox> => request('GET', '/inbox'),
+  reviewRecovery: (recoveryId: string, expectedVersion: number): Promise<RecoveryReview> =>
+    request('POST', `/recoveries/${id(recoveryId)}/reviewed`, { expectedVersion, confirmReviewed: true }),
 
   accounts: (): Promise<Account[]> => request('GET', '/accounts'),
   saveGoogleConfig: (body: { clientId: string; clientSecret: string; redirectUrl: string }): Promise<GoogleConfig> =>

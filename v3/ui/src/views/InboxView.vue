@@ -3,7 +3,8 @@
 import { computed, ref } from 'vue'
 import { errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
-import type { Account, LoginSession, Proposal } from '../api/types'
+import type { Account, LoginSession, Proposal, RecoveryIssue } from '../api/types'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ProposalPanel from '../components/ProposalPanel.vue'
 import { formatBytes, formatCount, formatDateTime, runStateText } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
@@ -13,6 +14,11 @@ const openId = ref('')
 const error = ref('')
 const login = ref<{ accountId: string; session: LoginSession } | null>(null)
 const busy = ref(false)
+const reviewing = ref<RecoveryIssue | null>(null)
+const reviewConfirmed = ref(false)
+const reviewBusy = ref(false)
+const reviewError = ref('')
+const reviewStatus = ref('')
 
 const proposals = computed(() => data.inbox?.proposals ?? [])
 const signIns = computed(() => data.inbox?.signIns ?? [])
@@ -46,6 +52,30 @@ async function startLogin(account: Account): Promise<void> {
     busy.value = false
   }
 }
+
+function openRecovery(item: RecoveryIssue): void {
+  reviewing.value = item
+  reviewConfirmed.value = false
+  reviewError.value = ''
+  reviewStatus.value = ''
+}
+
+async function recordReview(): Promise<void> {
+  const item = reviewing.value
+  if (!item || !reviewConfirmed.value || reviewBusy.value) return
+  reviewBusy.value = true
+  reviewError.value = ''
+  try {
+    await api.reviewRecovery(item.id, item.version)
+    reviewing.value = null
+    reviewStatus.value = 'Review recorded. Files were left in place. Storage availability has not changed.'
+  } catch (err) {
+    reviewError.value = errorMessage(err)
+  } finally {
+    reviewBusy.value = false
+    scheduleRefresh()
+  }
+}
 </script>
 
 <template>
@@ -63,6 +93,13 @@ async function startLogin(account: Account): Promise<void> {
       role="alert"
     >
       {{ error }}
+    </div>
+    <div
+      v-if="reviewStatus"
+      class="notice"
+      role="status"
+    >
+      {{ reviewStatus }}
     </div>
     <div
       v-if="!data.inbox"
@@ -194,12 +231,18 @@ async function startLogin(account: Account): Promise<void> {
     <section v-if="recoveries.length > 0">
       <h2>Files kept for review</h2>
       <p class="sub">
-        An interrupted download left these in a state FileBridge will not settle by itself. Nothing was deleted: the earlier file and
-        the new one are both still on disk. They stay listed here until they are resolved.
+        These journal records need your review after an interruption, a storage change or a restore.
+        Stop active work and inspect the named files outside FileBridge. Their names do not prove they still exist.
       </p>
       <div class="table-wrap">
         <table class="stack">
-          <thead><tr><th>File</th><th>What happened</th><th>When</th><th>Run</th></tr></thead>
+          <thead>
+            <tr>
+              <th>File</th><th>What happened</th><th>When</th><th>Run</th><th v-if="canWrite">
+                Review
+              </th>
+            </tr>
+          </thead>
           <tbody>
             <tr
               v-for="item in recoveries"
@@ -213,10 +256,67 @@ async function startLogin(account: Account): Promise<void> {
               </td>
               <td>{{ formatDateTime(item.updatedAt) }}</td>
               <td><RouterLink :to="{ name: 'run', params: { id: item.runId } }">Open run</RouterLink></td>
+              <td v-if="canWrite">
+                <button
+                  type="button"
+                  @click="openRecovery(item)"
+                >
+                  Review files
+                </button>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
+    <ConfirmDialog
+      v-if="reviewing"
+      title="Record recovery review"
+      message="This removes the Inbox entry and keeps its audit history. It changes no files and does not make an unavailable storage location available."
+      confirm-label="Record review"
+      cancel-label="Go back"
+      confirm-tone="primary"
+      :confirm-disabled="!reviewConfirmed"
+      :busy="reviewBusy"
+      @cancel="reviewing = null"
+      @confirm="recordReview"
+    >
+      <dl class="facts">
+        <dt>Storage</dt><dd>{{ rootLabel(reviewing.rootId) }}</dd>
+        <dt>Final path</dt><dd class="mono">
+          {{ reviewing.relativePath }}
+        </dd>
+      </dl>
+      <p>{{ reviewing.message }}</p>
+      <p class="sub">
+        Journal-owned candidate names; presence and contents have not been checked:
+      </p>
+      <ul class="mono">
+        <li
+          v-for="path in reviewing.artifactPaths"
+          :key="path"
+        >
+          {{ path }}
+        </li>
+      </ul>
+      <p class="sub">
+        Preserve current and prior bytes until you decide what belongs where. Never delete files by matching a name prefix. Storage that is unavailable still needs deliberate offline review and restart.
+      </p>
+      <label class="check">
+        <input
+          v-model="reviewConfirmed"
+          type="checkbox"
+          :disabled="reviewBusy"
+        >
+        I have reviewed these files outside FileBridge.
+      </label>
+      <div
+        v-if="reviewError"
+        class="notice bad"
+        role="alert"
+      >
+        {{ reviewError }}
+      </div>
+    </ConfirmDialog>
   </div>
 </template>

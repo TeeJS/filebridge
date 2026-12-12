@@ -72,3 +72,19 @@ Checked Jobs, Inbox, run detail and History in IAB on 2026-12-12 at 1280×720 an
 Above-the-fold copy differs from the reference only through actual fixture name, storage label, manual schedule, absent Google account and current approval/run state. No illustrative subscriptions, fake progress, new product claim or extra navigation was inserted. Existing copy-only footer and primary action labels are retained. The existing Windows directory-flush warning remains visible in cancelled detail; it accurately describes the local filesystem durability limitation.
 
 This slice was faithfully verified against the accepted visual direction with no remaining material visual mismatch in the checked states. UI lint/typecheck/build and full engine/API race suites pass. Real Google/Patreon authentication/downloads and deployed filesystem/container behavior remain separate release gates; this fixture establishes UI workflow and current-file semantics only.
+
+## Owner recovery acknowledgement
+
+Checked Inbox and the recovery dialog in IAB on 2026-12-12 at 1280×720 and measured 390×844, then inspected the latest desktop/mobile captures with view_image against the Jobs reference. A unique disposable installation explicitly labelled all seeded metadata as QA with no provider/download proof. The web job was disabled and approval-required. The setup used only a loopback rule-validation stub, removed before serving the UI; no source account, profile or installed state was accessed.
+
+| Point | Observed result |
+| --- | --- |
+| Shell and hierarchy | Existing dark rail/five-tab navigation, selected blue Inbox state, headings, dark panels and restrained borders remain consistent with the reference. |
+| Truthful recovery copy | The old claim that both files still exist is replaced by journal/candidate wording. Storage label, final path, original fault and four exact candidate names appear without claiming a directory inventory. |
+| Confirmation | Record review is disabled until the explicit outside-review checkbox is checked. The primary blue action records review; Go back changes no state. The dialog explains preserved files, audit history and unchanged storage availability. |
+| Native narrow fit | Actual viewport and document width both measure 390px. The scroll-bounded dialog spans x=16–374, y=16–828, starts at scrollTop=0 and wraps long candidate names without horizontal overflow. The footer remains reachable by deliberate inner scrolling. |
+| Keyboard correction | Initial QA exposed a pre-existing shared-dialog Tab escape. The dialog now starts focus at its top, loops Tab/Shift+Tab within enabled controls, restores focus on Go back and prevents dismissal while busy. IAB verified the loop with confirmation both disabled and enabled. |
+| Real owner action | After checking all six disposable final/candidate/unknown file contents outside the UI, Record review returned success and removed the recovery row. Inbox count fell from two to one; the separately seeded interrupted-run attention remained. |
+| Preservation and cleanup | All seven file names, sizes and SHA-256 hashes (marker, final, four candidates and unrelated file) matched before/after. Reload signed out, viewport override reset, tabs closed and fixture engines stopped. |
+
+The confirmation component keeps existing removal-dialog labels and danger styling as defaults; review supplies its explicit neutral label and primary tone. Copy additions are required owner workflow guidance, not extra navigation, illustrative subscription data or download claims. The checked dialog and Inbox faithfully follow the accepted visual direction with no remaining material mismatch. UI lint/typecheck/build pass; backend owner/version/active-run/restore/audit guarantees are covered by the separately recorded Go fixtures. Seeded UI metadata is not real provider or recovery-rehearsal proof.

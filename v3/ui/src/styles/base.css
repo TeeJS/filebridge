@@ -172,7 +172,7 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Dialog and sign-in */
 .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); display: grid; place-items: center; z-index: 50; padding: 1rem; }
-.dialog { background: var(--surface); border: 1px solid var(--field-line); border-radius: var(--radius); padding: 1.4rem; max-width: 30rem; width: 100%; }
+.dialog { background: var(--surface); border: 1px solid var(--field-line); border-radius: var(--radius); padding: 1.4rem; max-width: 30rem; width: 100%; max-height: calc(100dvh - 2rem); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .dialog .actions { justify-content: flex-end; margin-top: 1.25rem; }
 .signin { min-height: 100%; display: grid; place-items: center; padding: 1.5rem; }
 .signin form, .signin-panel { width: 100%; max-width: 26rem; display: grid; gap: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.75rem; }
