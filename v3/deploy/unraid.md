@@ -73,9 +73,11 @@ archive carries the logged-in web-site sessions. State itself is backed up with
    It creates the state, secrets, profile and spool directories (`99:100`, `0700`),
    the worker token (`0600`, never printed), the pilot destination (`99:100`, `0770`,
    so members of the `users` group can open it over SMB), the seccomp profile, and the
-   project directory holding `docker-compose.yml` and `.env`. It refuses to reuse,
-   overwrite or remove anything. If it stops part way, it lists exactly what it had
-   created; nothing else was touched.
+   project directory holding `docker-compose.yml` and `.env`, plus any missing parent
+   folders (root, `0755`). It refuses to reuse, overwrite or remove anything. Paths are
+   checked for symbolic links before anything is written; do not change them while it
+   runs. If it stops part way, it lists everything it had created, in order, and
+   leaves it in place.
 
    From here on, `FILEBRIDGE_PROJECT_DIR` is the only copy of the stack. To change a
    setting later, edit `.env` there (or in Compose Manager, which edits the same file).
@@ -90,7 +92,8 @@ proxies not to buffer it.
 
 - **Proxy container that forwards to the host's LAN address** (Nginx Proxy Manager,
   NPM Plus and similar): set `FILEBRIDGE_PUBLISH` to the host's LAN IP and a port
-  checked as free in both `docker ps` and `ss -ltn`, for example `192.168.1.25:17331`.
+  checked as free in both `docker ps` and `ss -ltn`, for example `192.0.2.10:17331`
+  (a documentation address; the owner's setup packet has the real one).
   In the proxy, forward `http` to that address and port, turn **Websockets Support on**,
   and use the certificate setup the proxy already uses for its other hosts. A proxy
   container cannot reach the host through its own `127.0.0.1`.
@@ -188,9 +191,15 @@ public HTTPS address; the worker has none.
 
 Keep the engine stopped for every offline command. The
 [backup](compose.backup.yaml) and [restore](compose.restore.yaml) overlays work with
-this stack: add them with `-f "$SRC/deploy/compose.backup.yaml"` or
-`-f "$SRC/deploy/compose.restore.yaml"` for that one command only. Restore always
-writes into a separate, empty state directory; after review, point
+this stack, for that one command only:
+
+- backup and verify: `-f "$SRC/deploy/compose.backup.yaml"`;
+- restore: **both**, in this order:
+  `-f "$SRC/deploy/compose.backup.yaml" -f "$SRC/deploy/compose.restore.yaml"`.
+  The backup overlay supplies the backup mount; the restore overlay replaces `/state`
+  with `FILEBRIDGE_RESTORE_STATE_DIR`.
+
+Restore always writes into that separate, empty state directory; after review, point
 `FILEBRIDGE_STATE_DIR` at it and never run the original and the restored engine
 together. Keep partial output for review. The [owner guide](../docs/owner-guide.md)
 and [backup boundaries](../docs/backups.md) give the full review and

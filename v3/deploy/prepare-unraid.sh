@@ -17,14 +17,21 @@
 #     .env (copied from the settings file). The CLI and Compose Manager both use
 #     these two files; there is no second copy.
 #
+# Missing parent directories (for example /mnt/cache/appdata/filebridge3) are
+# created one at a time, root-owned 0755, and listed like everything else.
+#
 # It never builds, pulls, starts or stops anything, never reads or writes an
-# existing FileBridge 2.0.1 installation, never overwrites, removes, follows a
-# symbolic link or reuses an existing path. Every path it creates must not exist yet.
-# If it stops part way, it lists exactly what it had created and leaves it in place.
+# existing FileBridge 2.0.1 installation, and never overwrites, removes or reuses
+# anything. Each directory is created with a plain mkdir and each file with an
+# exclusive create, so a name that appeared since the check makes it stop. Paths
+# are checked for symbolic links before anything is written; the check cannot
+# guard against someone replacing a parent directory while the script runs, so do
+# not change these paths during the run. If it stops part way, it lists everything
+# it had created, in order, and leaves it in place.
 #
 # The settings file is read as plain NAME=value lines. It is never executed.
 
-set -euo pipefail
+set -Eeuo pipefail
 umask 077
 
 readonly DOCKER_VERSION_REQUIRED="29.8.2"
@@ -73,6 +80,9 @@ settings=$2
 ((EUID == 0)) || refuse "run this as root in the Unraid terminal"
 [[ $settings == /* ]] || refuse "give the settings file as an absolute path"
 [[ -f $settings && ! -L $settings ]] || refuse "the settings file must be an existing regular file: $settings"
+for tool in realpath stat mountpoint sha256sum cut od tr head wc cmp cat mkdir chown chmod docker; do
+	command -v "$tool" >/dev/null || refuse "the host command '$tool' is missing"
+done
 
 # ---------------------------------------------------------------- settings
 readonly KNOWN=" FILEBRIDGE_UID FILEBRIDGE_GID FILEBRIDGE_SOURCE_DIR FILEBRIDGE_PROJECT_DIR FILEBRIDGE_STATE_DIR FILEBRIDGE_SECRETS_DIR FILEBRIDGE_PROFILE_DIR FILEBRIDGE_SPOOL_DIR FILEBRIDGE_CHROMIUM_SECCOMP FILEBRIDGE_DESTINATION_DIR "
@@ -207,12 +217,13 @@ profile_sha=$(sha256sum -- "$profile_source" | cut -d' ' -f1)
 	refuse "the checkout's seccomp profile is not the reviewed one (SHA-256 $profile_sha, expected $PROFILE_SHA256); check that the checkout was not changed and has LF line endings"
 
 # ---------------------------------------------------------------- docker
-command -v docker >/dev/null || refuse "docker is not installed"
-docker_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) ||
-	refuse "Docker is not running"
+# Command substitutions here never fail on their own, so a failure is reported once.
+docker_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)
+[[ -n $docker_version ]] || refuse "Docker is not running"
 [[ $docker_version == "$DOCKER_VERSION_REQUIRED" ]] ||
 	refuse "the seccomp profile in this checkout is for Docker $DOCKER_VERSION_REQUIRED; this server runs Docker $docker_version. A matching profile is needed first"
-compose_version=$(docker compose version --short 2>/dev/null) ||
+compose_version=$(docker compose version --short 2>/dev/null || true)
+[[ -n $compose_version ]] ||
 	refuse "Docker Compose v2 is not available (the Compose Manager plugin installs it)"
 compose_version=${compose_version#v}
 IFS=. read -r compose_major compose_minor _ <<<"$compose_version"
@@ -220,6 +231,12 @@ IFS=. read -r compose_major compose_minor _ <<<"$compose_version"
 	refuse "could not read the Docker Compose version '$compose_version'"
 ((compose_major > 2 || (compose_major == 2 && compose_minor >= COMPOSE_MIN_MINOR))) ||
 	refuse "Docker Compose $compose_version is too old; 2.$COMPOSE_MIN_MINOR or later is needed"
+
+# The stack must resolve with exactly these settings before anything is created.
+# Only reads files; Compose's own messages are shown if it refuses.
+docker compose --project-name filebridge3 --project-directory "$source_dir/deploy" \
+	--env-file "$settings" -f "$compose_source" config --quiet ||
+	refuse "docker compose does not accept the stack with these settings (its message is above)"
 
 # ---------------------------------------------------------------- plan
 printf 'Docker %s, Docker Compose %s. Settings: %s\n' "$docker_version" "$compose_version" "$settings"
@@ -244,33 +261,56 @@ if [[ $mode == --check ]]; then
 fi
 
 # ---------------------------------------------------------------- apply
-# Missing parents (for example /mnt/cache/appdata/filebridge3) are created
-# root-owned 0755. The final directory itself is created with plain mkdir, which
-# fails if anything appeared at that name since the check.
+# Creates each missing ancestor of PATH separately (root 0755) and records each one.
+make_parents() { # PATH
+	local parent=${1%/*} current="" component
+	local -a parts
+	IFS=/ read -r -a parts <<<"${parent#/}"
+	for component in "${parts[@]}"; do
+		current+=/$component
+		if [[ ! -e $current && ! -L $current ]]; then
+			mkdir -m 0755 -- "$current"
+			created+=("$current (parent, root 0755)")
+		elif [[ -L $current || ! -d $current ]]; then
+			refuse "$current is no longer a plain directory"
+		fi
+	done
+}
+
+# Plain mkdir: fails if anything appeared at that name since the check.
 new_dir() { # PATH MODE OWNER
-	local path=$1 mode=$2 owner=$3 parent=${1%/*}
-	if [[ ! -d $parent ]]; then
-		(umask 022 && mkdir -p -- "$parent")
-		created+=("$parent (parent)")
-	fi
+	local path=$1 mode=$2 owner=$3
+	make_parents "$path"
 	mkdir -m "$mode" -- "$path"
 	created+=("$path")
 	chown -- "$owner" "$path"
 	chmod -- "$mode" "$path"
 }
 
-# Copies one file to a name that must not exist (noclobber uses O_EXCL).
+# Reserves PATH with an exclusive create (noclobber = O_EXCL), records it, and
+# leaves it open on descriptor $fd. Content is written through that descriptor,
+# so a failure while writing still lists the file.
+fd=
+open_new() { # PATH
+	make_parents "$1"
+	set -C
+	exec {fd}>"$1" || refuse "could not create $1 as a new file"
+	set +C
+	created+=("$1 (until verified below, possibly incomplete)")
+}
+
+close_new() { # PATH OWNER MODE
+	exec {fd}>&-
+	chown -- "$2" "$1"
+	chmod -- "$3" "$1"
+	created[${#created[@]}-1]=$1
+}
+
 new_copy() { # SOURCE TARGET MODE
-	local from=$1 to=$2 mode=$3 parent=${2%/*}
-	if [[ ! -d $parent ]]; then
-		(umask 022 && mkdir -p -- "$parent")
-		created+=("$parent (parent)")
-	fi
-	(set -C && umask 077 && cat -- "$from" >"$to")
-	created+=("$to")
-	chown -- root:root "$to"
-	chmod -- "$mode" "$to"
-	cmp -s -- "$from" "$to" || refuse "the copy of $from does not match the original"
+	open_new "$2"
+	cat -- "$1" >&"$fd"
+	close_new "$2" root:root "$3"
+	cmp -s -- "$1" "$2" || refuse "the copy at $2 does not match $1"
 	return 0
 }
 
@@ -281,11 +321,10 @@ new_dir "$secrets_dir/engine" 0700 "$owner"
 new_dir "$secrets_dir/worker" 0700 "$owner"
 
 token=$secrets_dir/worker/worker.token
-(set -C && umask 077 && { head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' && printf '\n'; } >"$token")
-created+=("$token")
-chown -- "$owner" "$token"
-chmod -- 0600 "$token"
-[[ $(wc -c <"$token") -eq 65 ]] || refuse "the worker token was not written completely"
+open_new "$token"
+{ head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' && printf '\n'; } >&"$fd"
+close_new "$token" "$owner" 0600
+[[ $(wc -c <"$token") -eq 65 ]] || refuse "the worker token at $token was not written completely"
 
 new_dir "$profile_dir" 0700 "$owner"
 new_dir "$spool_dir" 0700 "$owner"
@@ -295,11 +334,11 @@ new_dir "$project_dir" 0755 root:root
 new_copy "$compose_source" "$project_dir/docker-compose.yml" 0644
 new_copy "$settings" "$project_dir/.env" 0644
 
-trap - ERR
-printf 'Done. Created:\n'
-printf '  %s\n' "${created[@]}"
 copied_sha=$(sha256sum -- "$seccomp_file" | cut -d' ' -f1)
 [[ $copied_sha == "$PROFILE_SHA256" ]] || refuse "the copied seccomp profile does not have the reviewed SHA-256"
+trap - ERR
+printf 'Done. Created, in order:\n'
+printf '  %s\n' "${created[@]}"
 printf 'Seccomp profile SHA-256: %s (the reviewed one)\n' "$copied_sha"
 printf 'Nothing was built or started. Next: "Build, initialize and enroll" in unraid.md.\n'
 printf 'Exclude %s, %s and %s from any appdata backup job.\n' "$secrets_dir" "$profile_dir" "$spool_dir"
