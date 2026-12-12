@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { openContext } from './browser.js'
-import { CACHE_BYTES } from './budget.js'
 import type { Config } from './config.js'
 import { startFixtureSite } from './fixture-site.js'
 import type { FixtureSite } from './fixture-site.js'
@@ -355,9 +354,9 @@ test('the issue date on an item page sets the folder and is reported', async () 
 })
 
 test('a file that does not fit the spool budget stops the task as spool_full and keeps earlier items', async () => {
-  // Room for the browser cache allowance and a little more: the 4-byte item fits, the 200 kB one does not.
+  // 160 kB, of which an eighth is the cache allowance: the 4-byte item fits, the 200 kB one does not.
   const staging = path.join(root, 'staging-small')
-  const small = createWorker({ ...config, stagingDir: staging, spoolMaxBytes: CACHE_BYTES + 100_000, spoolFloorBytes: 1 })
+  const small = createWorker({ ...config, stagingDir: staging, spoolMaxBytes: 160_000, spoolFloorBytes: 1 })
   await new Promise<void>((resolve) => small.server.listen(0, '127.0.0.1', resolve))
   const smallBase = `http://127.0.0.1:${(small.server.address() as AddressInfo).port}`
   try {

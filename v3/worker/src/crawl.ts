@@ -415,10 +415,12 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
       throw new WorkerError('task-exists', 'A spool for this task id already exists. Task ids are used once.')
     })
     spooled = true
-    // Count what earlier tasks left behind, then hold this task's share of the budget.
-    await budget.refresh().catch(() => undefined)
+    // Hold this task's share of the budget first, so a measurement that is already
+    // running is repeated without this task's directory in it; then count what earlier
+    // tasks left behind.
     const held = budget.open(id)
     lease = held
+    await budget.refresh().catch(() => undefined)
     context = await openContext(config, { profile: task.profile, pins, scratchDir: spool.scratchDir(id), headless: config.headless })
     signal.addEventListener('abort', () => void context?.close().catch(() => undefined), { once: true })
     await installGuard(context, allHosts, config.fixtureOrigin, (host) => emit({ type: 'blocked-request', taskId: id, finalUrlHost: host }))

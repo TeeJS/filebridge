@@ -1,7 +1,7 @@
 // Spool budget tests. No browser and no disk: sizes, free space and time are supplied.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { POLL_MS, SpoolBudget, SpoolFull, floorBytes } from './budget.js'
+import { POLL_MS, SpoolBudget, SpoolFull, cacheBytes, floorBytes } from './budget.js'
 import type { Config } from './config.js'
 
 const MB = 1024 ** 2
@@ -232,30 +232,96 @@ test('waiting stops promptly when the task is cancelled', async () => {
   assert.equal(await w.budget.remaining(), 5 * MB, 'nothing leaked')
 })
 
-test('a task that ends while finished spools are being measured is counted once', async () => {
-  const w = world()
-  let release: (bytes: number) => void = () => undefined
-  const slow = new SpoolBudget({
+/** A budget whose measurements finish only when the test says so. */
+function slowBudget(): { budget: SpoolBudget; scans: { live: string[]; finish: (bytes: number) => void }[]; settle: () => Promise<void> } {
+  const scans: { live: string[]; finish: (bytes: number) => void }[] = []
+  const budget = new SpoolBudget({
     limitBytes: 100 * MB,
     reserveBytes: 0,
     floorBytes: MB,
     cacheBytes: 0,
-    // The scan was told the task is live, so it leaves that task's directory out.
-    measure: () => new Promise<number>((resolve) => (release = resolve)),
-    freeBytes: () => Promise.resolve(w.free),
+    measure: (live) => new Promise<number>((finish) => scans.push({ live: [...live].sort(), finish })),
+    freeBytes: () => Promise.resolve(1000 * MB),
   })
-  const lease = slow.open('a')
+  // Lets the budget react to a finished scan before the test goes on.
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+  return { budget, scans, settle }
+}
+
+test('a task that ends during a measurement is counted once and the scan is repeated', async () => {
+  const { budget, scans, settle } = slowBudget()
+  const lease = budget.open('a')
   lease.commit(30 * MB)
-  const measuring = slow.refresh()
+  const measuring = budget.refresh()
+  assert.deepEqual(scans[0]?.live, ['a'], 'the scan leaves the live task out')
   lease.close()
-  release(10 * MB)
+  scans[0]?.finish(10 * MB)
+  await settle()
+  // Between the passes the closed task's bytes are held on top of what the scan saw.
+  assert.equal(await budget.remaining(), 60 * MB)
+  assert.equal(scans.length, 2, 'something changed, so the scan runs again')
+  assert.deepEqual(scans[1]?.live, [])
+  scans[1]?.finish(40 * MB)
   await measuring
-  assert.equal(await slow.remaining(), 60 * MB)
-  // The next measurement sees the closed task's directory itself.
-  const again = slow.refresh()
-  release(40 * MB)
-  await again
-  assert.equal(await slow.remaining(), 60 * MB)
+  assert.equal(await budget.remaining(), 60 * MB)
+})
+
+test('a task that opens during a measurement is not left counted twice', async () => {
+  const { budget, scans, settle } = slowBudget()
+  const measuring = budget.refresh()
+  const lease = budget.open('b')
+  lease.commit(20 * MB)
+  // The first scan did not know the task and counted its directory too.
+  scans[0]?.finish(25 * MB)
+  await settle()
+  assert.equal(await budget.remaining(), 55 * MB, 'meanwhile the figure errs on the full side')
+  assert.deepEqual(scans[1]?.live, ['b'])
+  scans[1]?.finish(5 * MB)
+  await measuring
+  assert.equal(await budget.remaining(), 75 * MB)
+})
+
+test('bytes released during a measurement are settled by the repeated scan', async () => {
+  const { budget, scans, settle } = slowBudget()
+  const first = budget.refresh()
+  scans[0]?.finish(50 * MB)
+  await first
+  const measuring = budget.refresh()
+  budget.released('gone', 30 * MB)
+  // This scan had already read the files that were then removed.
+  scans[1]?.finish(50 * MB)
+  await settle()
+  assert.equal(await budget.remaining(), 50 * MB, 'the credit is not trusted until it is measured')
+  scans[2]?.finish(20 * MB)
+  await measuring
+  assert.equal(await budget.remaining(), 80 * MB)
+})
+
+test('callers during a measurement share it, and a disturbed scan stops after three passes', async () => {
+  const { budget, scans, settle } = slowBudget()
+  const one = budget.refresh()
+  const two = budget.refresh()
+  assert.equal(one, two)
+  for (let pass = 0; pass < 3; pass += 1) {
+    budget.released('x', MB)
+    scans[pass]?.finish(10 * MB)
+    await settle()
+  }
+  await one
+  assert.equal(scans.length, 3)
+  assert.equal(await budget.remaining(), 90 * MB)
+  // A later refresh starts a new measurement.
+  const later = budget.refresh()
+  scans[3]?.finish(0)
+  await later
+  assert.equal(await budget.remaining(), 100 * MB)
+})
+
+test('the cache allowance shrinks with a small spool limit', () => {
+  const config = (max: number): Config => ({ spoolMaxBytes: max, spoolFloorBytes: 0 }) as Config
+  assert.equal(cacheBytes(config(50 * 1024 ** 3)), 256 * MB)
+  assert.equal(cacheBytes(config(0)), 256 * MB)
+  assert.equal(cacheBytes(config(160_000)), 20_000)
 })
 
 test('the default start floor is the smaller of 64 MiB and an eighth of the limit', () => {

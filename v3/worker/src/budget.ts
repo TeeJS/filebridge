@@ -10,8 +10,18 @@
 import type { Config } from './config.js'
 import type { Spool } from './spool.js'
 
-/** The browser's HTTP cache is capped at this size and counted in full for every live task. */
+/** The most the browser's HTTP cache may take. Counted in full for every live task. */
 export const CACHE_BYTES = 256 * 1024 ** 2
+
+/**
+ * The browser cache cap for this configuration, also the allowance the budget counts
+ * per live task: 256 MiB, or an eighth of the spool limit when that is smaller, so a
+ * small spool is not used up by the allowance alone.
+ */
+export function cacheBytes(config: Config): number {
+  if (config.spoolMaxBytes <= 0) return CACHE_BYTES
+  return Math.min(CACHE_BYTES, Math.floor(config.spoolMaxBytes / 8))
+}
 const DEFAULT_FLOOR_BYTES = 64 * 1024 ** 2
 /** How often a waiting task or a download guard looks again. */
 export const POLL_MS = 250
@@ -90,29 +100,44 @@ export class SpoolBudget {
     return new Promise((resolve) => setTimeout(resolve, ms))
   }
 
-  /** Measures the finished spools again. Call after a sweep and after deleting a task. */
+  /** Staged bytes of tasks that closed while a measurement was running. */
+  private readonly closedBytes = new Map<string, number>()
+  /** Set when a task opened, closed or released bytes while a measurement was running. */
+  private changed = false
+
+  /**
+   * Measures the finished spools again. Call after a sweep and after deleting a task.
+   *
+   * Only one measurement runs at a time, and a caller that arrives meanwhile waits for
+   * the same one. A scan of the disk takes time, and tasks may open, close or release
+   * bytes while it runs. The scan leaves out the tasks that were live when it began,
+   * so: a task that closed meanwhile has its staged bytes added (exact); a task that
+   * opened meanwhile may also have been scanned, and bytes released from a finished
+   * spool may still have been seen (both count too much, never too little). Whenever
+   * anything changed, the scan is repeated so the figure becomes exact; after three
+   * disturbed passes the last, cautious figure is kept until the next refresh.
+   */
   refresh(): Promise<void> {
-    // One measurement at a time; a caller that arrives meanwhile gets the same result.
     this.measuring ??= (async () => {
       try {
-        // A task that ends during the scan has already added its bytes to `finished`;
-        // remember that so they are not counted twice or lost.
-        const liveBefore = new Set(this.live.keys())
-        const measured = await this.options.measure(liveBefore)
-        let closedMeanwhile = 0
-        for (const id of liveBefore) if (!this.live.has(id)) closedMeanwhile += this.closedBytes.get(id) ?? 0
-        this.finished = measured + closedMeanwhile
-        this.measuredAt = this.now()
+        for (let pass = 0; pass < 3; pass += 1) {
+          this.changed = false
+          this.closedBytes.clear()
+          const measured = await this.options.measure(new Set(this.live.keys()))
+          let closedMeanwhile = 0
+          for (const bytes of this.closedBytes.values()) closedMeanwhile += bytes
+          this.finished = measured + closedMeanwhile
+          this.measuredAt = this.now()
+          if (!this.changed) break
+        }
       } finally {
         this.closedBytes.clear()
+        this.changed = false
         this.measuring = null
       }
     })()
     return this.measuring
   }
-
-  /** Staged bytes of tasks that closed while a measurement was running. */
-  private readonly closedBytes = new Map<string, number>()
 
   private async readFree(): Promise<void> {
     if (this.now() - this.freeAt < POLL_MS) return
@@ -155,6 +180,7 @@ export class SpoolBudget {
    */
   released(taskId: string, bytes: number): void {
     if (!Number.isFinite(bytes) || bytes <= 0) return
+    if (this.measuring) this.changed = true
     const task = this.live.get(taskId)
     if (task) task.staged = Math.max(0, task.staged - bytes)
     else this.finished = Math.max(0, this.finished - bytes)
@@ -165,6 +191,7 @@ export class SpoolBudget {
     if (this.live.has(taskId)) throw new Error('this task already holds a spool lease')
     const task: LiveTask = { staged: 0, inflight: 0 }
     this.live.set(taskId, task)
+    if (this.measuring) this.changed = true
     let closed = false
     return {
       waitForSpace: async (deadline, signal, onWait) => {
@@ -200,7 +227,10 @@ export class SpoolBudget {
         this.live.delete(taskId)
         // The staged files are still on disk; they now belong to the finished total.
         this.finished += task.staged
-        if (this.measuring) this.closedBytes.set(taskId, task.staged)
+        if (this.measuring) {
+          this.closedBytes.set(taskId, task.staged)
+          this.changed = true
+        }
       },
     }
   }
@@ -223,7 +253,7 @@ export function budgetFor(config: Config, spool: Spool): SpoolBudget {
       limitBytes: config.spoolMaxBytes,
       reserveBytes: config.spoolReserveBytes,
       floorBytes: floorBytes(config),
-      cacheBytes: CACHE_BYTES,
+      cacheBytes: cacheBytes(config),
       measure: (live) => spool.ownedBytes(live),
       freeBytes: () => spool.freeBytes(),
     })

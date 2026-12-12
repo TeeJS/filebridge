@@ -2,7 +2,7 @@
 import path from 'node:path'
 import { chromium } from 'playwright'
 import type { BrowserContext, Download, Page } from 'playwright'
-import { CACHE_BYTES } from './budget.js'
+import { cacheBytes } from './budget.js'
 import type { Config } from './config.js'
 import { hostAllowed, resolverRules, urlProblem } from './net.js'
 import type { Pins } from './net.js'
@@ -34,7 +34,7 @@ export async function openContext(config: Config, options: OpenOptions): Promise
       // Cookies and sign-in state stay in the profile; the HTTP cache does not.
       `--disk-cache-dir=${path.join(options.scratchDir, 'cache')}`,
       // The cache shares the spool's disk; the budget counts this much for every live task.
-      `--disk-cache-size=${CACHE_BYTES}`,
+      `--disk-cache-size=${cacheBytes(config)}`,
       // Keep every connection on paths the resolver rules and the route guard cover.
       '--disable-quic',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
