@@ -8,7 +8,8 @@ export interface Rule {
   hosts: string[]
   auth: { loginUrl: string; signedInSelector: string; loggedOutUrlIncludes: string[]; hosts: string[] }
   listing: { itemSelector: string; collectionSelector?: string; collectionItemSelector?: string; maxScrolls?: number }
-  item: { nameSelector?: string; prepare: Locator[]; download: Locator; downloadRows?: string }
+  // dateSelector: element on the item page whose datetime attribute or text gives the issue date.
+  item: { nameSelector?: string; dateSelector?: string; prepare: Locator[]; download: Locator; downloadRows?: string }
   pathPattern: string
   downloadHosts: string[]
 }
@@ -36,6 +37,8 @@ export interface WorkerEvent {
   name?: string
   phase?: string
   relativeFolder?: string
+  // On item and item-start: the date used for relativeFolder when it came from the item page.
+  issueDate?: string
   filename?: string
   relativeStagedPath?: string
   bytes?: number

@@ -21,6 +21,8 @@ import { TASK_ID, asLogin, asTask, loginIssues, ruleIssues, taskIssues } from '.
 
 const BODY_LIMIT = 1024 * 1024
 const HEARTBEAT_MS = 15_000
+// The quota never removes a spool this recent: the engine may still be reading it.
+const SPOOL_GRACE_MS = 60 * 60_000
 
 const VIEWER = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>FileBridge sign-in</title>
@@ -123,6 +125,12 @@ export function createWorker(config: Config): Worker {
     const issues = taskIssues(body, config.fixtureOrigin)
     if (issues.length > 0) throw new HttpError(400, 'validation', 'The task is not valid.', issues)
     const task = asTask(body)
+    if (tasks.has(task.taskId)) throw new HttpError(409, 'task_running', 'This task is already running.')
+    // Clear abandoned spools first; refuse rather than fill the disk.
+    const usage = await spool.sweep({ ttlMs: config.spoolTtlMs, maxBytes: config.spoolMaxBytes, graceMs: SPOOL_GRACE_MS, live: new Set(tasks.keys()) })
+    if (config.spoolMaxBytes > 0 && usage.bytes > config.spoolMaxBytes) {
+      throw new HttpError(507, 'spool_full', 'The download spool is full. Finish or delete earlier tasks first.')
+    }
     if (tasks.has(task.taskId)) throw new HttpError(409, 'task_running', 'This task is already running.')
 
     const controller = new AbortController()

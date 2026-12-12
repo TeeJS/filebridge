@@ -100,3 +100,31 @@ export function resolveFolder(pattern: string, values: PathValues): string {
   if (segments.length === 0) throw new Error('The resolved folder is empty.')
   return segments.join('/')
 }
+
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+
+function validDate(year: number, month: number, day: number): string | null {
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1) return null
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  if (day > days) return null
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+/**
+ * Reads an issue date from site text or a datetime attribute. Accepts YYYY-MM-DD,
+ * YYYY-MM and English month names with a four-digit year ("December 2026",
+ * "Dec 5, 2026", "5 December 2026"). A month with no day means the first.
+ * Returns null for anything else, including ambiguous numeric dates such as 5/12/2026.
+ */
+export function parseIssueDate(raw: string): string | null {
+  const text = raw.replace(/\s+/g, ' ').trim().slice(0, 200)
+  const iso = /(?<!\d)(\d{4})-(\d{2})(?:-(\d{2}))?(?!\d)/.exec(text)
+  if (iso) return validDate(Number(iso[1]), Number(iso[2]), iso[3] === undefined ? 1 : Number(iso[3]))
+  const named = /(?:(?<!\d)(\d{1,2})(?:st|nd|rd|th)?\s+)?(?<![A-Za-z])([A-Za-z]{3,9})\.?(?:\s+(\d{1,2})(?:st|nd|rd|th)?)?,?\s+(\d{4})(?!\d)/.exec(text)
+  if (!named) return null
+  const word = (named[2] ?? '').toLowerCase()
+  const month = MONTH_NAMES.findIndex((name) => name.startsWith(word))
+  if (month < 0) return null
+  const day = named[1] ?? named[3]
+  return validDate(Number(named[4]), month + 1, day === undefined ? 1 : Number(day))
+}

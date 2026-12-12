@@ -102,6 +102,7 @@ export function ruleIssues(definition: unknown, fixture: URL | null): Issue[] {
     issues.push({ path: 'item', message: 'item is required.' })
   } else {
     optionalSelector(item.nameSelector, 'item.nameSelector', issues)
+    optionalSelector(item.dateSelector, 'item.dateSelector', issues)
     optionalSelector(item.downloadRows, 'item.downloadRows', issues)
     if (!Array.isArray(item.prepare) || item.prepare.length > 10) {
       issues.push({ path: 'item.prepare', message: 'prepare is a list of at most 10 locators (may be empty).' })

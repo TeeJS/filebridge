@@ -15,6 +15,18 @@ export interface Config {
   /** X display and local RFB port used for interactive sign-in. */
   display: string
   vncPort: number
+  /** A finished task's spool is removed after this long; 0 keeps it until the engine deletes it. */
+  spoolTtlMs: number
+  /** Total spool size above which the oldest finished spools are removed and new tasks refused; 0 is no limit. */
+  spoolMaxBytes: number
+}
+
+function wholeNumber(env: Env, name: string, fallback: number): number {
+  const raw = env[name]
+  if (raw === undefined || raw === '') return fallback
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${name} must be a whole number of 0 or more`)
+  return value
 }
 
 type Env = Record<string, string | undefined>
@@ -65,5 +77,7 @@ export function loadConfig(env: Env = process.env): Config {
     headless: env.FILEBRIDGE_WORKER_HEADED !== '1',
     display: env.FILEBRIDGE_WORKER_DISPLAY ?? ':99',
     vncPort,
+    spoolTtlMs: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_TTL_HOURS', 72) * 3_600_000,
+    spoolMaxBytes: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_MAX_BYTES', 50 * 1024 ** 3),
   }
 }
