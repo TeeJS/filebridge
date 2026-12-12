@@ -113,7 +113,8 @@ function buildDraft(): JobDraft {
     allowedHosts: splitLines(form.allowedHosts),
     schedule,
     compare: { ...form.compare },
-    subfolderFromSource: form.subfolderFromSource,
+    // Drive only; the control is hidden for a web job, so a value left over from Drive is not sent.
+    subfolderFromSource: form.provider === 'drive' && form.subfolderFromSource,
     include: splitLines(form.include),
     exclude: splitLines(form.exclude),
   }
@@ -394,7 +395,10 @@ onMounted(async () => {
             class="error"
           >{{ fields.issueMonth }}</span>
         </div>
-        <label class="check">
+        <label
+          v-if="form.provider === 'drive'"
+          class="check"
+        >
           <input
             v-model="form.subfolderFromSource"
             type="checkbox"
@@ -561,7 +565,17 @@ onMounted(async () => {
             >{{ fields.exclude }}</span>
           </div>
         </div>
-        <div class="field">
+        <p
+          v-if="form.provider === 'web'"
+          class="sub"
+        >
+          A web job downloads each item once. An item is remembered only after all of its files are saved. A file
+          that already exists with different content is kept, not replaced, and that item is reported for review.
+        </p>
+        <div
+          v-if="form.provider === 'drive'"
+          class="field"
+        >
           <label for="job-mode">Download</label>
           <select
             id="job-mode"
@@ -577,7 +591,7 @@ onMounted(async () => {
           </select>
         </div>
         <div
-          v-if="form.compare.mode === 'changed'"
+          v-if="form.provider === 'drive' && form.compare.mode === 'changed'"
           class="field"
         >
           <span class="label">A file counts as changed when it differs in</span>
