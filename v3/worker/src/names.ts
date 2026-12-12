@@ -9,9 +9,18 @@ const MAX_SEGMENT = 150
 export const PATH_TOKENS = ['site', 'collection', 'item', 'yyyy', 'mm', 'dd'] as const
 export type PathToken = (typeof PATH_TOKENS)[number]
 
-function clip(text: string, limit: number): string {
-  const points = Array.from(text)
-  return points.length <= limit ? text : points.slice(0, limit).join('')
+/** Common file systems allow 255 bytes per name; the rest is left for recovery suffixes. */
+const MAX_SEGMENT_BYTES = 240
+
+const bytes = (text: string): number => Buffer.byteLength(text, 'utf8')
+
+/** Cuts to a number of code points and then to a number of UTF-8 bytes, never inside a code point. */
+function clip(text: string, limit: number, byteLimit = MAX_SEGMENT_BYTES): string {
+  let points = Array.from(text)
+  if (points.length > limit) points = points.slice(0, limit)
+  let size = bytes(points.join(''))
+  while (size > byteLimit && points.length > 0) size -= bytes(points.pop() ?? '')
+  return points.join('')
 }
 
 /** Turns arbitrary provider text into one portable path segment. Never returns an empty string. */
@@ -30,8 +39,13 @@ export function sanitizeFilename(input: string): string {
   const cleaned = input.normalize('NFC').replace(FORBIDDEN, ' ').replace(/\s+/g, ' ').trim()
   const dot = cleaned.lastIndexOf('.')
   const extension = dot > 0 && cleaned.length - dot <= 12 ? cleaned.slice(dot) : ''
-  if (extension === '' || Array.from(cleaned).length <= MAX_SEGMENT) return sanitizeSegment(cleaned)
-  const stem = clip(cleaned.slice(0, dot), MAX_SEGMENT - Array.from(extension).length).replace(/[. ]+$/, '')
+  const fits = Array.from(cleaned).length <= MAX_SEGMENT && bytes(cleaned) <= MAX_SEGMENT_BYTES
+  if (extension === '' || fits) return sanitizeSegment(cleaned)
+  const stem = clip(
+    cleaned.slice(0, dot),
+    MAX_SEGMENT - Array.from(extension).length,
+    MAX_SEGMENT_BYTES - bytes(extension),
+  ).replace(/[. ]+$/, '')
   return sanitizeSegment((stem === '' ? '_' : stem) + extension)
 }
 

@@ -70,6 +70,7 @@
     { "name": "exactly 240 bytes is kept", "pattern": "{item}", "item": [["日", 80]], "expect": [["日", 80]] },
     { "name": "four-byte characters are cut whole", "pattern": "{item}", "item": [["😀", 100]], "expect": [["😀", 60]] },
     { "name": "the byte cut never splits a character", "pattern": "{item}", "item": ["a", ["日", 80]], "expect": ["a", ["日", 79]] },
+    { "name": "a device-name prefix added to a full-length name is cut again", "pattern": "{item}", "item": ["con.", ["a", 200]], "expect": ["_con.", ["a", 145]] },
     { "name": "two values joined in one segment are cut together", "pattern": "{site} {item}", "site": [["a", 100]], "item": [["b", 100]], "expect": [["a", 100], " ", ["b", 49]] },
     { "name": "each segment is cut on its own", "pattern": "{site}/{item}", "site": [["a", 200]], "item": [["日", 100]], "expect": [["a", 150], "/", ["日", 80]] },
 
