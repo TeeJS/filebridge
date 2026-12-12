@@ -2,6 +2,8 @@
 // this module only lists items, stages verified downloads and reports what happened.
 import type { BrowserContext, Download, Locator as PwLocator, Page } from 'playwright'
 import { DownloadHub, WorkerError, downloadHost, downloadHostAllowed, installGuard, openContext, toWorkerError } from './browser.js'
+import { POLL_MS, SpoolFull, budgetFor } from './budget.js'
+import type { Lease, SpoolBudget } from './budget.js'
 import type { Config } from './config.js'
 import { filenameKey, parseIssueDate, resolveFolder, sanitizeFilename } from './names.js'
 import { pinHosts, urlProblem } from './net.js'
@@ -14,6 +16,8 @@ export interface TaskDeps {
   locks: ProfileLocks
   emit: (event: WorkerEvent) => void
   signal: AbortSignal
+  /** The spool budget shared by all tasks. Left out, the one shared budget for `spool` is used. */
+  budget?: SpoolBudget
 }
 
 interface Found {
@@ -231,40 +235,74 @@ async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
   return all.all()
 }
 
-/** Waits for a started download to finish, bounded by the item deadline, the size limit and cancellation. */
-async function finish(download: Download, deadline: number, task: Task, deps: TaskDeps): Promise<void> {
-  const state: { outcome: 'done' | 'timeout' | 'too-large' | 'cancelled' } = { outcome: 'done' }
-  const watcher = setInterval(() => {
-    if (deps.signal.aborted) state.outcome = 'cancelled'
-    else if (Date.now() > deadline) state.outcome = 'timeout'
-    else {
-      void deps.spool.largestDownload(task.taskId).then((largest) => {
-        if (largest > task.limits.maxFileBytes && state.outcome === 'done') {
-          state.outcome = 'too-large'
-          void download.cancel().catch(() => undefined)
+type Outcome = 'done' | 'timeout' | 'too-large' | 'spool-full' | 'cancelled'
+
+/** Looks at the download on disk once and says whether it may go on. */
+async function inspectProgress(task: Task, deps: TaskDeps, lease: Lease, deadline: number): Promise<Outcome> {
+  if (deps.signal.aborted) return 'cancelled'
+  if (Date.now() > deadline) return 'timeout'
+  const [largest, total] = await Promise.all([
+    deps.spool.largestDownload(task.taskId),
+    deps.spool.downloadBytes(task.taskId),
+  ])
+  lease.inflight(total)
+  if (largest > task.limits.maxFileBytes) return 'too-large'
+  if (await lease.over()) return 'spool-full'
+  return 'done'
+}
+
+/**
+ * Waits for a started download to finish, bounded by the item deadline, the size limit,
+ * the spool budget and cancellation. The guard looks every 250 ms and never overlaps
+ * itself; the browser keeps writing between two looks, so a limit can be passed by
+ * that much before the download is cancelled. A last look after the download has
+ * finished catches a file that completed between two looks.
+ */
+async function finish(download: Download, deadline: number, task: Task, deps: TaskDeps, lease: Lease): Promise<void> {
+  const state: { outcome: Outcome; watching: boolean; wake: () => void } = { outcome: 'done', watching: true, wake: () => undefined }
+  const guard = (async (): Promise<void> => {
+    while (state.watching) {
+      const seen = await inspectProgress(task, deps, lease, deadline).catch((): Outcome => 'done')
+      if (!state.watching) return
+      if (seen !== 'done') {
+        state.outcome = seen
+        await download.cancel().catch(() => undefined)
+        return
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, POLL_MS)
+        state.wake = (): void => {
+          clearTimeout(timer)
+          resolve()
         }
       })
-      return
     }
-    void download.cancel().catch(() => undefined)
-  }, 2000)
+  })()
   let failure: string | null
   try {
     failure = await download.failure()
   } finally {
-    clearInterval(watcher)
+    state.watching = false
+    state.wake()
+    await guard.catch(() => undefined)
   }
   if (deps.signal.aborted) throw new Cancelled()
   if (state.outcome === 'timeout') throw new WorkerError('timeout', 'The item took longer than its time limit.')
   if (state.outcome === 'too-large') throw new WorkerError('too-large', 'A file is larger than the size limit.')
+  if (state.outcome === 'spool-full') throw new SpoolFull()
   if (failure !== null) throw new WorkerError('download-failed', 'The site did not deliver the complete file.')
+  const last = await inspectProgress(task, deps, lease, Number.POSITIVE_INFINITY)
+  if (last === 'cancelled') throw new Cancelled()
+  if (last === 'too-large') throw new WorkerError('too-large', 'A file is larger than the size limit.')
+  if (last === 'spool-full') throw new SpoolFull()
 }
 
 /** Downloads every file of one item. On any failure the item's staged files are removed. */
-async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, index: number, deps: TaskDeps): Promise<string[]> {
+async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, index: number, deps: TaskDeps, lease: Lease): Promise<string[]> {
   const { spool, config, emit } = deps
   const deadline = Date.now() + task.limits.itemMaxMs
-  const staged: string[] = []
+  /** Staged file ids of this item and the bytes the budget holds for each. */
+  const staged = new Map<string, number>()
   const names = new Map<string, string>()
   try {
     for (const step of task.rule.item.prepare) {
@@ -276,6 +314,11 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
     if (controls.length === 0) throw new WorkerError('download-control-missing', 'No download control was found for this item.')
 
     for (const [position, control] of controls.entries()) {
+      check(deps.signal)
+      // Never start a file the spool has no room for; wait for the engine to free some.
+      await lease.waitForSpace(deadline, deps.signal, () =>
+        emit({ type: 'phase', taskId: task.taskId, phase: 'waiting-for-space', itemId: item.itemId }),
+      )
       check(deps.signal)
       const pending = hub.next(task.limits.downloadStartMs)
       // Avoid an unhandled rejection if the click itself throws first.
@@ -289,7 +332,7 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
           await download.cancel().catch(() => undefined)
           throw new WorkerError('download-host', 'The file is served from a host that is not allowed for downloads.')
         }
-        await finish(download, deadline, task, deps)
+        await finish(download, deadline, task, deps, lease)
 
         const filename = sanitizeFilename(download.suggestedFilename())
         const key = filenameKey(filename)
@@ -297,9 +340,18 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
 
         const fileId = spool.fileId(index, position + 1)
         const target = spool.filePath(task.taskId, fileId)
-        await download.saveAs(target)
-        staged.push(fileId)
+        // Give the browser's own file its staged name instead of copying it, so the
+        // file never takes its size twice. Where that is not possible the item fails.
+        const artifact = await download.path()
+        await spool.adopt(task.taskId, artifact, fileId).catch(() => {
+          throw new WorkerError('transfer-unsupported', 'The finished download could not be moved into the spool without copying it.')
+        })
+        staged.set(fileId, 0)
+        // Drop the browser's name now; the staged file is then the only one.
+        await download.delete()
         const inspected = await inspectFile(target)
+        lease.commit(inspected.bytes)
+        staged.set(fileId, inspected.bytes)
         if (inspected.bytes > task.limits.maxFileBytes) throw new WorkerError('too-large', 'A file is larger than the size limit.')
         if (inspected.looksLikeHtml) throw new WorkerError('html-response', 'The site sent a web page instead of the file.')
         names.set(key, filename)
@@ -316,12 +368,18 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
       } finally {
         hub.done(download)
         await download.delete().catch(() => undefined)
+        // Whatever was in progress is now either staged and counted, or gone.
+        lease.inflight(0)
       }
     }
     return [...names.values()]
   } catch (err) {
     await hub.cancelAll()
-    for (const fileId of staged) await spool.removeFile(task.taskId, fileId).catch(() => undefined)
+    for (const [fileId, bytes] of staged) {
+      await spool.removeFile(task.taskId, fileId).catch(() => undefined)
+      lease.drop(bytes)
+    }
+    lease.inflight(0)
     throw err
   }
 }
@@ -330,6 +388,8 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
 export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
   const { config, spool, locks, emit, signal } = deps
   const id = task.taskId
+  const budget = deps.budget ?? budgetFor(config, spool)
+  let lease: Lease | null = null
   let context: BrowserContext | null = null
   let spooled = false
   let stopped = false
@@ -355,6 +415,10 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
       throw new WorkerError('task-exists', 'A spool for this task id already exists. Task ids are used once.')
     })
     spooled = true
+    // Count what earlier tasks left behind, then hold this task's share of the budget.
+    await budget.refresh().catch(() => undefined)
+    const held = budget.open(id)
+    lease = held
     context = await openContext(config, { profile: task.profile, pins, scratchDir: spool.scratchDir(id), headless: config.headless })
     signal.addEventListener('abort', () => void context?.close().catch(() => undefined), { once: true })
     await installGuard(context, allHosts, config.fixtureOrigin, (host) => emit({ type: 'blocked-request', taskId: id, finalUrlHost: host }))
@@ -403,11 +467,16 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
         }
         emit({ type: 'item-start', ...common })
         emit({ type: 'phase', taskId: id, phase: 'downloading', itemId: item.itemId })
-        const files = await fetchItem(page, hub, task, item, index, deps)
+        const files = await fetchItem(page, hub, task, item, index, deps, held)
         emit({ type: 'item-done', ...common, ok: true, files })
         failures = 0
       } catch (err) {
         if (err instanceof Cancelled || err instanceof NeedsLogin || signal.aborted) throw err
+        if (err instanceof SpoolFull) {
+          // Later items would fail the same way. Stop; this item and the rest stay unseen.
+          emit({ type: 'item-done', taskId: id, itemId: item.itemId, ok: false, errorKind: 'spool-full', error: 'The download spool is full; this item was not downloaded.' })
+          throw new WorkerError('spool_full', 'The download spool is full. Items already reported were kept; the rest were not downloaded.')
+        }
         const failure = toWorkerError(err, 'item-failed')
         emit({ type: 'item-done', taskId: id, itemId: item.itemId, ok: false, errorKind: failure.kind, error: failure.message })
         failures += 1
@@ -434,6 +503,8 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     if (spooled) await spool.removeScratch(id).catch(() => undefined)
     // A preview never leaves files behind; a crawl's spool stays until the engine deletes the task.
     if (spooled && task.kind === 'preview') await spool.removeTask(id).catch(() => undefined)
+    // The scratch space is gone; staged files stay counted until the spool is deleted.
+    lease?.close()
     locks.release(task.profile, id)
     emit({
       type: 'end',

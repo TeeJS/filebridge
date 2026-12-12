@@ -2,7 +2,7 @@
 // supply a path. The engine mounts this directory read-only and re-checks each file.
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, open, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, open, readFile, readdir, rm, rmdir, statfs, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { TASK_ID } from './validate.js'
 
@@ -206,9 +206,113 @@ export class Spool {
     return { removed, bytes }
   }
 
+  /** Bytes held by owned task directories other than the live ones. For the spool budget. */
+  async ownedBytes(live: ReadonlySet<string>): Promise<number> {
+    let names: string[]
+    try {
+      names = await readdir(this.root)
+    } catch {
+      return 0
+    }
+    let total = 0
+    for (const name of names) {
+      if (!TASK_ID.test(name) || live.has(name)) continue
+      if (!(await this.owned(name))) continue
+      total += await treeBytes(path.join(this.root, name))
+    }
+    return total
+  }
+
+  /** Free bytes on the spool's file system that an unprivileged process may use. */
+  async freeBytes(): Promise<number> {
+    const info = await statfs(this.root)
+    return info.bavail * info.bsize
+  }
+
+  /**
+   * Makes a finished browser download a staged file without copying it. The download
+   * must be a regular file directly inside this task's downloads directory with no
+   * other name. It gets a second name at the staged path through a hard link, which
+   * fails rather than replace anything already there. The caller then deletes the
+   * browser's own name. There is no fallback: where hard links are not available the
+   * file is not staged.
+   */
+  async adopt(taskId: string, artifactPath: string, fileId: string): Promise<void> {
+    const target = this.filePath(taskId, fileId)
+    const source = path.resolve(artifactPath)
+    if (path.dirname(source) !== path.resolve(this.downloadsDir(taskId))) {
+      throw new Error('the download is not in this task\'s downloads directory')
+    }
+    const before = await lstat(source, { bigint: true })
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) {
+      throw new Error('the download is not a plain file with a single name')
+    }
+    await link(source, target)
+    try {
+      const [from, to] = await Promise.all([lstat(source, { bigint: true }), lstat(target, { bigint: true })])
+      const same = to.isFile() && !to.isSymbolicLink() && to.dev === from.dev && to.ino === from.ino
+      if (!same || to.nlink !== 2n || to.size !== before.size) throw new Error('the staged file is not the download that was checked')
+      await chmod(target, 0o640)
+    } catch (err) {
+      await rm(target, { force: true }).catch(() => undefined)
+      throw err
+    }
+  }
+
+  /** Size of one staged file, or 0 when it is not there. */
+  async fileBytes(taskId: string, fileId: string): Promise<number> {
+    const info = await lstat(this.filePath(taskId, fileId)).catch(() => null)
+    return info && info.isFile() ? info.size : 0
+  }
+
+  /**
+   * Removes the staged files of one item and returns the bytes freed. Only regular
+   * files named for that item, in a task directory this worker owns, are removed;
+   * links and anything else are left. A missing task or item frees nothing.
+   * This does not know whether the item is complete: call it only for an item whose
+   * item-done event has been sent and whose files are no longer being read.
+   */
+  async removeItem(taskId: string, itemIndex: number): Promise<number> {
+    if (!Number.isInteger(itemIndex) || itemIndex < 1 || itemIndex > 9999) throw new Error('invalid item index')
+    if (!(await this.owned(taskId))) return 0
+    const dir = this.taskDir(taskId)
+    const prefix = `i${String(itemIndex).padStart(4, '0')}-f`
+    let freed = 0
+    for (const name of await readdir(dir)) {
+      if (!name.startsWith(prefix) || !FILE_ID.test(name)) continue
+      const entry = path.join(dir, name)
+      const info = await lstat(entry).catch(() => null)
+      if (!info || !info.isFile() || info.isSymbolicLink()) continue
+      await rm(entry, { force: true })
+      freed += info.size
+    }
+    return freed
+  }
+
   /** Where the browser writes in-progress downloads. */
   downloadsDir(taskId: string): string {
     return path.join(this.scratchDir(taskId), 'downloads')
+  }
+
+  /** Bytes of all in-progress downloads of a task, for the budget guard. */
+  async downloadBytes(taskId: string): Promise<number> {
+    let total = 0
+    let names: string[]
+    const dir = this.downloadsDir(taskId)
+    try {
+      names = await readdir(dir)
+    } catch {
+      return 0
+    }
+    for (const name of names) {
+      try {
+        const info = await lstat(path.join(dir, name))
+        if (info.isFile()) total += info.size
+      } catch {
+        // The browser may remove a file between the listing and the stat.
+      }
+    }
+    return total
   }
 
   /** Largest in-progress download, for the size guard. */

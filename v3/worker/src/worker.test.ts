@@ -2,13 +2,14 @@
 // worker's own behaviour only; they are not evidence about any real provider.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { openContext } from './browser.js'
+import { CACHE_BYTES } from './budget.js'
 import type { Config } from './config.js'
 import { startFixtureSite } from './fixture-site.js'
 import type { FixtureSite } from './fixture-site.js'
@@ -110,6 +111,9 @@ before(async () => {
     vncPort: 5901,
     spoolTtlMs: 0,
     spoolMaxBytes: 0,
+    // The suite must not depend on how full the test machine's disk is.
+    spoolReserveBytes: 0,
+    spoolFloorBytes: 1,
   }
   worker = createWorker(config)
   await new Promise<void>((resolve) => worker.server.listen(0, '127.0.0.1', resolve))
@@ -193,7 +197,10 @@ test('crawl stages every file with a matching size and hash, then reports the it
     assert.equal(bytes.length, event.bytes)
     assert.equal(createHash('sha256').update(bytes).digest('hex'), event.sha256)
     assert.ok(String(event.relativeStagedPath).startsWith(`${t.taskId}/`))
+    // The browser's download was given this name, not copied, and its own name is gone.
+    assert.equal(lstatSync(file).nlink, 1)
   }
+  assert.equal(existsSync(path.join(config.stagingDir, t.taskId, 'scratch')), false, 'scratch space is removed at the end')
   const done = ofType(events, 'item-done')
   assert.equal(done.length, 1)
   assert.equal(done[0]?.ok, true)
@@ -345,6 +352,48 @@ test('the issue date on an item page sets the folder and is reported', async () 
   // No date element on this page: the run date is used and no issue date is claimed.
   assert.equal(items[1]?.issueDate, undefined)
   assert.equal(items[1]?.relativeFolder, 'Fixture Site/2026-12/Beta')
+})
+
+test('a file that does not fit the spool budget stops the task as spool_full and keeps earlier items', async () => {
+  // Room for the browser cache allowance and a little more: the 4-byte item fits, the 200 kB one does not.
+  const staging = path.join(root, 'staging-small')
+  const small = createWorker({ ...config, stagingDir: staging, spoolMaxBytes: CACHE_BYTES + 100_000, spoolFloorBytes: 1 })
+  await new Promise<void>((resolve) => small.server.listen(0, '127.0.0.1', resolve))
+  const smallBase = `http://127.0.0.1:${(small.server.address() as AddressInfo).port}`
+  try {
+    // In listing order: beta, then big, then offhost, which must never be started.
+    const t = task({ itemIds: ['/projects/beta', '/projects/big', '/projects/offhost'], limits: { ...task().limits, maxFileBytes: 1_000_000 } })
+    const response = await fetch(`${smallBase}/v1/tasks`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(t),
+    })
+    assert.equal(response.status, 200)
+    const events = (await response.text())
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => JSON.parse(line) as WorkerEvent)
+    const done = ofType(events, 'item-done')
+    const byId = (itemId: string): WorkerEvent | undefined => done.find((event) => event.itemId === itemId)
+    assert.equal(byId('/projects/beta')?.ok, true)
+    assert.equal(byId('/projects/big')?.ok, false)
+    assert.equal(byId('/projects/big')?.errorKind, 'spool-full')
+    const last = end(events)
+    assert.equal(last.ok, false)
+    assert.equal(last.stopped, true)
+    assert.equal(last.errorKind, 'spool_full')
+    // Nothing was started after the spool filled.
+    const started = ofType(events, 'item-start').map((event) => event.itemId)
+    assert.equal(started[started.length - 1], '/projects/big')
+    // The earlier item's file is still staged; the one that did not fit left nothing behind.
+    const dir = path.join(staging, t.taskId)
+    const staged = readdirSync(dir).filter((name) => name.startsWith('i'))
+    assert.equal(staged.length, 1)
+    assert.equal(readFileSync(path.join(dir, staged[0] as string), 'utf8'), 'BETA')
+    assert.equal(existsSync(path.join(dir, 'scratch')), false)
+  } finally {
+    await small.close()
+  }
 })
 
 test('the staging directory holds only task-id directories', () => {

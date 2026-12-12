@@ -1,7 +1,7 @@
 // Spool ownership and cleanup tests. They use a temporary directory and no browser.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -180,4 +180,149 @@ test('a symbolic link named like a task is never followed', async (t) => {
 test('a missing spool directory sweeps to nothing', async () => {
   const result = await new Spool(path.join(tmpdir(), 'fb3-spool-missing', id('0'))).sweep({ ttlMs: HOUR, maxBytes: 1, graceMs: 0, live: new Set() })
   assert.deepEqual(result, { removed: [], bytes: 0 })
+})
+
+/** A finished browser download in a prepared task's downloads directory. */
+async function download(spool: Spool, taskId: string, name: string, body: string): Promise<string> {
+  await mkdir(spool.downloadsDir(taskId), { recursive: true })
+  const file = path.join(spool.downloadsDir(taskId), name)
+  await writeFile(file, body)
+  return file
+}
+
+test('adopt gives a download its staged name without a second copy', async () => {
+  await withRoot(async (_root, spool) => {
+    await spool.prepare(id('a'))
+    const source = await download(spool, id('a'), 'guid-1', 'PAYLOAD')
+    await spool.adopt(id('a'), source, 'i0001-f001')
+    const target = spool.filePath(id('a'), 'i0001-f001')
+    const [from, to] = await Promise.all([lstat(source, { bigint: true }), lstat(target, { bigint: true })])
+    assert.equal(to.ino, from.ino, 'one file, two names')
+    assert.equal(to.nlink, 2n)
+    // The browser then deletes its own name; the staged file stays, alone.
+    await rm(source)
+    assert.equal(await readFile(target, 'utf8'), 'PAYLOAD')
+    assert.equal((await lstat(target)).nlink, 1)
+    assert.equal(await spool.fileBytes(id('a'), 'i0001-f001'), 7)
+  })
+})
+
+test('adopt never replaces an existing staged file', async () => {
+  await withRoot(async (_root, spool) => {
+    await spool.prepare(id('a'))
+    const target = spool.filePath(id('a'), 'i0001-f001')
+    await writeFile(target, 'EARLIER')
+    const source = await download(spool, id('a'), 'guid-1', 'NEW')
+    await assert.rejects(spool.adopt(id('a'), source, 'i0001-f001'))
+    assert.equal(await readFile(target, 'utf8'), 'EARLIER')
+    assert.equal(await readFile(source, 'utf8'), 'NEW')
+  })
+})
+
+test('adopt refuses a file outside the task downloads directory', async () => {
+  await withRoot(async (root, spool) => {
+    await spool.prepare(id('a'))
+    await spool.prepare(id('b'))
+    const other = await download(spool, id('b'), 'guid-1', 'OTHER TASK')
+    const scratch = path.join(spool.scratchDir(id('a')), 'loose.bin')
+    await writeFile(scratch, 'SCRATCH')
+    await mkdir(path.join(spool.downloadsDir(id('a')), 'deeper'), { recursive: true })
+    const nested = await download(spool, id('a'), path.join('deeper', 'guid-2'), 'NESTED')
+    const outside = path.join(root, 'outside.bin')
+    await writeFile(outside, 'OUTSIDE')
+    const climbing = path.join(spool.downloadsDir(id('a')), '..', 'loose.bin')
+    for (const source of [other, scratch, nested, outside, climbing]) {
+      await assert.rejects(spool.adopt(id('a'), source, 'i0001-f001'), source)
+    }
+    assert.equal(existsSync(spool.filePath(id('a'), 'i0001-f001')), false)
+  })
+})
+
+test('adopt refuses a file with another name, a directory, a missing file and a link', async (t) => {
+  await withRoot(async (root, spool) => {
+    await spool.prepare(id('a'))
+    const downloads = spool.downloadsDir(id('a'))
+    const twice = await download(spool, id('a'), 'guid-1', 'TWICE')
+    await link(twice, path.join(root, 'other-name'))
+    await assert.rejects(spool.adopt(id('a'), twice, 'i0001-f001'))
+    await mkdir(path.join(downloads, 'guid-dir'))
+    await assert.rejects(spool.adopt(id('a'), path.join(downloads, 'guid-dir'), 'i0001-f001'))
+    await assert.rejects(spool.adopt(id('a'), path.join(downloads, 'missing'), 'i0001-f001'))
+    await assert.rejects(spool.adopt(id('a'), await download(spool, id('a'), 'guid-3', 'X'), 'not-a-file-id'))
+    const outside = path.join(root, 'outside.bin')
+    await writeFile(outside, 'OUTSIDE')
+    try {
+      await symlink(outside, path.join(downloads, 'guid-link'), 'file')
+    } catch {
+      t.skip('symbolic links are not permitted here')
+      return
+    }
+    await assert.rejects(spool.adopt(id('a'), path.join(downloads, 'guid-link'), 'i0001-f001'))
+    assert.equal(existsSync(spool.filePath(id('a'), 'i0001-f001')), false)
+    assert.equal(await readFile(outside, 'utf8'), 'OUTSIDE')
+  })
+})
+
+test('removeItem removes only the regular staged files of that item and reports the bytes', async (t) => {
+  await withRoot(async (root, spool) => {
+    await spool.prepare(id('a'))
+    const dir = path.join(root, id('a'))
+    await writeFile(path.join(dir, 'i0001-f001'), Buffer.alloc(100))
+    await writeFile(path.join(dir, 'i0001-f002'), Buffer.alloc(50))
+    await writeFile(path.join(dir, 'i0002-f001'), Buffer.alloc(30))
+    await writeFile(path.join(dir, 'i0001-f001.note'), 'not a staged file')
+    await mkdir(path.join(dir, 'i0001-f003'))
+    assert.equal(await spool.removeItem(id('a'), 1), 150)
+    assert.equal(existsSync(path.join(dir, 'i0001-f001')), false)
+    assert.equal(existsSync(path.join(dir, 'i0001-f002')), false)
+    assert.equal(existsSync(path.join(dir, 'i0002-f001')), true)
+    assert.equal(existsSync(path.join(dir, 'i0001-f001.note')), true)
+    assert.equal(existsSync(path.join(dir, 'i0001-f003')), true)
+    assert.equal(existsSync(path.join(dir, MANIFEST)), true)
+    assert.equal(await spool.removeItem(id('a'), 1), 0, 'a second call frees nothing')
+    assert.equal(await spool.removeItem(id('a'), 7), 0)
+    assert.equal(await spool.removeItem(id('b'), 1), 0, 'an unknown task frees nothing')
+    for (const bad of [0, -1, 1.5, 10_000, Number.NaN]) await assert.rejects(spool.removeItem(id('a'), bad))
+    await assert.rejects(spool.removeItem(`../${id('a')}`, 1))
+
+    const outside = path.join(root, 'outside.bin')
+    await writeFile(outside, 'OUTSIDE')
+    try {
+      await symlink(outside, path.join(dir, 'i0002-f002'), 'file')
+    } catch {
+      t.skip('symbolic links are not permitted here')
+      return
+    }
+    assert.equal(await spool.removeItem(id('a'), 2), 30, 'a link is not counted')
+    assert.equal(await readFile(outside, 'utf8'), 'OUTSIDE', 'a link is not followed')
+  })
+})
+
+test('removeItem leaves a directory without the worker manifest alone', async () => {
+  await withRoot(async (root, spool) => {
+    const dir = await lookalike(root, id('c'), 1)
+    assert.equal(await spool.removeItem(id('c'), 1), 0)
+    assert.equal(existsSync(path.join(dir, 'i0001-f001')), true)
+  })
+})
+
+test('ownedBytes counts owned spools that are not live', async () => {
+  await withRoot(async (root, spool) => {
+    await ownedTask(spool, root, id('a'), 1000, 1)
+    await ownedTask(spool, root, id('b'), 2000, 1)
+    await lookalike(root, id('c'), 1)
+    await writeFile(path.join(root, 'stray.bin'), Buffer.alloc(500))
+    // Each owned task holds its staged file, a one-byte scratch file and its manifest.
+    const manifest = async (name: string): Promise<number> => (await lstat(path.join(root, name, MANIFEST))).size
+    assert.equal(await spool.ownedBytes(new Set()), 3002 + (await manifest(id('a'))) + (await manifest(id('b'))))
+    assert.equal(await spool.ownedBytes(new Set([id('b')])), 1001 + (await manifest(id('a'))))
+    assert.equal(await new Spool(path.join(root, 'missing')).ownedBytes(new Set()), 0)
+  })
+})
+
+test('freeBytes reports the space on the spool file system', async () => {
+  await withRoot(async (_root, spool) => {
+    const free = await spool.freeBytes()
+    assert.ok(Number.isSafeInteger(free) && free > 0)
+  })
 })

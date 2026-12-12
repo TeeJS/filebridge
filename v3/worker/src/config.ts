@@ -19,6 +19,10 @@ export interface Config {
   spoolTtlMs: number
   /** Total spool size above which the oldest finished spools are removed and new tasks refused; 0 is no limit. */
   spoolMaxBytes: number
+  /** Free space on the spool's file system that downloads never use. */
+  spoolReserveBytes: number
+  /** Room required before a file is started; 0 picks the smaller of 64 MiB and an eighth of the limit. */
+  spoolFloorBytes: number
 }
 
 function wholeNumber(env: Env, name: string, fallback: number): number {
@@ -79,5 +83,7 @@ export function loadConfig(env: Env = process.env): Config {
     vncPort,
     spoolTtlMs: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_TTL_HOURS', 72) * 3_600_000,
     spoolMaxBytes: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_MAX_BYTES', 50 * 1024 ** 3),
+    spoolReserveBytes: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES', 2 * 1024 ** 3),
+    spoolFloorBytes: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES', 0),
   }
 }
