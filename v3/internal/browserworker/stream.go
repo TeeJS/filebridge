@@ -29,6 +29,7 @@ const (
 	EndCancelled   = "cancelled"
 	EndNeedsLogin  = "needs-login"
 	EndProfileBusy = "profile-busy"
+	EndSpoolFull   = "spool_full"
 )
 
 var (

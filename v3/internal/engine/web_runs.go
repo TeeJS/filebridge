@@ -44,6 +44,7 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 	staged := []browserworker.Event{}
 	failures := run.PlanErrors
 	completed := map[string]bool{}
+	releaseWarned := false
 	end, streamErr := e.Options.Worker.RunTask(ctx, task, func(event browserworker.Event) error {
 		switch event.Type {
 		case browserworker.EventItemStart:
@@ -86,6 +87,12 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 				// Changed authority, a failed journal or unsafe path stops this stream.
 				return err
 			}
+			if err := e.Options.Worker.ReleaseItem(ctx, task.TaskID, item.ID); err != nil && !releaseWarned {
+				releaseWarned = true
+				if err = e.addWarnings(closing, run.View.ID, []string{"Finished items were saved, but their temporary download spool could not be released yet; it may remain until task cleanup or worker retention."}); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -101,6 +108,9 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 		if err := e.webAccount(closing, plan.Rule.ID, plan.Rule.Name, "needs_login"); err != nil {
 			message = "Could not save account status; sign in again from Accounts."
 		}
+	}
+	if end.ErrorKind == browserworker.EndSpoolFull || browserworker.KindOf(streamErr) == browserworker.KindSpoolFull {
+		state, message = "failed", "The download spool is full; finished items were kept and the rest remain unseen."
 	}
 	if ctx.Err() != nil {
 		state = "cancelled"

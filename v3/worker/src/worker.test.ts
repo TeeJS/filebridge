@@ -354,6 +354,7 @@ test('the issue date on an item page sets the folder and is reported', async () 
 })
 
 test('a file that does not fit the spool budget stops the task as spool_full and keeps earlier items', async () => {
+  await signIn()
   // 210 kB, of which an eighth is the cache allowance. The 200 kB file is under the limit on
   // its own, so it is not refused as too large, but with the allowance it does not fit.
   const staging = path.join(root, 'staging-small')
@@ -375,7 +376,7 @@ test('a file that does not fit the spool budget stops the task as spool_full and
       .map((line) => JSON.parse(line) as WorkerEvent)
     const done = ofType(events, 'item-done')
     const byId = (itemId: string): WorkerEvent | undefined => done.find((event) => event.itemId === itemId)
-    assert.equal(byId('/projects/beta')?.ok, true)
+    assert.equal(byId('/projects/beta')?.ok, true, JSON.stringify(events))
     assert.equal(byId('/projects/big')?.ok, false)
     assert.equal(byId('/projects/big')?.errorKind, 'spool-full')
     const last = end(events)

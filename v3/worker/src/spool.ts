@@ -324,8 +324,8 @@ export class Spool {
    */
   async removeItem(taskId: string, itemIndex: number): Promise<number> {
     if (!Number.isInteger(itemIndex) || itemIndex < 1 || itemIndex > 9999) throw new Error('invalid item index')
-    if (!(await this.owned(taskId))) return 0
     const dir = this.taskDir(taskId)
+    if (!(await this.owned(taskId))) return 0
     const prefix = `i${String(itemIndex).padStart(4, '0')}-f`
     let freed = 0
     for (const name of await readdir(dir)) {

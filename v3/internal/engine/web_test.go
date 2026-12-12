@@ -30,6 +30,10 @@ type webFixture struct {
 	tasks                                   []browserworker.Task
 	spoolMaxBytes                           int64
 	corrupt, failedItem, truncated, changed bool
+	releases                                []string
+	releaseFailure                          bool
+	seenAtRelease                           func() bool
+	releasedBeforeSeen                      bool
 }
 
 func (f *webFixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +50,24 @@ func (f *webFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == "POST" && r.URL.Path == "/v1/rules/validate":
 		jsonReply(browserworker.RuleValidation{Valid: true, Issues: []browserworker.Issue{}})
+		return
+	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/release"):
+		var input struct {
+			ItemID string `json:"itemId"`
+		}
+		if json.NewDecoder(r.Body).Decode(&input) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		f.releases = append(f.releases, input.ItemID)
+		if f.seenAtRelease != nil && !f.seenAtRelease() {
+			f.releasedBeforeSeen = true
+		}
+		if f.releaseFailure {
+			w.WriteHeader(503)
+			return
+		}
+		jsonReply(map[string]bool{"ok": true})
 		return
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/v1/tasks/"):
 		id := strings.TrimPrefix(r.URL.Path, "/v1/tasks/")
@@ -242,8 +264,37 @@ func TestWebFailedStagingAndChangedMetadataNeverPublishOrMarkSeen(t *testing.T) 
 			if rows.Total != 0 {
 				t.Fatal("incomplete item marked seen")
 			}
+			if len(f.releases) != 0 {
+				t.Fatal("failed or unseen item was released")
+			}
 			if _, err := os.Stat(filepath.Join(e.Options.Roots[0].Path, "models")); !os.IsNotExist(err) {
 				t.Fatal("item published before all staging was verified")
+			}
+		})
+	}
+}
+
+func TestWebReleaseOnlyAfterSeenAndReleaseFailureIsWarning(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprint(refused), func(t *testing.T) {
+			e, p, job, f, _ := setupWeb(t)
+			f.releaseFailure = refused
+			f.seenAtRelease = func() bool {
+				rows, err := e.State.Scan(context.Background(), store.Query{Kind: "web_seen", Limit: 10})
+				return err == nil && rows.Total == 1
+			}
+			result := webRun(t, e, p, webPreview(t, e, p, job, "web-release-confirmed"))
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if result.State != "succeeded" || len(f.releases) != 1 || f.releases[0] != "/projects/model" || f.releasedBeforeSeen {
+				t.Fatalf("unsafe release or changed success: %+v %+v", result, f.releases)
+			}
+			cleanupWarning := false
+			for _, warning := range result.Warnings {
+				cleanupWarning = cleanupWarning || strings.Contains(warning, "temporary download spool")
+			}
+			if cleanupWarning != refused {
+				t.Fatal("release warning did not match cleanup failure")
 			}
 		})
 	}

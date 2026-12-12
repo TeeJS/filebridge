@@ -1,7 +1,7 @@
 // Private HTTP surface of the browser worker. Every route needs the bearer token.
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { mkdir, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { connect } from 'node:net'
@@ -11,11 +11,13 @@ import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright'
 import { WebSocketServer } from 'ws'
 import { WorkerError } from './browser.js'
+import { budgetFor } from './budget.js'
 import { loadConfig } from './config.js'
 import type { Config } from './config.js'
 import { runTask } from './crawl.js'
 import { LoginSessions, SESSION_ID, interactiveAvailable, novncDir } from './login.js'
 import type { WorkerEvent } from './protocol.js'
+import { ItemReleases, ReleaseError } from './releases.js'
 import { ProfileLocks, Spool } from './spool.js'
 import { TASK_ID, asLogin, asTask, loginIssues, ruleIssues, taskIssues } from './validate.js'
 
@@ -101,9 +103,12 @@ export interface Worker {
 export function createWorker(config: Config): Worker {
   const expected = digest(config.token)
   const spool = new Spool(config.stagingDir)
+  const budget = budgetFor(config, spool)
+  const releases = new ItemReleases()
   const locks = new ProfileLocks()
   const logins = new LoginSessions(config, locks)
   const tasks = new Map<string, AbortController>()
+  const removeOnFinish = new Set<string>()
   const bridge = new WebSocketServer({ noServer: true })
 
   const authorized = (req: IncomingMessage): boolean => {
@@ -130,16 +135,20 @@ export function createWorker(config: Config): Worker {
     if (config.spoolMaxBytes > 0) task.limits.maxFileBytes = Math.min(task.limits.maxFileBytes, config.spoolMaxBytes)
     if (tasks.has(task.taskId)) throw new HttpError(409, 'task_running', 'This task is already running.')
     // Clear abandoned spools first; refuse rather than fill the disk.
-    const usage = await spool.sweep({ ttlMs: config.spoolTtlMs, maxBytes: config.spoolMaxBytes, graceMs: SPOOL_GRACE_MS, live: new Set(tasks.keys()) })
-    if (config.spoolMaxBytes > 0 && usage.bytes > config.spoolMaxBytes) {
+    await mkdir(config.stagingDir, { recursive: true, mode: 0o750 })
+    await spool.sweep({ ttlMs: config.spoolTtlMs, maxBytes: config.spoolMaxBytes, graceMs: SPOOL_GRACE_MS, live: new Set(tasks.keys()) })
+    await budget.refresh()
+    if (!(await budget.canStart())) {
       throw new HttpError(507, 'spool_full', 'The download spool is full. Finish or delete earlier tasks first.')
     }
     if (tasks.has(task.taskId)) throw new HttpError(409, 'task_running', 'This task is already running.')
 
+    releases.start(task.taskId)
     const controller = new AbortController()
     tasks.set(task.taskId, controller)
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' })
     const emit = (event: WorkerEvent): void => {
+      releases.observe(event)
       if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`)
     }
     const heartbeat = setInterval(() => {
@@ -150,10 +159,20 @@ export function createWorker(config: Config): Worker {
       if (!res.writableEnded) controller.abort()
     })
     try {
-      await runTask(task, { config, spool, locks, emit, signal: controller.signal })
+      await runTask(task, { config, spool, locks, emit, signal: controller.signal, budget })
     } finally {
       clearInterval(heartbeat)
+      releases.observe({ type: 'end', taskId: task.taskId })
       tasks.delete(task.taskId)
+      if (removeOnFinish.delete(task.taskId)) {
+        try {
+          await spool.removeTask(task.taskId)
+          releases.forget(task.taskId)
+          await budget.refresh()
+        } catch {
+          // Preserve unknown entries; later retention may retry owned cleanup.
+        }
+      }
       if (!res.writableEnded) res.end()
     }
   }
@@ -203,11 +222,27 @@ export function createWorker(config: Config): Worker {
         return
       }
       const taskId = parts[2]
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'release' && taskId !== undefined) {
+        if (!TASK_ID.test(taskId)) throw new HttpError(400, 'validation', 'The task id is not valid.')
+        const input = await readJson(req)
+        if (typeof input !== 'object' || input === null || Array.isArray(input) || Object.keys(input).length !== 1 || !('itemId' in input) || typeof input.itemId !== 'string' || !input.itemId.startsWith('/') || Buffer.byteLength(input.itemId) > 2048 || /\p{Cc}/u.test(input.itemId)) {
+          throw new HttpError(400, 'validation', 'Name exactly one completed item identity.')
+        }
+        await releases.release(taskId, input.itemId, (index) => spool.removeItem(taskId, index), (bytes) => budget.released(taskId, bytes))
+        sendJson(res, 200, { ok: true })
+        return
+      }
       if (method === 'DELETE' && parts.length === 3 && taskId !== undefined) {
         if (!TASK_ID.test(taskId)) throw new HttpError(400, 'validation', 'The task id is not valid.')
         const running = tasks.get(taskId)
-        if (running) running.abort()
-        else await spool.removeTask(taskId)
+        if (running) {
+          removeOnFinish.add(taskId)
+          running.abort()
+        } else {
+          await spool.removeTask(taskId)
+          releases.forget(taskId)
+          await budget.refresh()
+        }
         sendJson(res, 200, { ok: true })
         return
       }
@@ -273,6 +308,8 @@ export function createWorker(config: Config): Worker {
       } else if (err instanceof WorkerError) {
         const status = err.kind === 'interactive-unavailable' ? 503 : err.kind === 'display-busy' || err.kind === 'profile-busy' ? 409 : 500
         sendJson(res, status, { error: { code: err.kind, message: err.message } })
+      } else if (err instanceof ReleaseError) {
+        sendJson(res, err.status, { error: { code: 'release_unavailable', message: err.message } })
       } else {
         sendJson(res, 500, { error: { code: 'internal', message: 'The worker hit an unexpected error.' } })
       }

@@ -17,6 +17,7 @@ FILEBRIDGE_PROFILE_DIR and FILEBRIDGE_STAGING_DIR are operator paths, not task f
 | GET /v1/health | `{status:'ok',protocol:1,browserAvailable:boolean,interactiveAvailable:boolean,spoolMaxBytes:number}`; actual checks, no guessed success; zero quota means unlimited |
 | POST /v1/tasks | `Task` -> NDJSON `WorkerEvent`, one object per line; stream heartbeat blank lines allowed. Return initial validation/auth errors as JSON before opening the stream. |
 | DELETE /v1/tasks/{id} | Cancel a live task/close its context, or remove only that finished task's derived spool. `{ok:true}`; idempotent. |
+| POST /v1/tasks/{id}/release | `{itemId:string}` -> `{ok:true}` after item-done ok and engine publication/seen commit. Worker derives its file index from a bounded completion registry. Unknown, unfinished or failed items cannot authorize removal; no caller filename/index is accepted. Repeats are idempotent while the task registry remains. |
 | POST /v1/rules/validate | `{definition:unknown}` -> `{valid:boolean,issues:[{path,message}]}`; no browser execution |
 | POST /v1/login-sessions | `LoginRequest` -> `LoginSession`; user-initiated headed browser, no download acceptance |
 | GET /v1/login-sessions/{id}/status | `{state:'waiting'|'connected'|'expired'|'failed',message?:string}`; connected only after the configured site-origin/probe succeeds |
@@ -37,6 +38,12 @@ Interactive rendering needs Xvfb/x11vnc in Linux Docker. Return a real unavailab
 7. Emit item-done only after every expected file succeeded; the engine verifies all staged files before committing the item. A failed item can leave earlier *committed items* intact. End always states stopped; needs-login/fatal remain distinct from cancellation.
 
 No secret URL/query/header/cookie in events or logs. Error messages have an errorKind and a scrubbed description. Persistent profiles preserve cookies across runs/restart; clear HTTP cache, not sign-in state. Cancel on engine disconnect. Spool cleanup may remove only validated task-owned paths under the configured spool; stale tasks can be retained with bounded TTL/quota, never delete unknown files.
+
+Finished downloads are adopted with an exclusive hard link inside the same owned task spool, followed by removal of Chromium's scratch name and a single-link check before reporting. Unsupported transfer fails closed, without copying or rename-overwrite fallback. A shared worker budget accounts for finished spools, live staged/in-flight bytes and bounded browser cache. File starts wait for room only until the item deadline, and 250 ms measurements stop growing downloads when logical quota or real disk-free reserve is exhausted. A completed-file check catches fast downloads between polls. This is a measured guard with possible transient overshoot, not a hard filesystem quota; use filesystem quotas or a dedicated volume when a hard ceiling is required.
+
+Operator settings: `FILEBRIDGE_WORKER_SPOOL_MAX_BYTES` defaults to 50 GiB (zero removes the logical cap), `FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES` defaults to 2 GiB of real free space, and `FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES` defaults to zero meaning min(64 MiB, quota/8). Browser cache allowance/cap is min(256 MiB, quota/8). Unlimited logical quota retains the 64 MiB floor and 256 MiB cache cap. Admission returns 507 `spool_full` when there is no start budget. Mid-task exhaustion emits failed item `spool-full` and stopped end `spool_full`; completed items remain valid and incomplete items stay unseen.
+
+Only after publishing and committing an item's seen record does Go release its temporary files. A release failure adds a fixed warning and keeps successful publication; final task cleanup and configured retention remain fallback cleanup paths. Live-task DELETE cancels first and removes owned spool after the task finishes, without racing an active download.
 
 ## Tests and real proof
 
