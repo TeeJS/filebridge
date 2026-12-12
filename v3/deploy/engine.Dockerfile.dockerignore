@@ -11,3 +11,6 @@ internal/webui/dist/
 **/*_test.go
 **/.local/
 **/bin/
+**/.env*
+**/*.key
+**/*.token

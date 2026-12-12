@@ -6,7 +6,8 @@
 #   docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml up -d
 #
 # Every bind mount uses create_host_path: false. A missing host directory is an error;
-# Docker must never create an empty directory in place of an unmounted share.
+# Docker must never create a missing bind source. An unmounted share whose
+# mountpoint still exists needs separate destination identity verification.
 
 name: filebridge3
 
@@ -145,7 +146,8 @@ services:
     # No ports. The worker API, the browser debug port and VNC are never published.
 
 networks:
-  # Engine <-> worker only. No route out and no route in from the host network.
+  # Engine <-> worker only, with no external routing. The Docker host remains
+  # inside the trust boundary; this is not isolation from host administration.
   private:
     internal: true
     ipam:
