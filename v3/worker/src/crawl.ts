@@ -1,0 +1,430 @@
+// Runs one preview or crawl task. The engine owns the ledger and the destination;
+// this module only lists items, stages verified downloads and reports what happened.
+import type { BrowserContext, Download, Locator as PwLocator, Page } from 'playwright'
+import { DownloadHub, WorkerError, downloadHost, downloadHostAllowed, installGuard, openContext, toWorkerError } from './browser.js'
+import type { Config } from './config.js'
+import { filenameKey, resolveFolder, sanitizeFilename } from './names.js'
+import { pinHosts, urlProblem } from './net.js'
+import type { Locator, Rule, Task, WorkerEvent } from './protocol.js'
+import { ProfileLocks, Spool, inspectFile } from './spool.js'
+
+export interface TaskDeps {
+  config: Config
+  spool: Spool
+  locks: ProfileLocks
+  emit: (event: WorkerEvent) => void
+  signal: AbortSignal
+}
+
+interface Found {
+  itemId: string
+  url: string
+  linkText: string
+  collection: string
+}
+
+const SIGNED_IN_WAIT_MS = 15_000
+const NAVIGATION_MS = 60_000
+const MAX_CONSECUTIVE_FAILURES = 3
+
+class Cancelled extends Error {}
+class NeedsLogin extends Error {}
+
+function check(signal: AbortSignal): void {
+  if (signal.aborted) throw new Cancelled()
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (ms <= 0 || signal.aborted) {
+      resolve()
+      return
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function locate(scope: Page | PwLocator, locator: Locator): PwLocator {
+  if (locator.by === 'css') return scope.locator(locator.selector)
+  return scope.getByRole(locator.role, locator.exact === undefined ? { name: locator.name } : { name: locator.name, exact: locator.exact })
+}
+
+function loggedOutByUrl(page: Page, rule: Rule): boolean {
+  const current = page.url()
+  return rule.auth.loggedOutUrlIncludes.some((fragment) => current.includes(fragment))
+}
+
+/** Throws NeedsLogin unless the page shows the signed-in marker. */
+async function requireSignedIn(page: Page, rule: Rule): Promise<void> {
+  if (loggedOutByUrl(page, rule)) throw new NeedsLogin()
+  try {
+    await page.locator(rule.auth.signedInSelector).first().waitFor({ state: 'attached', timeout: SIGNED_IN_WAIT_MS })
+  } catch {
+    throw new NeedsLogin()
+  }
+  if (loggedOutByUrl(page, rule)) throw new NeedsLogin()
+}
+
+async function goto(page: Page, url: string): Promise<void> {
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_MS })
+}
+
+/**
+ * Collects links matching a selector while scrolling. Links are accumulated across
+ * scrolls, so a virtual list that drops older nodes does not lose them.
+ */
+async function collectLinks(page: Page, selector: string, maxScrolls: number, signal: AbortSignal): Promise<{ href: string; text: string }[]> {
+  const found = new Map<string, { href: string; text: string }>()
+  let quiet = 0
+  try {
+    await page.locator(selector).first().waitFor({ state: 'attached', timeout: SIGNED_IN_WAIT_MS })
+  } catch {
+    return []
+  }
+  for (let round = 0; round <= maxScrolls; round += 1) {
+    check(signal)
+    const batch = await page.locator(selector).evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        href: node instanceof HTMLAnchorElement ? node.href : (node.getAttribute('href') ?? ''),
+        text: (node.textContent ?? '').trim(),
+      })),
+    )
+    let added = 0
+    for (const link of batch) {
+      if (link.href !== '' && !found.has(link.href)) {
+        found.set(link.href, link)
+        added += 1
+      }
+    }
+    quiet = added === 0 ? quiet + 1 : 0
+    if (quiet >= 2 || round === maxScrolls) break
+    await page.mouse.wheel(0, 2400)
+    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined)
+    await sleep(400, signal)
+  }
+  return [...found.values()]
+}
+
+/** The provider-origin path of a link, or null when it points somewhere else. */
+function identity(href: string, base: URL): { itemId: string; url: string } | null {
+  let url: URL
+  try {
+    url = new URL(href, base)
+  } catch {
+    return null
+  }
+  if (url.origin !== base.origin) return null
+  const itemId = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname
+  return { itemId, url: url.origin + url.pathname }
+}
+
+async function discover(page: Page, task: Task, signal: AbortSignal): Promise<Found[]> {
+  const base = new URL(task.startUrl)
+  const listing = task.rule.listing
+  const maxScrolls = listing.maxScrolls ?? 20
+  const items = new Map<string, Found>()
+
+  const addItems = (links: { href: string; text: string }[], collection: string): void => {
+    for (const link of links) {
+      const id = identity(link.href, base)
+      if (id && id.itemId !== base.pathname && !items.has(id.itemId)) {
+        items.set(id.itemId, { itemId: id.itemId, url: id.url, linkText: link.text, collection })
+      }
+    }
+  }
+
+  if (listing.collectionSelector) {
+    const collections = await collectLinks(page, listing.collectionSelector, maxScrolls, signal)
+    for (const collection of collections) {
+      check(signal)
+      const id = identity(collection.href, base)
+      if (!id) continue
+      await goto(page, id.url)
+      await requireSignedIn(page, task.rule)
+      addItems(await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal), collection.text)
+    }
+  } else {
+    addItems(await collectLinks(page, listing.itemSelector, maxScrolls, signal), '')
+  }
+  return [...items.values()]
+}
+
+function select(found: Found[], task: Task, emit: TaskDeps['emit']): Found[] {
+  let chosen: Found[]
+  if (task.itemIds) {
+    const byId = new Map(found.map((item) => [item.itemId, item]))
+    chosen = []
+    for (const wanted of task.itemIds) {
+      const item = byId.get(wanted)
+      if (item) chosen.push(item)
+      else {
+        emit({
+          type: 'item-done',
+          taskId: task.taskId,
+          itemId: wanted,
+          ok: false,
+          errorKind: 'item-unavailable',
+          error: 'This previewed item is no longer listed by the site.',
+        })
+      }
+    }
+  } else {
+    const seen = new Set(task.seenItemIds)
+    chosen = found.filter((item) => !seen.has(item.itemId))
+  }
+  return chosen.slice(0, task.maxItems)
+}
+
+async function itemName(page: Page, item: Found, rule: Rule): Promise<string> {
+  if (rule.item.nameSelector) {
+    const node = page.locator(rule.item.nameSelector).first()
+    await node.waitFor({ state: 'attached', timeout: SIGNED_IN_WAIT_MS })
+    const text = ((await node.textContent()) ?? '').trim()
+    if (text !== '') return text
+  }
+  if (item.linkText !== '') return item.linkText
+  return decodeURIComponent(item.itemId.split('/').pop() ?? 'item')
+}
+
+function folderFor(task: Task, item: Found, name: string): string {
+  return resolveFolder(task.rule.pathPattern, {
+    site: task.rule.name,
+    collection: item.collection,
+    item: name,
+    date: task.issueDate ?? task.runDate,
+  })
+}
+
+async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
+  if (rule.item.downloadRows) {
+    const rows = page.locator(rule.item.downloadRows)
+    await rows.first().waitFor({ state: 'visible', timeout: SIGNED_IN_WAIT_MS })
+    const controls: PwLocator[] = []
+    for (const row of await rows.all()) {
+      const control = locate(row, rule.item.download)
+      if ((await control.count()) !== 1) {
+        throw new WorkerError('download-control-missing', 'A file row does not have exactly one download control.')
+      }
+      controls.push(control)
+    }
+    return controls
+  }
+  const all = locate(page, rule.item.download)
+  await all.first().waitFor({ state: 'visible', timeout: SIGNED_IN_WAIT_MS })
+  return all.all()
+}
+
+/** Waits for a started download to finish, bounded by the item deadline, the size limit and cancellation. */
+async function finish(download: Download, deadline: number, task: Task, deps: TaskDeps): Promise<void> {
+  const state: { outcome: 'done' | 'timeout' | 'too-large' | 'cancelled' } = { outcome: 'done' }
+  const watcher = setInterval(() => {
+    if (deps.signal.aborted) state.outcome = 'cancelled'
+    else if (Date.now() > deadline) state.outcome = 'timeout'
+    else {
+      void deps.spool.largestDownload(task.taskId).then((largest) => {
+        if (largest > task.limits.maxFileBytes && state.outcome === 'done') {
+          state.outcome = 'too-large'
+          void download.cancel().catch(() => undefined)
+        }
+      })
+      return
+    }
+    void download.cancel().catch(() => undefined)
+  }, 2000)
+  let failure: string | null
+  try {
+    failure = await download.failure()
+  } finally {
+    clearInterval(watcher)
+  }
+  if (deps.signal.aborted) throw new Cancelled()
+  if (state.outcome === 'timeout') throw new WorkerError('timeout', 'The item took longer than its time limit.')
+  if (state.outcome === 'too-large') throw new WorkerError('too-large', 'A file is larger than the size limit.')
+  if (failure !== null) throw new WorkerError('download-failed', 'The site did not deliver the complete file.')
+}
+
+/** Downloads every file of one item. On any failure the item's staged files are removed. */
+async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, index: number, deps: TaskDeps): Promise<string[]> {
+  const { spool, config, emit } = deps
+  const deadline = Date.now() + task.limits.itemMaxMs
+  const staged: string[] = []
+  const names = new Map<string, string>()
+  try {
+    for (const step of task.rule.item.prepare) {
+      const control = locate(page, step).first()
+      await control.waitFor({ state: 'visible', timeout: SIGNED_IN_WAIT_MS })
+      await control.click()
+    }
+    const controls = await downloadControls(page, task.rule)
+    if (controls.length === 0) throw new WorkerError('download-control-missing', 'No download control was found for this item.')
+
+    for (const [position, control] of controls.entries()) {
+      check(deps.signal)
+      const pending = hub.next(task.limits.downloadStartMs)
+      // Avoid an unhandled rejection if the click itself throws first.
+      pending.catch(() => undefined)
+      await control.click()
+      const download = await pending
+      try {
+        if (loggedOutByUrl(page, task.rule)) throw new NeedsLogin()
+        if (!downloadHostAllowed(download, task.allowedHosts.download, config.fixtureOrigin)) {
+          emit({ type: 'blocked-request', taskId: task.taskId, itemId: item.itemId, finalUrlHost: downloadHost(download) })
+          await download.cancel().catch(() => undefined)
+          throw new WorkerError('download-host', 'The file is served from a host that is not allowed for downloads.')
+        }
+        await finish(download, deadline, task, deps)
+
+        const filename = sanitizeFilename(download.suggestedFilename())
+        const key = filenameKey(filename)
+        if (names.has(key)) throw new WorkerError('duplicate-filename', `Two files of this item are both named "${filename}".`)
+
+        const fileId = spool.fileId(index, position + 1)
+        const target = spool.filePath(task.taskId, fileId)
+        await download.saveAs(target)
+        staged.push(fileId)
+        const inspected = await inspectFile(target)
+        if (inspected.bytes > task.limits.maxFileBytes) throw new WorkerError('too-large', 'A file is larger than the size limit.')
+        if (inspected.looksLikeHtml) throw new WorkerError('html-response', 'The site sent a web page instead of the file.')
+        names.set(key, filename)
+        emit({
+          type: 'file-staged',
+          taskId: task.taskId,
+          itemId: item.itemId,
+          filename,
+          relativeStagedPath: spool.relativePath(task.taskId, fileId),
+          bytes: inspected.bytes,
+          sha256: inspected.sha256,
+          finalUrlHost: downloadHost(download),
+        })
+      } finally {
+        hub.done(download)
+        await download.delete().catch(() => undefined)
+      }
+    }
+    return [...names.values()]
+  } catch (err) {
+    await hub.cancelAll()
+    for (const fileId of staged) await spool.removeFile(task.taskId, fileId).catch(() => undefined)
+    throw err
+  }
+}
+
+/** Runs the task and always finishes with exactly one `end` event. */
+export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
+  const { config, spool, locks, emit, signal } = deps
+  const id = task.taskId
+  let context: BrowserContext | null = null
+  let spooled = false
+  let stopped = false
+  let endKind: string | undefined
+  let endMessage: string | undefined
+
+  if (!locks.acquire(task.profile, id)) {
+    emit({ type: 'fatal', taskId: id, errorKind: 'profile-busy', error: 'This browser profile is in use by another task or sign-in.' })
+    emit({ type: 'end', taskId: id, ok: false, stopped: true, errorKind: 'profile-busy' })
+    return
+  }
+
+  try {
+    check(signal)
+    emit({ type: 'phase', taskId: id, phase: 'starting' })
+    const navigateHosts = task.allowedHosts.navigate
+    const allHosts = [...navigateHosts, ...task.allowedHosts.download]
+    const pins = await pinHosts(allHosts, config.fixtureOrigin).catch((err: unknown) => {
+      throw new WorkerError('host-check', err instanceof Error ? err.message : 'host check failed')
+    })
+
+    await spool.prepare(id).catch(() => {
+      throw new WorkerError('task-exists', 'A spool for this task id already exists. Task ids are used once.')
+    })
+    spooled = true
+    context = await openContext(config, { profile: task.profile, pins, scratchDir: spool.scratchDir(id), headless: config.headless })
+    signal.addEventListener('abort', () => void context?.close().catch(() => undefined), { once: true })
+    await installGuard(context, allHosts, config.fixtureOrigin, (host) => emit({ type: 'blocked-request', taskId: id, finalUrlHost: host }))
+    const hub = new DownloadHub(context)
+    const page = context.pages()[0] ?? (await context.newPage())
+
+    emit({ type: 'phase', taskId: id, phase: 'checking sign-in' })
+    await goto(page, task.startUrl)
+    await requireSignedIn(page, task.rule)
+
+    emit({ type: 'phase', taskId: id, phase: 'listing' })
+    const found = await discover(page, task, signal)
+    if (found.length === 0) throw new WorkerError('no-items', 'The site listed no items. The page layout may have changed.')
+    const chosen = select(found, task, emit)
+
+    let failures = 0
+    for (const [position, item] of chosen.entries()) {
+      check(signal)
+      const index = position + 1
+      if (position > 0) await sleep(task.limits.itemDelayMs, signal)
+      check(signal)
+      try {
+        const problem = urlProblem(item.url, navigateHosts, config.fixtureOrigin)
+        if (problem) throw new WorkerError('navigation-host', 'The item address is not allowed.')
+        // A preview only needs the item page when the name comes from it.
+        const visit = task.kind === 'crawl' || task.rule.item.nameSelector !== undefined
+        if (visit) {
+          await goto(page, item.url)
+          await requireSignedIn(page, task.rule)
+        }
+        const name = visit ? await itemName(page, item, task.rule) : item.linkText || decodeURIComponent(item.itemId.split('/').pop() ?? 'item')
+        const relativeFolder = folderFor(task, item, name)
+        const common = { taskId: id, itemId: item.itemId, name, relativeFolder, ...(item.collection ? { collection: item.collection } : {}) }
+
+        if (task.kind === 'preview') {
+          emit({ type: 'item', ...common })
+          continue
+        }
+        emit({ type: 'item-start', ...common })
+        emit({ type: 'phase', taskId: id, phase: 'downloading', itemId: item.itemId })
+        const files = await fetchItem(page, hub, task, item, index, deps)
+        emit({ type: 'item-done', ...common, ok: true, files })
+        failures = 0
+      } catch (err) {
+        if (err instanceof Cancelled || err instanceof NeedsLogin || signal.aborted) throw err
+        const failure = toWorkerError(err, 'item-failed')
+        emit({ type: 'item-done', taskId: id, itemId: item.itemId, ok: false, errorKind: failure.kind, error: failure.message })
+        failures += 1
+        if (failures >= MAX_CONSECUTIVE_FAILURES) {
+          throw new WorkerError('repeated-failures', 'Several items in a row failed, so the run was stopped.')
+        }
+      }
+    }
+  } catch (err) {
+    stopped = true
+    if (err instanceof Cancelled || signal.aborted) {
+      endKind = 'cancelled'
+    } else if (err instanceof NeedsLogin) {
+      endKind = 'needs-login'
+      emit({ type: 'needs-login', taskId: id, errorKind: 'needs-login', error: 'The site sign-in has ended. Sign in again from Accounts.' })
+    } else {
+      const failure = toWorkerError(err, 'fatal')
+      endKind = failure.kind
+      endMessage = failure.message
+      emit({ type: 'fatal', taskId: id, errorKind: failure.kind, error: failure.message })
+    }
+  } finally {
+    await context?.close().catch(() => undefined)
+    if (spooled) await spool.removeScratch(id).catch(() => undefined)
+    // A preview never leaves files behind; a crawl's spool stays until the engine deletes the task.
+    if (spooled && task.kind === 'preview') await spool.removeTask(id).catch(() => undefined)
+    locks.release(task.profile, id)
+    emit({
+      type: 'end',
+      taskId: id,
+      ok: !stopped,
+      stopped,
+      ...(endKind ? { errorKind: endKind } : {}),
+      ...(endMessage ? { error: endMessage } : {}),
+    })
+  }
+}

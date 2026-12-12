@@ -1,0 +1,318 @@
+// End-to-end tests against the local fake site. They need Chromium and prove the
+// worker's own behaviour only; they are not evidence about any real provider.
+import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, before, test } from 'node:test'
+import type { Config } from './config.js'
+import { startFixtureSite } from './fixture-site.js'
+import type { FixtureSite } from './fixture-site.js'
+import type { Rule, Task, WorkerEvent } from './protocol.js'
+import { createWorker } from './server.js'
+import type { Worker } from './server.js'
+
+const TOKEN = randomBytes(24).toString('hex')
+let site: FixtureSite
+let worker: Worker
+let base = ''
+let root = ''
+let config: Config
+
+function taskId(): string {
+  return randomBytes(16).toString('hex')
+}
+
+function rule(): Rule {
+  const host = new URL(site.origin).hostname
+  return {
+    protocol: 1,
+    id: 'fixture-site',
+    name: 'Fixture Site',
+    hosts: [host],
+    auth: { loginUrl: `${site.origin}/login`, signedInSelector: '#account', loggedOutUrlIncludes: ['/login'], hosts: [] },
+    listing: { itemSelector: 'a.item', maxScrolls: 2 },
+    item: { nameSelector: 'h1.title', prepare: [{ by: 'role', role: 'button', name: 'Show files' }], download: { by: 'role', role: 'link', name: 'Download' }, downloadRows: '.file-row' },
+    pathPattern: '{site}/{yyyy}-{mm}/{item}',
+    downloadHosts: [host],
+  }
+}
+
+function task(overrides: Partial<Task> = {}): Task {
+  const host = new URL(site.origin).hostname
+  return {
+    protocol: 1,
+    taskId: taskId(),
+    kind: 'crawl',
+    profile: 'member',
+    startUrl: `${site.origin}/projects`,
+    rule: rule(),
+    allowedHosts: { navigate: [host], download: [host] },
+    seenItemIds: [],
+    maxItems: 10,
+    runDate: '2026-12-11',
+    limits: { downloadStartMs: 4000, itemMaxMs: 20_000, maxFileBytes: 100_000, itemDelayMs: 0 },
+    ...overrides,
+  }
+}
+
+async function call(method: string, route: string, body?: unknown, token = TOKEN): Promise<Response> {
+  return fetch(base + route, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+}
+
+async function run(t: Task): Promise<WorkerEvent[]> {
+  const response = await call('POST', '/v1/tasks', t)
+  assert.equal(response.status, 200)
+  const text = await response.text()
+  return text
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as WorkerEvent)
+}
+
+function ofType(events: WorkerEvent[], type: WorkerEvent['type']): WorkerEvent[] {
+  return events.filter((event) => event.type === type)
+}
+
+function end(events: WorkerEvent[]): WorkerEvent {
+  const ends = ofType(events, 'end')
+  assert.equal(ends.length, 1, 'exactly one end event')
+  assert.equal(events[events.length - 1]?.type, 'end', 'end is last')
+  return ends[0] as WorkerEvent
+}
+
+/** Signs the shared profile in by visiting the fake site's stand-in for a completed login. */
+async function signIn(): Promise<void> {
+  const events = await run(task({ kind: 'preview', startUrl: `${site.origin}/login?auto=1` }))
+  assert.equal(end(events).ok, true, JSON.stringify(events))
+}
+
+before(async () => {
+  site = await startFixtureSite()
+  root = await mkdtemp(path.join(tmpdir(), 'fb3-worker-test-'))
+  config = {
+    host: '127.0.0.1',
+    port: 0,
+    token: TOKEN,
+    profileDir: path.join(root, 'profiles'),
+    stagingDir: path.join(root, 'staging'),
+    fixtureOrigin: new URL(site.origin),
+    headless: true,
+    display: ':99',
+    vncPort: 5901,
+  }
+  worker = createWorker(config)
+  await new Promise<void>((resolve) => worker.server.listen(0, '127.0.0.1', resolve))
+  base = `http://127.0.0.1:${(worker.server.address() as AddressInfo).port}`
+})
+
+after(async () => {
+  await worker.close()
+  await site.close()
+  await rm(root, { recursive: true, force: true })
+})
+
+test('every route refuses a missing or wrong token', async () => {
+  for (const [method, route] of [['GET', '/v1/health'], ['POST', '/v1/tasks'], ['DELETE', `/v1/tasks/${taskId()}`], ['POST', '/v1/login-sessions'], ['GET', `/v1/interactive/${taskId()}/`]] as const) {
+    assert.equal((await call(method, route, undefined, 'wrong-token')).status, 401, route)
+    assert.equal((await fetch(base + route, { method })).status, 401, route)
+  }
+})
+
+test('health reports real capability', async () => {
+  const body = (await (await call('GET', '/v1/health')).json()) as { status: string; protocol: number; browserAvailable: boolean }
+  assert.equal(body.status, 'ok')
+  assert.equal(body.protocol, 1)
+  assert.equal(body.browserAvailable, true)
+})
+
+test('an invalid task is refused as JSON before any stream opens', async () => {
+  const response = await call('POST', '/v1/tasks', { ...task(), startUrl: 'http://127.0.0.1:1/other' })
+  assert.equal(response.status, 400)
+  const body = (await response.json()) as { error: { code: string; issues: { path: string }[] } }
+  assert.equal(body.error.code, 'validation')
+  assert.ok(body.error.issues.some((issue) => issue.path === 'startUrl'))
+  // A task cannot name a private target other than the fixture, even in fixture mode.
+  const other = await call('POST', '/v1/tasks', task({ allowedHosts: { navigate: ['localhost'], download: [] } }))
+  assert.equal(other.status, 400)
+})
+
+test('rule validation runs no browser', async () => {
+  const good = (await (await call('POST', '/v1/rules/validate', { definition: rule() })).json()) as { valid: boolean }
+  assert.equal(good.valid, true)
+  const bad = (await (await call('POST', '/v1/rules/validate', { definition: { ...rule(), pathPattern: '../{item}' } })).json()) as { valid: boolean; issues: { path: string }[] }
+  assert.equal(bad.valid, false)
+  assert.ok(bad.issues.some((issue) => issue.path === 'pathPattern'))
+})
+
+test('a signed-out profile ends with needs-login and stages nothing', async () => {
+  const t = task({ profile: 'stranger' })
+  const events = await run(t)
+  assert.equal(ofType(events, 'needs-login').length, 1)
+  const last = end(events)
+  assert.equal(last.stopped, true)
+  assert.equal(last.errorKind, 'needs-login')
+  assert.equal(ofType(events, 'file-staged').length, 0)
+})
+
+test('preview lists items, clicks nothing and leaves no spool', async () => {
+  await signIn()
+  const t = task({ kind: 'preview' })
+  const before = site.hits.length
+  const events = await run(t)
+  const items = ofType(events, 'item')
+  assert.deepEqual(items.slice(0, 2).map((item) => item.itemId), ['/projects/alpha', '/projects/beta'])
+  assert.equal(items.length, 8)
+  assert.equal(items[0]?.name, 'Alpha: Ring/Set')
+  assert.equal(items[0]?.relativeFolder, 'Fixture Site/2026-12/Alpha Ring Set')
+  assert.equal(end(events).ok, true)
+  assert.equal(site.hits.slice(before).some((hit) => hit.startsWith('/files/')), false, 'preview requested no file')
+  assert.equal(existsSync(path.join(config.stagingDir, t.taskId)), false)
+  // The other-origin link on the listing is not an item.
+  assert.equal(items.some((item) => String(item.itemId).includes('elsewhere')), false)
+})
+
+test('crawl stages every file with a matching size and hash, then reports the item', async () => {
+  const t = task({ maxItems: 1 })
+  const events = await run(t)
+  const staged = ofType(events, 'file-staged')
+  assert.deepEqual(staged.map((event) => event.filename), ['alpha-1.zip', 'alpha-2.zip'])
+  for (const event of staged) {
+    const file = path.join(config.stagingDir, String(event.relativeStagedPath))
+    const bytes = readFileSync(file)
+    assert.equal(bytes.length, event.bytes)
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), event.sha256)
+    assert.ok(String(event.relativeStagedPath).startsWith(`${t.taskId}/`))
+  }
+  const done = ofType(events, 'item-done')
+  assert.equal(done.length, 1)
+  assert.equal(done[0]?.ok, true)
+  assert.deepEqual(done[0]?.files, ['alpha-1.zip', 'alpha-2.zip'])
+  // item-done comes after its files.
+  assert.ok(events.indexOf(done[0] as WorkerEvent) > events.indexOf(staged[1] as WorkerEvent))
+  assert.equal(end(events).ok, true)
+  // No event carries a URL.
+  assert.equal(JSON.stringify(events).includes('http://'), false)
+
+  // Deleting the finished task removes only its spool, and is idempotent.
+  assert.equal((await call('DELETE', `/v1/tasks/${t.taskId}`)).status, 200)
+  assert.equal(existsSync(path.join(config.stagingDir, t.taskId)), false)
+  assert.equal((await call('DELETE', `/v1/tasks/${t.taskId}`)).status, 200)
+})
+
+test('seen items are skipped, itemIds restrict the run, and maxItems 0 fetches none', async () => {
+  const seen = await run(task({ seenItemIds: ['/projects/alpha'], maxItems: 1 }))
+  assert.deepEqual(ofType(seen, 'item-start').map((event) => event.itemId), ['/projects/beta'])
+
+  const only = await run(task({ itemIds: ['/projects/beta', '/projects/gone'] }))
+  assert.deepEqual(ofType(only, 'item-start').map((event) => event.itemId), ['/projects/beta'])
+  const gone = ofType(only, 'item-done').find((event) => event.itemId === '/projects/gone')
+  assert.equal(gone?.ok, false)
+  assert.equal(gone?.errorKind, 'item-unavailable')
+
+  const none = await run(task({ maxItems: 0 }))
+  assert.equal(ofType(none, 'item-start').length, 0)
+  assert.equal(end(none).ok, true)
+})
+
+test('an empty listing is an error, not a successful empty run', async () => {
+  const events = await run(task({ startUrl: `${site.origin}/empty` }))
+  assert.equal(ofType(events, 'fatal')[0]?.errorKind, 'no-items')
+  assert.equal(end(events).ok, false)
+})
+
+/** Crawls one named fixture item and returns its single item-done event. */
+async function failing(itemId: string, limits: Partial<Task['limits']> = {}): Promise<{ events: WorkerEvent[]; t: Task; done: WorkerEvent | undefined }> {
+  const t = task({ itemIds: [`/projects/${itemId}`], limits: { ...task().limits, ...limits } })
+  const events = await run(t)
+  return { events, t, done: ofType(events, 'item-done')[0] }
+}
+
+function stagedFiles(t: Task): string[] {
+  const dir = path.join(config.stagingDir, t.taskId)
+  return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith('i')) : []
+}
+
+test('duplicate file names fail the item and remove its staged files', async () => {
+  const { events, t, done } = await failing('dup')
+  assert.equal(done?.ok, false)
+  assert.equal(done?.errorKind, 'duplicate-filename')
+  assert.deepEqual(stagedFiles(t), [])
+  // The run itself is not stopped by one failed item.
+  assert.equal(end(events).stopped, false)
+})
+
+test('a web page delivered as a file is refused', async () => {
+  const { t, done } = await failing('html')
+  assert.equal(done?.errorKind, 'html-response')
+  assert.deepEqual(stagedFiles(t), [])
+})
+
+test('a download that never starts fails the item', async () => {
+  const { done } = await failing('broken')
+  assert.equal(done?.ok, false)
+  assert.equal(done?.errorKind, 'download-not-started')
+})
+
+test('a file from a host outside the allow-list is blocked and reported by host only', async () => {
+  const { events, done } = await failing('offhost')
+  assert.equal(done?.ok, false)
+  assert.ok(ofType(events, 'blocked-request').some((event) => event.finalUrlHost === 'localhost'))
+})
+
+test('an oversize file is cancelled and nothing is staged', async () => {
+  const { t, done } = await failing('big')
+  assert.equal(done?.errorKind, 'too-large')
+  assert.deepEqual(stagedFiles(t), [])
+})
+
+test('a stalled download fails at the item time limit', async () => {
+  const { t, done } = await failing('slow', { itemMaxMs: 3000 })
+  assert.equal(done?.errorKind, 'timeout')
+  assert.deepEqual(stagedFiles(t), [])
+})
+
+test('cancelling a running task ends it as cancelled and releases the profile', async () => {
+  const t = task({ itemIds: ['/projects/slow'], limits: { ...task().limits, itemMaxMs: 60_000 } })
+  const response = await fetch(`${base}/v1/tasks`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(t),
+  })
+  const reader = response.body?.getReader()
+  await reader?.read()
+  assert.equal((await call('DELETE', `/v1/tasks/${t.taskId}`)).status, 200)
+  let text = ''
+  for (;;) {
+    const chunk = await reader?.read()
+    if (!chunk || chunk.done) break
+    text += Buffer.from(chunk.value).toString('utf8')
+  }
+  assert.ok(text.includes('"type":"end"'))
+  assert.ok(text.includes('"errorKind":"cancelled"'))
+  assert.deepEqual(stagedFiles(t), [])
+  // The profile is free again.
+  const next = await run(task({ kind: 'preview' }))
+  assert.equal(end(next).ok, true)
+})
+
+test('a second task on a busy profile is refused without touching it', async () => {
+  const first = run(task({ itemIds: ['/projects/slow'], limits: { ...task().limits, itemMaxMs: 5000 } }))
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  const second = await run(task({ kind: 'preview' }))
+  const firstEvents = await first
+  const busy = [firstEvents, second].filter((events) => end(events).errorKind === 'profile-busy')
+  assert.equal(busy.length, 1)
+})
+
+test('the staging directory holds only task-id directories', () => {
+  if (!existsSync(config.stagingDir)) return
+  for (const name of readdirSync(config.stagingDir)) assert.match(name, /^[0-9a-f]{32}$/)
+})
