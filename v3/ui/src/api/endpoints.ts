@@ -1,0 +1,93 @@
+// Typed wrappers for docs/api-v1.md. Shapes come from types.ts only.
+import { query, request } from './client'
+import type {
+  Account,
+  AgentCredential,
+  Config,
+  CredentialDraft,
+  GoogleConfig,
+  Inbox,
+  Job,
+  JobDraft,
+  LoginSession,
+  Page,
+  PreviewAction,
+  PreviewRequest,
+  Proposal,
+  ProposalState,
+  Provider,
+  Run,
+  RunDetail,
+  RunState,
+  Session,
+  SiteRule,
+} from './types'
+
+export interface Paging {
+  offset?: number
+  limit?: number
+}
+
+export interface Ok {
+  ok: true
+}
+
+const id = (value: string): string => encodeURIComponent(value)
+
+export const api = {
+  session: (): Promise<Session> => request('GET', '/session'),
+
+  config: (): Promise<Config> => request('GET', '/config'),
+  patchConfig: (patch: { timeZone?: string; schedulesPaused?: boolean; webhookUrl?: string }): Promise<Config> =>
+    request('PATCH', '/config', patch),
+
+  jobs: (params: Paging & { enabled?: boolean; provider?: Provider } = {}): Promise<Page<Job>> =>
+    request('GET', `/jobs${query({ ...params })}`),
+  job: (jobId: string): Promise<Job> => request('GET', `/jobs/${id(jobId)}`),
+  createJob: (job: JobDraft): Promise<Job> => request('POST', '/jobs', job),
+  updateJob: (jobId: string, expectedRevision: number, job: JobDraft): Promise<Job> =>
+    request('PUT', `/jobs/${id(jobId)}`, { expectedRevision, job }),
+  deleteJob: (jobId: string, expectedRevision: number): Promise<Ok> =>
+    request('DELETE', `/jobs/${id(jobId)}`, { expectedRevision }),
+
+  preview: (jobId: string, body: PreviewRequest, signal?: AbortSignal): Promise<Proposal> =>
+    request('POST', `/jobs/${id(jobId)}/preview`, body, signal),
+  previewActions: (previewId: string, params: Paging = {}): Promise<Page<PreviewAction>> =>
+    request('GET', `/previews/${id(previewId)}/actions${query({ ...params })}`),
+
+  proposals: (params: Paging & { status?: ProposalState; jobId?: string } = {}): Promise<Page<Proposal>> =>
+    request('GET', `/proposals${query({ ...params })}`),
+  approveProposal: (proposalId: string): Promise<Proposal> =>
+    request('POST', `/proposals/${id(proposalId)}/approve`, {}),
+  rejectProposal: (proposalId: string): Promise<Proposal> =>
+    request('POST', `/proposals/${id(proposalId)}/reject`, {}),
+  applyProposal: (proposalId: string): Promise<Run> => request('POST', `/proposals/${id(proposalId)}/apply`, {}),
+
+  runJob: (jobId: string, expectedRevision: number, requestId: string): Promise<Run> =>
+    request('POST', `/jobs/${id(jobId)}/runs`, { expectedRevision, requestId }),
+  runs: (params: Paging & { jobId?: string; state?: RunState } = {}): Promise<Page<Run>> =>
+    request('GET', `/runs${query({ ...params })}`),
+  run: (runId: string, params: Paging = {}): Promise<RunDetail> =>
+    request('GET', `/runs/${id(runId)}${query({ ...params })}`),
+  cancelRun: (runId: string): Promise<Run> => request('POST', `/runs/${id(runId)}/cancel`, {}),
+
+  inbox: (): Promise<Inbox> => request('GET', '/inbox'),
+
+  accounts: (): Promise<Account[]> => request('GET', '/accounts'),
+  saveGoogleConfig: (body: { clientId: string; clientSecret: string; redirectUrl: string }): Promise<GoogleConfig> =>
+    request('PUT', '/accounts/google/config', body),
+  connectGoogle: (): Promise<{ url: string; expiresAt: string }> => request('POST', '/accounts/google/connect', {}),
+  disconnectGoogle: (): Promise<Ok> => request('DELETE', '/accounts/google', {}),
+  startWebLogin: (ruleId: string): Promise<LoginSession> =>
+    request('POST', `/accounts/web/${id(ruleId)}/login`, {}),
+
+  rules: (): Promise<SiteRule[]> => request('GET', '/rules'),
+
+  credentials: (): Promise<AgentCredential[]> => request('GET', '/credentials'),
+  createCredential: (draft: CredentialDraft): Promise<{ credential: AgentCredential; token: string }> =>
+    request('POST', '/credentials', draft),
+  revokeCredential: (credentialId: string): Promise<Ok> =>
+    request('DELETE', `/credentials/${id(credentialId)}`, {}),
+
+  testNotification: (): Promise<Ok> => request('POST', '/notifications/test', {}),
+}
