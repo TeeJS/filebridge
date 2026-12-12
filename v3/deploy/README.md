@@ -203,10 +203,19 @@ host-wide setting.
 - Engine and worker run as the same UID:GID. Staged files are mode 0640 and task
   directories 0750, so the engine can read what the worker staged. Running the two
   under different users would need a shared group and is not supported by this file.
-- Container health checks are not defined. The engine image has no HTTP client.
-  A reverse proxy may use the public `GET /api/v1/health` with the canonical Host;
-  it returns only status/version and proves liveness, not destination/provider readiness.
-  Worker health requires its private bearer and stays on the private network.
+- The engine has a health check: `filebridge health` asks the engine on its own
+  loopback address whether it is alive. It uses no secret and reads no state. It is
+  liveness only. A healthy engine can still have an unreachable worker, an unavailable
+  destination or an expired sign-in; those are shown in the UI, not here. Docker marks
+  the container unhealthy but does not restart it for that.
+- The engine's `GET /api/v1/health` needs no token. It accepts the canonical public
+  Host or a loopback Host from a genuine loopback peer; the container healthcheck
+  uses the latter. A reverse proxy must preserve the public Host. The worker has no
+  health check: its health route needs the worker token, and no probe is given one.
+- The engine gets 60 seconds to stop (`stop_grace_period`), rather than the default
+  10 seconds before a forced kill. Shutdown cancels current work and allows HTTP
+  draining plus engine/database closure. The allowance is not a guarantee; real-host
+  stop/recovery proof is still required. See [engine liveness](../docs/health.md).
 
 ## Updating and stopping
 
@@ -214,6 +223,8 @@ host-wide setting.
   State, secrets, profiles and spool are on the host and are kept.
 - Stop: `docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml down`.
   Queued work stays queued; a transfer that was running is not resumed automatically.
+  The engine is given 60 seconds; if it is killed after that, the next start checks
+  its journal and lists anything it could not settle as a recovery review.
 - Never run two engines against the same state directory.
 
 ## Pending gates
@@ -263,3 +274,8 @@ is used for real work there.
     proves nothing about the spool limit.)
 14. **Mover and backup proof**: the Unraid mover and any backup or snapshot job are
     confirmed never to move spool files or add hard links to them during a run.
+15. **Stop and health proof**: the engine container reports healthy after start and
+    unhealthy when its HTTP process is not answering. Stop a deliberately blocked
+    disposable transfer before verification: prove clean exit inside the configured
+    grace period, no unfinished publication and correct journal handling on restart.
+    Also rehearse a forced stop and preserve any ambiguous files for owner review.

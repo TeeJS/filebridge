@@ -32,6 +32,18 @@ services:
       context: ..
       dockerfile: deploy/engine.Dockerfile
     command: ["serve"]
+    # Docker kills a container 10 s after asking it to stop unless told otherwise.
+    # Allow HTTP draining, cancellation and database closure. This is an allowance,
+    # not a promise that every shutdown completes; journal recovery handles a kill.
+    stop_grace_period: 60s
+    # Liveness only: the engine process answers on its own loopback address. It says
+    # nothing about the worker, the destinations or any sign-in. No secret is used.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/filebridge", "health", "--listen", "127.0.0.1:17331"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     security_opt:
       - no-new-privileges:true
     tmpfs:
