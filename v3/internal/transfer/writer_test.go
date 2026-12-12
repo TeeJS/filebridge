@@ -360,3 +360,54 @@ type errorReader struct{}
 func (errorReader) Read([]byte) (int, error) {
 	return 0, errors.New("GET https://cdn.example/file?token=secret-signature: connection reset")
 }
+
+func TestUnsupportedSafePublicationKeepsOriginalName(t *testing.T) {
+	w, _, _ := setup(t)
+	w.Root.WriteFile("file.zip", []byte("good"), 0600)
+	previous, _ := Inspect(w.Root, "file.zip")
+	w.rename = func(*os.Root, string, string) error {
+		return errors.New("filesystem does not support no-replace rename")
+	}
+	_, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip", Destination: previous}, strings.NewReader("new"))
+	if err == nil {
+		t.Fatal("expected capability failure")
+	}
+	assertContents(t, w.Root, "file.zip", "good")
+	files, _ := os.ReadDir(w.Root.Name())
+	if len(files) != 1 {
+		t.Fatalf("capability failure left debris: %v", files)
+	}
+}
+
+func TestPublishFailureRestoresPreviousName(t *testing.T) {
+	w, _, _ := setup(t)
+	w.Root.WriteFile("file.zip", []byte("good"), 0600)
+	previous, _ := Inspect(w.Root, "file.zip")
+	w.rename = func(root *os.Root, old, next string) error {
+		if strings.HasSuffix(old, ".part") {
+			return errors.New("simulated publication failure")
+		}
+		return renameNoReplace(root, old, next)
+	}
+	_, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip", Destination: previous}, strings.NewReader("new"))
+	if err == nil {
+		t.Fatal("expected publication failure")
+	}
+	assertContents(t, w.Root, "file.zip", "good")
+}
+
+func TestStalePreviewCannotBecomeCommittedByMatchingBytes(t *testing.T) {
+	w, _, j := setup(t)
+	w.Root.WriteFile("file.zip", []byte("old"), 0600)
+	previous, _ := Inspect(w.Root, "file.zip")
+	w.Root.WriteFile("file.zip", []byte("new"), 0600)
+	_, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip", Destination: previous}, strings.NewReader("new"))
+	if err == nil {
+		t.Fatal("expected stale preview")
+	}
+	for _, i := range j.items {
+		if i.Outcome == "committed" {
+			t.Fatal("failed stale preview was marked committed")
+		}
+	}
+}

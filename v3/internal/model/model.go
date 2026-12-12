@@ -1,0 +1,435 @@
+package model
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	_ "time/tzdata"
+
+	"github.com/TeeJS/filebridge/v3/internal/pathguard"
+	"github.com/robfig/cron/v3"
+)
+
+const Version = "3.0.0-dev"
+
+type Page[T any] struct {
+	Items  []T `json:"items"`
+	Total  int `json:"total"`
+	Offset int `json:"offset"`
+	Limit  int `json:"limit"`
+}
+type Schedule struct {
+	Kind         string `json:"kind"`
+	EveryMinutes int    `json:"everyMinutes,omitempty"`
+	Cron         string `json:"cron,omitempty"`
+	TimeZone     string `json:"timeZone"`
+	MissedPolicy string `json:"missedPolicy"`
+}
+type Compare struct {
+	Mode      string `json:"mode"`
+	Time      bool   `json:"time"`
+	Size      bool   `json:"size"`
+	Content   bool   `json:"content"`
+	NewerOnly bool   `json:"newerOnly"`
+}
+type WebOptions struct {
+	RuleID   string `json:"ruleId"`
+	MaxItems int    `json:"maxItems"`
+}
+type JobDraft struct {
+	Name                string      `json:"name"`
+	Provider            string      `json:"provider"`
+	SourceURL           string      `json:"sourceUrl"`
+	DestinationRootID   string      `json:"destinationRootId"`
+	RelativeDestination string      `json:"relativeDestination"`
+	IssueMonth          string      `json:"issueMonth,omitempty"`
+	Enabled             bool        `json:"enabled"`
+	Authority           string      `json:"authority"`
+	AllowedHosts        []string    `json:"allowedHosts"`
+	Schedule            Schedule    `json:"schedule"`
+	Compare             Compare     `json:"compare"`
+	SubfolderFromSource bool        `json:"subfolderFromSource"`
+	Include             []string    `json:"include"`
+	Exclude             []string    `json:"exclude"`
+	Web                 *WebOptions `json:"web,omitempty"`
+}
+type Job struct {
+	JobDraft
+	ID                string     `json:"id"`
+	Revision          int64      `json:"revision"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	NextRunAt         *time.Time `json:"nextRunAt,omitempty"`
+	LastRun           *Run       `json:"lastRun,omitempty"`
+	NeedsLogin        bool       `json:"needsLogin"`
+	SourceURLRedacted bool       `json:"sourceUrlRedacted"`
+}
+type Root struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Path      string `json:"path"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+type Issue struct {
+	Path     string `json:"path,omitempty"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Blocking bool   `json:"blocking"`
+}
+type PreviewAction struct {
+	RelativePath string `json:"relativePath"`
+	Action       string `json:"action"`
+	Reason       string `json:"reason"`
+	Bytes        *int64 `json:"bytes"`
+	Overwrites   bool   `json:"overwrites"`
+}
+type Counts struct {
+	Files      *int   `json:"files"`
+	Bytes      *int64 `json:"bytes"`
+	Overwrites *int   `json:"overwrites"`
+	Deletions  int    `json:"deletions"`
+	Unchanged  int    `json:"unchanged"`
+}
+type Preview struct {
+	ID        string              `json:"id"`
+	JobID     string              `json:"jobId"`
+	Revision  int64               `json:"revision"`
+	CreatedAt time.Time           `json:"createdAt"`
+	Counts    Counts              `json:"counts"`
+	Actions   Page[PreviewAction] `json:"actions"`
+	Issues    []Issue             `json:"issues"`
+}
+type Proposal struct {
+	ID                  string    `json:"id"`
+	JobID               string    `json:"jobId"`
+	ExpectedRevision    int64     `json:"expectedRevision"`
+	Proposer            string    `json:"proposer"`
+	CreatedAt           time.Time `json:"createdAt"`
+	ExpiresAt           time.Time `json:"expiresAt"`
+	Status              string    `json:"status"`
+	StaleReason         string    `json:"staleReason,omitempty"`
+	SourceURL           string    `json:"sourceUrl"`
+	PreviousSourceURL   string    `json:"previousSourceUrl"`
+	IssueMonth          string    `json:"issueMonth,omitempty"`
+	ResolvedDestination string    `json:"resolvedDestination"`
+	RequestID           string    `json:"requestId"`
+	Preview             Preview   `json:"preview"`
+	RunID               string    `json:"runId,omitempty"`
+}
+type PreviewRequest struct {
+	ExpectedRevision    int64   `json:"expectedRevision"`
+	RequestID           string  `json:"requestId"`
+	SourceURL           *string `json:"sourceUrl,omitempty"`
+	IssueMonth          *string `json:"issueMonth,omitempty"`
+	RelativeDestination *string `json:"relativeDestination,omitempty"`
+}
+type Progress struct {
+	Phase          string  `json:"phase"`
+	RelativePath   string  `json:"relativePath,omitempty"`
+	FilesDone      int     `json:"filesDone"`
+	FilesTotal     *int    `json:"filesTotal"`
+	BytesDone      int64   `json:"bytesDone"`
+	BytesTotal     *int64  `json:"bytesTotal"`
+	BytesPerSecond float64 `json:"bytesPerSecond"`
+}
+type FileOutcome struct {
+	RelativePath string `json:"relativePath"`
+	State        string `json:"state"`
+	Bytes        int64  `json:"bytes"`
+	SHA256       string `json:"sha256,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+type Run struct {
+	ID         string     `json:"id"`
+	JobID      string     `json:"jobId"`
+	JobName    string     `json:"jobName"`
+	Revision   int64      `json:"revision"`
+	State      string     `json:"state"`
+	Trigger    string     `json:"trigger"`
+	ProposalID string     `json:"proposalId,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Files      int        `json:"files"`
+	Bytes      int64      `json:"bytes"`
+	Progress   *Progress  `json:"progress,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	Warnings   []string   `json:"warnings"`
+}
+type RunDetail struct {
+	Run
+	Outcomes Page[FileOutcome] `json:"outcomes"`
+}
+type Session struct {
+	Role       string   `json:"role"`
+	Name       string   `json:"name"`
+	Scopes     []string `json:"scopes"`
+	JobIDs     []string `json:"jobIds"`
+	InstanceID string   `json:"instanceId"`
+}
+type Account struct {
+	ID            string     `json:"id"`
+	Provider      string     `json:"provider"`
+	Label         string     `json:"label"`
+	State         string     `json:"state"`
+	LastCheckedAt *time.Time `json:"lastCheckedAt,omitempty"`
+	LastRefreshAt *time.Time `json:"lastRefreshAt,omitempty"`
+	ReconsentAt   *time.Time `json:"reconsentAt,omitempty"`
+	Message       string     `json:"message,omitempty"`
+}
+type GoogleConfig struct {
+	ClientID        string `json:"clientId"`
+	ClientSecretSet bool   `json:"clientSecretSet"`
+	RedirectURL     string `json:"redirectUrl"`
+}
+type SiteRule struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Hosts   []string `json:"hosts"`
+	Valid   bool     `json:"valid"`
+	Message string   `json:"message,omitempty"`
+}
+type Credential struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Scopes    []string   `json:"scopes"`
+	JobIDs    []string   `json:"jobIds"`
+	CreatedAt time.Time  `json:"createdAt"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Revoked   bool       `json:"revoked"`
+}
+type Config struct {
+	InstanceID        string       `json:"instanceId"`
+	Version           string       `json:"version"`
+	TimeZone          string       `json:"timeZone"`
+	Roots             []Root       `json:"roots"`
+	SchedulesPaused   bool         `json:"schedulesPaused"`
+	DeletionEnabled   bool         `json:"deletionEnabled"`
+	WorkerAvailable   bool         `json:"workerAvailable"`
+	WebhookConfigured bool         `json:"webhookConfigured"`
+	Google            GoogleConfig `json:"google"`
+	Scopes            []string     `json:"scopes"`
+}
+type Recovery struct {
+	ID           string    `json:"id"`
+	RunID        string    `json:"runId"`
+	RootID       string    `json:"rootId"`
+	RelativePath string    `json:"relativePath"`
+	Message      string    `json:"message"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+type Inbox struct {
+	Proposals  []Proposal `json:"proposals"`
+	SignIns    []Account  `json:"signIns"`
+	Failures   []Run      `json:"failures"`
+	Recoveries []Recovery `json:"recoveries"`
+}
+
+func ID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("cryptographic random source unavailable")
+	}
+	return hex.EncodeToString(b[:])
+}
+func RequestKey(jobID, requestID string) string {
+	sum := sha256.Sum256([]byte(jobID + "\x00" + requestID))
+	return hex.EncodeToString(sum[:])
+}
+
+var monthPattern = regexp.MustCompile(`^\d{4}-(0[1-9]|1[0-2])$`)
+var folderPattern = regexp.MustCompile(`^/(?:drive/(?:u/[0-9]+/)?)?folders/([A-Za-z0-9_-]+)/?$`)
+var folderIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{3,200}$`)
+
+func DriveFolderID(source string) (string, error) {
+	u, err := url.Parse(source)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.EqualFold(u.Hostname(), "drive.google.com") {
+		return "", errors.New("use a Google Drive HTTPS folder link")
+	}
+	id := ""
+	if match := folderPattern.FindStringSubmatch(u.Path); len(match) > 0 {
+		id = match[1]
+	} else if u.Path == "/open" {
+		id = u.Query().Get("id")
+	}
+	if !folderIDPattern.MatchString(id) {
+		return "", errors.New("Drive link must identify a folder")
+	}
+	return id, nil
+}
+
+func (j *JobDraft) Defaults(zone string) {
+	if j.Authority == "" {
+		j.Authority = "approval"
+	}
+	if j.Schedule.Kind == "" {
+		j.Schedule.Kind = "manual"
+	}
+	if j.Schedule.TimeZone == "" {
+		j.Schedule.TimeZone = zone
+	}
+	if j.Schedule.MissedPolicy == "" {
+		j.Schedule.MissedPolicy = "once"
+	}
+	if j.Compare.Mode == "" {
+		j.Compare = Compare{Mode: "changed", Time: true, Size: true}
+	}
+	if j.AllowedHosts == nil {
+		j.AllowedHosts = []string{}
+	}
+	if j.Include == nil {
+		j.Include = []string{}
+	}
+	if j.Exclude == nil {
+		j.Exclude = []string{}
+	}
+	if j.Provider == "drive" && len(j.AllowedHosts) == 0 {
+		j.AllowedHosts = []string{"drive.google.com"}
+	}
+	if j.Provider == "web" && j.Web == nil {
+		j.Web = &WebOptions{MaxItems: 4}
+	}
+}
+
+func (j JobDraft) Validate(roots []Root) map[string]string {
+	fields := map[string]string{}
+	if strings.TrimSpace(j.Name) == "" || len(j.Name) > 160 {
+		fields["name"] = "Enter a name of at most 160 characters."
+	}
+	if j.Provider != "drive" && j.Provider != "web" {
+		fields["provider"] = "Choose Google Drive or Web."
+	}
+	if j.Authority != "approval" && j.Authority != "autonomous" {
+		fields["authority"] = "Choose approval or bounded autonomous operation."
+	}
+	rootFound := false
+	for _, root := range roots {
+		if root.ID == j.DestinationRootID {
+			rootFound = true
+		}
+	}
+	if !rootFound {
+		fields["destinationRootId"] = "Choose a configured destination root."
+	}
+	if j.IssueMonth != "" && !monthPattern.MatchString(j.IssueMonth) {
+		fields["issueMonth"] = "Use YYYY-MM."
+	}
+	if _, err := j.ResolveDestination(time.Now().UTC()); err != nil {
+		fields["relativeDestination"] = err.Error()
+	}
+	u, err := url.Parse(j.SourceURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Port() != "" {
+		fields["sourceUrl"] = "Use an HTTPS URL without an embedded password or custom port."
+	}
+	if j.Provider == "drive" {
+		if _, err := DriveFolderID(j.SourceURL); err != nil {
+			fields["sourceUrl"] = err.Error()
+		}
+	}
+	if len(j.AllowedHosts) == 0 {
+		fields["allowedHosts"] = "Configure at least one permitted source hostname."
+	}
+	for _, host := range j.AllowedHosts {
+		if host == "" || strings.ContainsAny(host, "/:@* \\?#") || strings.Trim(host, ".") != host {
+			fields["allowedHosts"] = "Use exact hostnames without a scheme, path, wildcard or port."
+		}
+	}
+	if u != nil && !HostAllowed(u.Hostname(), j.AllowedHosts) {
+		fields["sourceUrl"] = "The source hostname is outside this job's allowed hosts."
+	}
+	if _, err := time.LoadLocation(j.Schedule.TimeZone); err != nil {
+		fields["schedule.timeZone"] = "Choose an IANA time zone, such as America/Denver."
+	}
+	if j.Schedule.MissedPolicy != "once" && j.Schedule.MissedPolicy != "skip" {
+		fields["schedule.missedPolicy"] = "Choose once or skip for missed runs."
+	}
+	switch j.Schedule.Kind {
+	case "manual":
+	case "interval":
+		if j.Schedule.EveryMinutes < 1 || j.Schedule.EveryMinutes > 525600 {
+			fields["schedule.everyMinutes"] = "Choose an interval from 1 minute to one year."
+		}
+	case "cron":
+		if _, err := Cron(j.Schedule); err != nil {
+			fields["schedule.cron"] = "Use a valid five-field cron expression."
+		}
+	default:
+		fields["schedule.kind"] = "Choose manual, interval or cron."
+	}
+	if j.Compare.Mode != "all" && j.Compare.Mode != "changed" {
+		fields["compare.mode"] = "Choose changed files or all files."
+	}
+	if j.Provider == "web" && (j.Web == nil || j.Web.RuleID == "" || j.Web.MaxItems < 0 || j.Web.MaxItems > 1000) {
+		fields["web.ruleId"] = "Choose a valid site rule and an item limit from 0 to 1000."
+	}
+	return fields
+}
+
+func HostAllowed(host string, allowed []string) bool {
+	for _, item := range allowed {
+		if strings.EqualFold(host, item) {
+			return true
+		}
+	}
+	return false
+}
+func (j JobDraft) ResolveDestination(runDate time.Time) (string, error) {
+	date := runDate
+	if j.IssueMonth != "" {
+		if !monthPattern.MatchString(j.IssueMonth) {
+			return "", errors.New("issue month must use YYYY-MM")
+		}
+		var err error
+		date, err = time.Parse("2006-01", j.IssueMonth)
+		if err != nil {
+			return "", err
+		}
+	}
+	rel := strings.NewReplacer("{yyyy}", date.Format("2006"), "{mm}", date.Format("01"), "{dd}", date.Format("02")).Replace(j.RelativeDestination)
+	if strings.ContainsAny(rel, "{}") {
+		return "", errors.New("only {yyyy}, {mm} and {dd} date placeholders are supported")
+	}
+	if err := pathguard.Relative(rel); err != nil {
+		return "", err
+	}
+	return rel, nil
+}
+func Cron(schedule Schedule) (cron.Schedule, error) {
+	if strings.ContainsAny(schedule.Cron, "@=\r\n") {
+		return nil, errors.New("use five cron fields and the separate time zone")
+	}
+	zone, err := time.LoadLocation(schedule.TimeZone)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(schedule.Cron)
+	if err != nil {
+		return nil, err
+	}
+	if spec, ok := parsed.(*cron.SpecSchedule); ok {
+		spec.Location = zone
+	}
+	return parsed, nil
+}
+func RedactURL(source string) string {
+	u, err := url.Parse(source)
+	if err != nil {
+		return "<redacted source>"
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		u.RawQuery = "redacted=1"
+	}
+	u.Fragment = ""
+	return u.String()
+}
+func RevisionError(want, got int64) error {
+	return fmt.Errorf("job changed since revision %d (current revision %d)", want, got)
+}

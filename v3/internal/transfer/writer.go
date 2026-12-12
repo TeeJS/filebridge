@@ -42,6 +42,10 @@ func (i Intent) stage() string {
 func (i Intent) backup() string {
 	return path.Join(path.Dir(i.RelativePath), ".filebridge3-"+i.ID+".backup")
 }
+func (i Intent) probe() string {
+	return path.Join(path.Dir(i.RelativePath), ".filebridge3-"+i.ID+".probe")
+}
+func (i Intent) probeNext() string { return i.probe() + "-next" }
 
 type Journal interface {
 	Put(context.Context, Intent) error
@@ -80,6 +84,15 @@ type Writer struct {
 	// A Writer must not be copied. Recovery and writes share this gate.
 	mu                  sync.Mutex
 	warnedDirectorySync bool
+	// Fault-injection seam for filesystem capability and publication tests.
+	rename func(*os.Root, string, string) error
+}
+
+func (w *Writer) move(old, next string) error {
+	if w.rename != nil {
+		return w.rename(w.Root, old, next)
+	}
+	return renameNoReplace(w.Root, old, next)
 }
 
 // Inspect fails on unreadable paths, symlinks or nonregular files. It never
@@ -138,7 +151,7 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	defer w.mu.Unlock()
 	defer func() {
 		if err != nil {
-			err = scrubbedError{err}
+			err = safeFailure(err)
 		}
 	}()
 	if w.Root == nil || w.Journal == nil || source == nil || spec.RunID == "" || spec.RootID == "" {
@@ -249,6 +262,21 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	if err := w.save(ctx, &i); err != nil {
 		return out, err
 	}
+	// Prove the same-directory, no-replace primitive before moving an old
+	// destination. No hard-link support is required or assumed.
+	probe, err := w.Root.OpenFile(i.probe(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return out, err
+	}
+	if err := probe.Close(); err != nil {
+		return out, err
+	}
+	if err := w.move(i.probe(), i.probeNext()); err != nil {
+		return out, fmt.Errorf("destination does not support safe no-replace publication: %w", err)
+	}
+	if err := w.Root.Remove(i.probeNext()); err != nil {
+		return out, err
+	}
 	dest, err := Inspect(w.Root, i.RelativePath)
 	if err != nil {
 		return out, err
@@ -269,7 +297,7 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return out, err
 		}
-		if err := w.Root.Rename(i.RelativePath, i.backup()); err != nil {
+		if err := w.move(i.RelativePath, i.backup()); err != nil {
 			return out, fmt.Errorf("preserve prior destination: %w", err)
 		}
 		backup, err := inspectFile(w.Root, i.backup())
@@ -281,10 +309,9 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 			return out, err
 		}
 	}
-	// Link publishes verified bytes without replacing a concurrently-created
-	// destination. On filesystems without hard links this fails closed; the
-	// previous file is restored or retained in its journal-owned backup.
-	if err := w.Root.Link(i.stage(), i.RelativePath); err != nil {
+	// Native no-replace rename publishes without clobbering a new file that
+	// appeared after the fingerprint check or the prior-file preservation.
+	if err := w.move(i.stage(), i.RelativePath); err != nil {
 		return out, fmt.Errorf("publish without overwrite; recovery may be required: %w", err)
 	}
 	if err := syncParent(w.Root, i.RelativePath); err != nil {
@@ -311,7 +338,7 @@ func (w *Writer) save(ctx context.Context, i *Intent) error {
 }
 
 func (w *Writer) cleanup(ctx context.Context, i *Intent) error {
-	for _, name := range []string{i.stage(), i.backup()} {
+	for _, name := range []string{i.stage(), i.backup(), i.probe(), i.probeNext()} {
 		if err := w.Root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -345,11 +372,27 @@ func (w *Writer) recoverOne(ctx context.Context, i *Intent) error {
 	if !validDigest(i.ID, 16) || i.ID != strings.ToLower(i.ID) || pathguard.Relative(i.RelativePath) != nil {
 		return errors.New("invalid recovery record")
 	}
-	current, err := Inspect(w.Root, i.RelativePath)
+	publicationPossible := i.State == "replacing" || i.State == "preserved" || i.State == "committed" || i.Outcome == "committed"
+	var current Destination
+	var err error
+	if publicationPossible && validDigest(i.SHA256, 32) {
+		current, err = Inspect(w.Root, i.RelativePath)
+	} else {
+		var info os.FileInfo
+		info, err = w.Root.Lstat(i.RelativePath)
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		} else if err == nil {
+			current.Exists = true
+			if !info.Mode().IsRegular() {
+				err = errors.New("destination is no longer a regular file")
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if validDigest(i.SHA256, 32) && current.Exists && strings.EqualFold(i.SHA256, current.SHA256) {
+	if publicationPossible && validDigest(i.SHA256, 32) && current.Exists && strings.EqualFold(i.SHA256, current.SHA256) {
 		i.State = "committed"
 		i.Outcome = "committed"
 		if err := w.save(ctx, i); err != nil {
@@ -375,7 +418,7 @@ func (w *Writer) recoverOne(ctx context.Context, i *Intent) error {
 			}
 			return errors.New("recovery conflicts with current destination; both files preserved")
 		}
-		if err := w.Root.Link(i.backup(), i.RelativePath); err != nil {
+		if err := w.move(i.backup(), i.RelativePath); err != nil {
 			return fmt.Errorf("restore previous file: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -398,10 +441,23 @@ var urlText = regexp.MustCompile(`(?i)https?://[^\s<>]+`)
 
 func scrub(message string) string { return urlText.ReplaceAllString(message, "<redacted URL>") }
 
-type scrubbedError struct{ cause error }
+type scrubbedError struct {
+	message  string
+	sentinel error
+}
 
-func (e scrubbedError) Error() string { return scrub(e.cause.Error()) }
-func (e scrubbedError) Unwrap() error { return e.cause }
+func (e scrubbedError) Error() string        { return e.message }
+func (e scrubbedError) Is(target error) bool { return e.sentinel != nil && target == e.sentinel }
+func safeFailure(err error) error {
+	e := scrubbedError{message: scrub(err.Error())}
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, os.ErrNotExist, os.ErrExist, os.ErrPermission} {
+		if errors.Is(err, sentinel) {
+			e.sentinel = sentinel
+			break
+		}
+	}
+	return e
+}
 
 func syncParent(root *os.Root, relative string) error {
 	f, err := root.Open(path.Dir(relative))
