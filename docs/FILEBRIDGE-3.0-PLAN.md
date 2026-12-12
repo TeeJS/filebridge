@@ -105,6 +105,8 @@ Keep deletion and mirroring disabled. Stage, verify and replace safely. Disk-ful
 
 Apply the monthly workflow to the pilot providers, allowing their source/link conventions to differ. Interactive browser access remains private, user-initiated and short-lived. Verify the declarative rule and seen-ledger mapping before any web job migrates. Direct HTTPS follows real demand, with safe redirect handling, content validation and restart/resume rules that do not join changed content.
 
+Jawa Brothers is the email-driven Drive-folder update. Mystery Makers is a scheduled crawl of its project listing, downloading unseen items according to its provider rules; it does not require a fresh email link for every run.
+
 For Drive, retain compatible filename mapping, checksum comparisons, folder identity, shared-folder access and required shortcut/export behavior. Detect collisions after sanitization or case folding rather than overwrite another file. An unsupported legacy rule or ledger mapping blocks that job's migration; do not silently reset history.
 
 Configure each subscription's permitted provider, URL shape, source hosts, destination root/pattern and authority. Validate every redirect and resolved address, block unapproved/internal targets for internet providers, and prevent credentials crossing unapproved origins. FileBridge receives structured proposals; the calling agent handles email. Email/site text cannot widen permissions.
@@ -121,7 +123,7 @@ The proposal binds the job, provider and rule/filter revisions, effective policy
 
 Show provider, period, resolved folder, file/byte estimates, overwrites and deletions before approval. Keep an immutable audit of proposer, policy/approver, applied revision and run. Atomically record request/proposal consumption and queue intent so a lost response can be retried without creating another run. Item identity includes job, provider, period and provider item identity; verify files before skipping previous success.
 
-**Exit:** real monthly link, duplicate email, older email, corrected link, revoked permission and concurrent job edit produce only the intended authorized run; prior months stay untouched. A scheduled run executes while the Windows engine is off. Exercise both approval-required and bounded autonomous policies.
+**Exit:** for Drive, a real monthly link, duplicate email, older email, corrected link, revoked permission and concurrent job edit produce only the intended authorized run; prior months stay untouched. For Mystery Makers, a scheduled crawl downloads only new items and marks an item seen only when every required file succeeds; partial failures remain retryable. Scheduled runs execute while the Windows engine is off. Exercise both approval-required and bounded autonomous policies.
 
 ### 4. Add folder transfers, Windows packaging and selected feature parity
 
