@@ -134,7 +134,12 @@ export type Pins = Map<string, string>
  * Resolves each allowed host once and refuses the whole set if any answer is not a
  * public address. In fixture mode the only acceptable host is the fixture's own.
  */
-export async function pinHosts(hosts: readonly string[], fixture: URL | null): Promise<Pins> {
+export type Resolve = (host: string) => Promise<{ address: string; family: number }[]>
+
+const systemResolve: Resolve = (host) => lookup(host, { all: true })
+
+/** The resolve argument exists so tests can supply answers; production always uses the system resolver. */
+export async function pinHosts(hosts: readonly string[], fixture: URL | null, resolve: Resolve = systemResolve): Promise<Pins> {
   const pins: Pins = new Map()
   const unique = [...new Set(hosts.map((h) => h.toLowerCase()))]
   if (fixture) {
@@ -145,7 +150,7 @@ export async function pinHosts(hosts: readonly string[], fixture: URL | null): P
   }
   for (const host of unique) {
     if (!isHostname(host)) throw new Error('allow-list entry is not a plain DNS name')
-    const answers = await lookup(host, { all: true })
+    const answers = await resolve(host)
     if (answers.length === 0) throw new Error('an allowed host did not resolve')
     if (!answers.every((answer) => isPublicAddress(answer.address))) {
       throw new Error('an allowed host resolves to a non-public address')

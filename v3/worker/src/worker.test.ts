@@ -3,11 +3,12 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
+import { openContext } from './browser.js'
 import type { Config } from './config.js'
 import { startFixtureSite } from './fixture-site.js'
 import type { FixtureSite } from './fixture-site.js'
@@ -107,6 +108,8 @@ before(async () => {
     headless: true,
     display: ':99',
     vncPort: 5901,
+    spoolTtlMs: 0,
+    spoolMaxBytes: 0,
   }
   worker = createWorker(config)
   await new Promise<void>((resolve) => worker.server.listen(0, '127.0.0.1', resolve))
@@ -310,6 +313,38 @@ test('a second task on a busy profile is refused without touching it', async () 
   const firstEvents = await first
   const busy = [firstEvents, second].filter((events) => end(events).errorKind === 'profile-busy')
   assert.equal(busy.length, 1)
+})
+
+test('the browser resolves only pinned names; every other name fails to resolve', async () => {
+  // No request guard here, so this proves the resolver rules alone. The pin points a made-up
+  // name at the fake site; production pins come only from pinHosts, which refuses local addresses.
+  const scratchDir = path.join(root, 'dns-scratch')
+  await mkdir(path.join(scratchDir, 'downloads'), { recursive: true })
+  const context = await openContext(config, { profile: 'dns-proof', pins: new Map([['pinned.test', '127.0.0.1']]), scratchDir, headless: true })
+  try {
+    const page = context.pages()[0] ?? (await context.newPage())
+    const port = new URL(site.origin).port
+    const response = await page.goto(`http://pinned.test:${port}/login`)
+    assert.equal(response?.status(), 200)
+    assert.equal(await page.locator('h1').textContent(), 'Sign in')
+    for (const name of ['unlisted.test', 'example.com', 'pinned.test.evil.test']) {
+      await assert.rejects(page.goto(`http://${name}:${port}/login`), /ERR_NAME_NOT_RESOLVED/, name)
+    }
+  } finally {
+    await context.close()
+  }
+})
+
+test('the issue date on an item page sets the folder and is reported', async () => {
+  const dated = rule()
+  dated.item.dateSelector = 'time.issued'
+  const events = await run(task({ kind: 'preview', rule: dated, itemIds: ['/projects/alpha', '/projects/beta'] }))
+  const items = ofType(events, 'item')
+  assert.equal(items[0]?.issueDate, '2026-03-01')
+  assert.equal(items[0]?.relativeFolder, 'Fixture Site/2026-03/Alpha Ring Set')
+  // No date element on this page: the run date is used and no issue date is claimed.
+  assert.equal(items[1]?.issueDate, undefined)
+  assert.equal(items[1]?.relativeFolder, 'Fixture Site/2026-12/Beta')
 })
 
 test('the staging directory holds only task-id directories', () => {

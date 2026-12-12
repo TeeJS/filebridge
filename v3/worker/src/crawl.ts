@@ -3,7 +3,7 @@
 import type { BrowserContext, Download, Locator as PwLocator, Page } from 'playwright'
 import { DownloadHub, WorkerError, downloadHost, downloadHostAllowed, installGuard, openContext, toWorkerError } from './browser.js'
 import type { Config } from './config.js'
-import { filenameKey, resolveFolder, sanitizeFilename } from './names.js'
+import { filenameKey, parseIssueDate, resolveFolder, sanitizeFilename } from './names.js'
 import { pinHosts, urlProblem } from './net.js'
 import type { Locator, Rule, Task, WorkerEvent } from './protocol.js'
 import { ProfileLocks, Spool, inspectFile } from './spool.js'
@@ -194,12 +194,21 @@ async function itemName(page: Page, item: Found, rule: Rule): Promise<string> {
   return decodeURIComponent(item.itemId.split('/').pop() ?? 'item')
 }
 
-function folderFor(task: Task, item: Found, name: string): string {
+/** The item's own issue date when the rule names where to find it and it can be read. */
+async function itemDate(page: Page, rule: Rule): Promise<string | null> {
+  if (!rule.item.dateSelector) return null
+  const node = page.locator(rule.item.dateSelector).first()
+  if ((await node.count()) === 0) return null
+  const attribute = await node.getAttribute('datetime')
+  return parseIssueDate(attribute ?? '') ?? parseIssueDate((await node.textContent()) ?? '')
+}
+
+function folderFor(task: Task, item: Found, name: string, issueDate: string | null): string {
   return resolveFolder(task.rule.pathPattern, {
     site: task.rule.name,
     collection: item.collection,
     item: name,
-    date: task.issueDate ?? task.runDate,
+    date: issueDate ?? task.issueDate ?? task.runDate,
   })
 }
 
@@ -370,15 +379,23 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
       try {
         const problem = urlProblem(item.url, navigateHosts, config.fixtureOrigin)
         if (problem) throw new WorkerError('navigation-host', 'The item address is not allowed.')
-        // A preview only needs the item page when the name comes from it.
-        const visit = task.kind === 'crawl' || task.rule.item.nameSelector !== undefined
+        // A preview only needs the item page when the name or date comes from it.
+        const visit = task.kind === 'crawl' || task.rule.item.nameSelector !== undefined || task.rule.item.dateSelector !== undefined
         if (visit) {
           await goto(page, item.url)
           await requireSignedIn(page, task.rule)
         }
         const name = visit ? await itemName(page, item, task.rule) : item.linkText || decodeURIComponent(item.itemId.split('/').pop() ?? 'item')
-        const relativeFolder = folderFor(task, item, name)
-        const common = { taskId: id, itemId: item.itemId, name, relativeFolder, ...(item.collection ? { collection: item.collection } : {}) }
+        const issueDate = visit ? await itemDate(page, task.rule) : null
+        const relativeFolder = folderFor(task, item, name, issueDate)
+        const common = {
+          taskId: id,
+          itemId: item.itemId,
+          name,
+          relativeFolder,
+          ...(issueDate ? { issueDate } : {}),
+          ...(item.collection ? { collection: item.collection } : {}),
+        }
 
         if (task.kind === 'preview') {
           emit({ type: 'item', ...common })

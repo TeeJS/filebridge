@@ -1,7 +1,7 @@
 // Tests that need no browser: names, hosts, addresses and structural validation.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { filenameKey, patternIssues, resolveFolder, sanitizeFilename, sanitizeSegment } from './names.js'
+import { filenameKey, parseIssueDate, patternIssues, resolveFolder, sanitizeFilename, sanitizeSegment } from './names.js'
 import { isHostname, isPublicAddress, pinHosts, resolverRules, urlProblem } from './net.js'
 import type { Rule, Task } from './protocol.js'
 import { loginIssues, ruleIssues, taskIssues } from './validate.js'
@@ -118,6 +118,53 @@ test('fixture mode pins nothing and refuses any other host', async () => {
   assert.equal(pins.size, 0)
   await assert.rejects(pinHosts(['example.com'], fixture))
   await assert.rejects(pinHosts(['not a host'], null))
+})
+
+test('pinning refuses a host with any non-public answer and prefers IPv4', async () => {
+  const answers: Record<string, { address: string; family: number }[]> = {
+    'good.example.com': [
+      { address: '2606:2800:220:1::1', family: 6 },
+      { address: '93.184.216.34', family: 4 },
+    ],
+    'v6only.example.com': [{ address: '2606:2800:220:1::2', family: 6 }],
+    'rebind.example.com': [
+      { address: '93.184.216.34', family: 4 },
+      { address: '192.168.1.10', family: 4 },
+    ],
+    'inside.example.com': [{ address: '10.0.0.5', family: 4 }],
+    'empty.example.com': [],
+  }
+  const asked: string[] = []
+  const resolve = async (host: string): Promise<{ address: string; family: number }[]> => {
+    asked.push(host)
+    return answers[host] ?? []
+  }
+  const pins = await pinHosts(['good.example.com', 'GOOD.example.com', 'v6only.example.com'], null, resolve)
+  assert.deepEqual([...pins], [['good.example.com', '93.184.216.34'], ['v6only.example.com', '2606:2800:220:1::2']])
+  assert.deepEqual(asked, ['good.example.com', 'v6only.example.com'])
+  for (const host of ['rebind.example.com', 'inside.example.com', 'empty.example.com']) {
+    await assert.rejects(pinHosts(['good.example.com', host], null, resolve), host)
+  }
+})
+
+test('issue dates are read only from unambiguous forms', () => {
+  const cases: [string, string | null][] = [
+    ['2026-12-05', '2026-12-05'],
+    ['2026-12-05T08:00:00Z', '2026-12-05'],
+    ['2026-12', '2026-12-01'],
+    ['December 2026', '2026-12-01'],
+    ['Posted Dec 5, 2026', '2026-12-05'],
+    ['Released on 5 December 2026', '2026-12-05'],
+    ['Sept. 3rd, 2026', '2026-09-03'],
+    ['  May\n 2026 ', '2026-05-01'],
+    ['5/12/2026', null],
+    ['Issue 12, 2026', null],
+    ['February 30, 2026', null],
+    ['2026-13-01', null],
+    ['December 1999', null],
+    ['', null],
+  ]
+  for (const [text, expected] of cases) assert.equal(parseIssueDate(text), expected, text)
 })
 
 test('resolver rules end by making every other name unresolvable', () => {

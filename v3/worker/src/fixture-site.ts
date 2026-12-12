@@ -22,8 +22,8 @@ interface FileSpec {
   offHost?: boolean
 }
 
-const ITEMS: Record<string, { title: string; files: FileSpec[] }> = {
-  alpha: { title: 'Alpha: Ring/Set', files: [{ name: 'alpha-1.zip', body: 'ALPHA-ONE' }, { name: 'alpha-2.zip', body: 'ALPHA-TWO' }] },
+const ITEMS: Record<string, { title: string; issued?: string; files: FileSpec[] }> = {
+  alpha: { title: 'Alpha: Ring/Set', issued: 'March 2026', files: [{ name: 'alpha-1.zip', body: 'ALPHA-ONE' }, { name: 'alpha-2.zip', body: 'ALPHA-TWO' }] },
   beta: { title: 'Beta', files: [{ name: 'beta.zip', body: 'BETA' }] },
   dup: { title: 'Duplicate names', files: [{ name: 'same.zip', body: 'FIRST' }, { name: 'SAME.zip', body: 'SECOND' }] },
   html: { title: 'Login page as file', files: [{ name: 'model.zip', body: '<!DOCTYPE html><html><body>Please sign in</body></html>', type: 'text/html' }] },
@@ -97,7 +97,7 @@ export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Pr
         .join('')
       // Rows stay hidden until the prepare step is clicked.
       const script = `<script>document.getElementById('show').addEventListener('click',function(){document.getElementById('files').hidden=false})</script>`
-      send(res, 200, 'text/html', page(spec.title, `<div id="account">member</div><h1 class="title">${spec.title}</h1><button id="show">Show files</button><div id="files" hidden>${rows}</div>${script}`))
+      send(res, 200, 'text/html', page(spec.title, `<div id="account">member</div><h1 class="title">${spec.title}</h1>${spec.issued ? `<time class="issued">${spec.issued}</time>` : ''}<button id="show">Show files</button><div id="files" hidden>${rows}</div>${script}`))
       return
     }
     const file = /^\/files\/([a-z]+)\/(\d+)$/.exec(url.pathname)

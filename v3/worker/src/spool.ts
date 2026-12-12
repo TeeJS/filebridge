@@ -6,6 +6,38 @@ import { lstat, mkdir, open, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { TASK_ID } from './validate.js'
 
+export interface SweepOptions {
+  ttlMs: number
+  maxBytes: number
+  graceMs: number
+  live: ReadonlySet<string>
+  now?: number
+}
+
+export interface SweepResult {
+  removed: string[]
+  bytes: number
+}
+
+/** Bytes of regular files under a directory. Symbolic links are neither followed nor counted. */
+async function treeBytes(dir: string): Promise<number> {
+  let total = 0
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch {
+    return 0
+  }
+  for (const name of names) {
+    const entry = path.join(dir, name)
+    const info = await lstat(entry).catch(() => null)
+    if (!info) continue
+    if (info.isFile()) total += info.size
+    else if (info.isDirectory()) total += await treeBytes(entry)
+  }
+  return total
+}
+
 export class Spool {
   private readonly root: string
 
@@ -63,6 +95,49 @@ export class Spool {
     }
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('task spool is not a plain directory; left untouched')
     await rm(dir, { recursive: true, force: true })
+  }
+
+  /**
+   * Removes abandoned task spools. Only plain directories directly under the spool whose
+   * name is a task id are ever considered; anything else is left alone and not counted.
+   * A spool older than ttlMs goes first. If the rest still exceeds maxBytes, the oldest
+   * go next, but never a live task and never one younger than graceMs, which the engine
+   * may still be reading. Returns what was removed and the bytes that remain.
+   */
+  async sweep(options: SweepOptions): Promise<SweepResult> {
+    const now = options.now ?? Date.now()
+    const removed: string[] = []
+    let names: string[]
+    try {
+      names = await readdir(this.root)
+    } catch {
+      return { removed, bytes: 0 }
+    }
+    const kept: { id: string; bytes: number; mtime: number; live: boolean }[] = []
+    for (const name of names) {
+      if (!TASK_ID.test(name)) continue
+      const dir = path.join(this.root, name)
+      const info = await lstat(dir).catch(() => null)
+      if (!info || !info.isDirectory() || info.isSymbolicLink()) continue
+      const live = options.live.has(name)
+      if (!live && options.ttlMs > 0 && now - info.mtimeMs > options.ttlMs) {
+        await rm(dir, { recursive: true, force: true })
+        removed.push(name)
+        continue
+      }
+      kept.push({ id: name, bytes: await treeBytes(dir), mtime: info.mtimeMs, live })
+    }
+    let bytes = kept.reduce((sum, entry) => sum + entry.bytes, 0)
+    if (options.maxBytes > 0 && bytes > options.maxBytes) {
+      const candidates = kept.filter((entry) => !entry.live && now - entry.mtime > options.graceMs).sort((a, b) => a.mtime - b.mtime)
+      for (const entry of candidates) {
+        if (bytes <= options.maxBytes) break
+        await rm(path.join(this.root, entry.id), { recursive: true, force: true })
+        removed.push(entry.id)
+        bytes -= entry.bytes
+      }
+    }
+    return { removed, bytes }
   }
 
   /** Where the browser writes in-progress downloads. */
