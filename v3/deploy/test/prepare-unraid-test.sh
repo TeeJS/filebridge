@@ -20,6 +20,10 @@ set -Eeuo pipefail
 
 ((EUID == 0)) || { printf 'Run as root (CI: sudo).\n' >&2; exit 2; }
 [[ $(uname -s) == Linux ]] || { printf 'Linux only.\n' >&2; exit 2; }
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux ]] || {
+	printf 'Ephemeral GitHub Linux runner only; never run this fixture on an Unraid host.\n' >&2
+	exit 2
+}
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 deploy=$(cd -- "$here/.." && pwd)
@@ -37,8 +41,18 @@ work=$(mktemp -d /tmp/filebridge3-prep-work.XXXXXX)
 pools=()
 cleanup() {
 	local p
-	for p in "${pools[@]}"; do rm -rf -- "$p"; done
-	rm -rf -- "$work"
+	for p in "${pools[@]}"; do
+		if [[ $p == /mnt/filebridge3-prep-test.?????? && -d $p && ! -L $p && $(realpath -- "$p") == "$p" ]]; then
+			rm -rf -- "$p"
+		else
+			printf 'Refusing cleanup of unexpected fixture path: %s\n' "$p" >&2
+		fi
+	done
+	if [[ $work == /tmp/filebridge3-prep-work.?????? && -d $work && ! -L $work && $(realpath -- "$work") == "$work" ]]; then
+		rm -rf -- "$work"
+	else
+		printf 'Refusing cleanup of unexpected fixture work directory: %s\n' "$work" >&2
+	fi
 }
 trap cleanup EXIT
 
@@ -211,7 +225,10 @@ refusal() { # NAME EXPECTED-TEXT [KEY=VALUE ...]
 	local expected=$2
 	shift 2
 	new_pool
-	write_settings "$settings" "$@"
+	local value
+	local -a scoped=()
+	for value; do scoped+=("${value//@POOL@/$pool}"); done
+	write_settings "$settings" "${scoped[@]}"
 	local snap
 	snap=$(snapshot "$pool")
 	run_prepare --apply "$settings"
@@ -228,17 +245,17 @@ refusal "compose config rejects" "docker compose does not accept"
 mock_env=()
 
 refusal "spool inside state" "must not be inside" \
-	"FILEBRIDGE_SPOOL_DIR=$pool/appdata/filebridge3/state/spool"
+	'FILEBRIDGE_SPOOL_DIR=@POOL@/appdata/filebridge3/state/spool'
 refusal "checkout outside any pool path" "must be below a pool or disk" \
 	"FILEBRIDGE_DESTINATION_DIR=$v3/pilot-test"
 refusal "user share path" "direct pool or disk path" \
 	"FILEBRIDGE_STATE_DIR=/mnt/user/appdata/filebridge3-test/state"
 refusal "legacy 2.0.1 name" "named like a FileBridge 2.0.1" \
-	"FILEBRIDGE_STATE_DIR=$pool/appdata/FileBridge"
+	'FILEBRIDGE_STATE_DIR=@POOL@/appdata/FileBridge'
 refusal "relative path" "must be an absolute path" \
 	"FILEBRIDGE_PROFILE_DIR=appdata/profiles"
 refusal "dot-dot in path" "no trailing" \
-	"FILEBRIDGE_PROFILE_DIR=$pool/appdata/../profiles"
+	'FILEBRIDGE_PROFILE_DIR=@POOL@/appdata/../profiles'
 refusal "missing key" "FILEBRIDGE_SPOOL_DIR is missing" "FILEBRIDGE_SPOOL_DIR="
 refusal "root uid" "never run as root" "FILEBRIDGE_UID=0"
 refusal "pool not mounted" "is not a mounted pool" \
