@@ -3,7 +3,7 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiFailure, errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
-import type { Account } from '../api/types'
+import type { Account, WebLoginStatus } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { formatDateTime } from '../lib/format'
 import { googleFailure } from '../lib/googleResult'
@@ -24,6 +24,13 @@ const busy = ref(false)
 const confirmDisconnect = ref(false)
 /** A sign-in page the engine has prepared; shown as a link so the browser does not block it. */
 const link = ref<{ accountId: string; url: string; expiresAt: string } | null>(null)
+/**
+ * A web site sign-in in progress. It ends only when the engine says so or the owner closes
+ * it; this page never assumes the sign-in worked.
+ */
+const webLogin = ref<{ accountId: string; label: string; leaseId: string; url: string; expiresAt: string } | null>(null)
+/** Why the last Finish attempt did not complete; shown beside the open sign-in. */
+const webWaiting = ref('')
 
 const google = reactive({ clientId: '', clientSecret: '', redirectUrl: '' })
 const googleFields = ref<Record<string, string>>({})
@@ -50,12 +57,75 @@ function stateTone(account: Account): Tone {
   return 'muted'
 }
 
+/** True while `error` holds a failed reload rather than a failed action. */
+let loadFailed = false
+
 async function load(): Promise<void> {
   try {
     accounts.value = await api.accounts()
-    error.value = ''
+    // Clear only this function's own message. Every action ends with a reload, which
+    // must not wipe the failure that action has just reported.
+    if (loadFailed) error.value = ''
+    loadFailed = false
   } catch (err) {
     error.value = errorMessage(err)
+    loadFailed = true
+  }
+  await checkWebLogin()
+}
+
+const START_AGAIN = 'Choose Start sign-in to try again.'
+
+/**
+ * Applies what the engine reports about the open sign-in. Returns true while it is still
+ * open. Only "connected" from the engine counts as signed in.
+ */
+function applyWebStatus(status: WebLoginStatus, asked: boolean): boolean {
+  const open = webLogin.value
+  if (!open) return false
+  switch (status.state) {
+    case 'waiting':
+      if (asked) {
+        webWaiting.value =
+          status.message ??
+          'The site does not show you as signed in yet. Finish signing in on the sign-in page, then choose Finish sign-in again.'
+      }
+      return true
+    case 'connected':
+      webLogin.value = null
+      webWaiting.value = ''
+      // Announce it only as the answer to Finish sign-in; otherwise the account's state shows it.
+      if (asked) notice.value = `${open.label} is signed in.`
+      return false
+    case 'expired':
+      webLogin.value = null
+      webWaiting.value = ''
+      warning.value = `The sign-in page for ${open.label} expired before the sign-in was finished. ${START_AGAIN}`
+      return false
+    case 'failed':
+      webLogin.value = null
+      webWaiting.value = ''
+      error.value = `${status.message ?? `The sign-in for ${open.label} could not be finished.`} ${START_AGAIN}`
+      return false
+  }
+}
+
+/** Notices when an open sign-in has ended on the engine's side. It never finishes one. */
+async function checkWebLogin(): Promise<void> {
+  const open = webLogin.value
+  if (!open || busy.value) return
+  try {
+    const status = await api.webLoginStatus(open.accountId, open.leaseId)
+    if (webLogin.value?.leaseId !== open.leaseId || busy.value) return
+    // A sign-in finished from elsewhere shows in the account's own state; reload to get it.
+    if (!applyWebStatus(status, false) && status.state === 'connected') accounts.value = await api.accounts()
+  } catch (err) {
+    if (err instanceof ApiFailure && err.code === 'not_found' && webLogin.value?.leaseId === open.leaseId) {
+      webLogin.value = null
+      webWaiting.value = ''
+      warning.value = `The sign-in page for ${open.label} is no longer open. ${START_AGAIN}`
+    }
+    // Any other failure leaves the sign-in as it is; Finish and Close report their own errors.
   }
 }
 
@@ -72,10 +142,12 @@ async function run(work: () => Promise<void>): Promise<void> {
   notice.value = ''
   warning.value = ''
   googleError.value = ''
+  loadFailed = false
   try {
     await work()
   } catch (err) {
     error.value = errorMessage(err)
+    loadFailed = false
     googleFields.value = errorFields(err)
   } finally {
     busy.value = false
@@ -127,7 +199,44 @@ function connectGoogle(account: Account): Promise<void> {
 function startWebLogin(account: Account): Promise<void> {
   return run(async () => {
     const result = await api.startWebLogin(account.id)
-    link.value = { accountId: account.id, url: result.url, expiresAt: result.expiresAt }
+    link.value = null
+    webWaiting.value = ''
+    webLogin.value = {
+      accountId: account.id,
+      label: account.label,
+      leaseId: result.id,
+      url: result.url,
+      expiresAt: result.expiresAt,
+    }
+  })
+}
+
+/** Asks the engine to check the site. Nothing is reported as signed in unless it says so. */
+function finishWebLogin(): Promise<void> {
+  return run(async () => {
+    const open = webLogin.value
+    if (!open) return
+    webWaiting.value = ''
+    const status = await api.completeWebLogin(open.accountId, open.leaseId)
+    if (status.state !== 'waiting') await Promise.all([refresh(), load()])
+    applyWebStatus(status, true)
+  })
+}
+
+function closeWebLogin(): Promise<void> {
+  return run(async () => {
+    const open = webLogin.value
+    if (!open) return
+    try {
+      await api.closeWebLogin(open.accountId, open.leaseId)
+    } catch (err) {
+      // Already gone on the engine's side is the result that was asked for.
+      if (!(err instanceof ApiFailure && err.code === 'not_found')) throw err
+    }
+    webLogin.value = null
+    webWaiting.value = ''
+    notice.value = `The sign-in page for ${open.label} is closed. The account was not changed.`
+    await load()
   })
 }
 
@@ -266,7 +375,7 @@ onMounted(() => {
             </button>
           </template>
           <button
-            v-else
+            v-else-if="webLogin?.accountId !== account.id"
             type="button"
             :class="{ primary: account.state !== 'connected' }"
             :disabled="busy || data.config?.workerAvailable === false"
@@ -287,6 +396,50 @@ onMounted(() => {
         >Open the sign-in page</a>
         <span class="sub"> · ready until {{ formatDateTime(link.expiresAt) }}. This page updates when the sign-in is complete.</span>
       </p>
+      <div
+        v-if="webLogin && webLogin.accountId === account.id"
+        class="notice"
+      >
+        <p>
+          <a
+            :href="webLogin.url"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Open the sign-in page</a>
+          <span class="sub"> · open until {{ formatDateTime(webLogin.expiresAt) }}, in this browser only.</span>
+        </p>
+        <p>
+          Sign in to the site on that page, then come back here and choose Finish sign-in. FileBridge checks the
+          site itself; the account is not marked as signed in until that check passes.
+        </p>
+        <p
+          v-if="webWaiting"
+          class="tone-warn"
+          role="status"
+        >
+          {{ webWaiting }}
+        </p>
+        <div
+          v-if="canWrite"
+          class="actions"
+        >
+          <button
+            type="button"
+            class="primary"
+            :disabled="busy"
+            @click="finishWebLogin"
+          >
+            Finish sign-in
+          </button>
+          <button
+            type="button"
+            :disabled="busy"
+            @click="closeWebLogin"
+          >
+            Close sign-in
+          </button>
+        </div>
+      </div>
       <dl class="facts">
         <dt>Last checked</dt>
         <dd>{{ formatDateTime(account.lastCheckedAt) }}</dd>

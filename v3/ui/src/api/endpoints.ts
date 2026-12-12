@@ -21,6 +21,7 @@ import type {
   RunState,
   Session,
   SiteRule,
+  WebLoginStatus,
 } from './types'
 
 export interface Paging {
@@ -83,6 +84,14 @@ export const api = {
   disconnectGoogle: (): Promise<Ok> => request('DELETE', '/accounts/google', {}),
   startWebLogin: (ruleId: string): Promise<LoginSession> =>
     request('POST', `/accounts/web/${id(ruleId)}/login`, {}),
+  /** Reads a sign-in in progress; it does not finish it. */
+  webLoginStatus: (ruleId: string, leaseId: string): Promise<WebLoginStatus> =>
+    request('GET', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}`),
+  /** Asks the engine to check the site and, if it is signed in, to finish the sign-in. */
+  completeWebLogin: (ruleId: string, leaseId: string): Promise<WebLoginStatus> =>
+    request('POST', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}/complete`, {}),
+  closeWebLogin: (ruleId: string, leaseId: string): Promise<unknown> =>
+    request('DELETE', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}`, {}),
 
   rules: (): Promise<SiteRule[]> => request('GET', '/rules'),
   ruleDefinition: (ruleId: string): Promise<{ definition: unknown }> => request('GET', `/rules/${id(ruleId)}`),

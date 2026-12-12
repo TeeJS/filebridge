@@ -113,11 +113,12 @@ function buildDraft(): JobDraft {
     allowedHosts: splitLines(form.allowedHosts),
     schedule,
     compare: { ...form.compare },
-    subfolderFromSource: form.subfolderFromSource,
+    // Drive only; the control is hidden for a web job, so a value left over from Drive is not sent.
+    subfolderFromSource: form.provider === 'drive' && form.subfolderFromSource,
     include: splitLines(form.include),
     exclude: splitLines(form.exclude),
   }
-  if (form.provider === 'drive' && form.issueMonth !== '') draft.issueMonth = form.issueMonth
+  if (form.issueMonth !== '') draft.issueMonth = form.issueMonth
   if (form.provider === 'web') draft.web = { ruleId: form.ruleId, maxItems: Number(form.maxItems) }
   return draft
 }
@@ -376,11 +377,8 @@ onMounted(async () => {
             >{{ fields.relativeDestination }}</span>
           </div>
         </div>
-        <div
-          v-if="form.provider === 'drive'"
-          class="field"
-        >
-          <label for="job-month">Issue month</label>
+        <div class="field">
+          <label for="job-month">{{ form.provider === 'web' ? 'Fallback issue month' : 'Issue month' }}</label>
           <input
             id="job-month"
             v-model="form.issueMonth"
@@ -388,13 +386,23 @@ onMounted(async () => {
             :disabled="readOnly"
             style="max-width: 14rem"
           >
-          <span class="hint">Optional. Used in the destination when each month goes into its own folder.</span>
+          <span
+            v-if="form.provider === 'web'"
+            class="hint"
+          >Optional. Used only for an item whose page shows no date; a date from the site always wins. Left empty, such an item uses the day of the run.</span>
+          <span
+            v-else
+            class="hint"
+          >Optional. Used in the destination when each month goes into its own folder.</span>
           <span
             v-if="fields.issueMonth"
             class="error"
           >{{ fields.issueMonth }}</span>
         </div>
-        <label class="check">
+        <label
+          v-if="form.provider === 'drive'"
+          class="check"
+        >
           <input
             v-model="form.subfolderFromSource"
             type="checkbox"
@@ -561,7 +569,17 @@ onMounted(async () => {
             >{{ fields.exclude }}</span>
           </div>
         </div>
-        <div class="field">
+        <p
+          v-if="form.provider === 'web'"
+          class="sub"
+        >
+          A web job downloads each item once. An item is remembered only after all of its files are saved. A file
+          that already exists with different content is kept, not replaced, and that item is reported for review.
+        </p>
+        <div
+          v-if="form.provider === 'drive'"
+          class="field"
+        >
           <label for="job-mode">Download</label>
           <select
             id="job-mode"
@@ -577,7 +595,7 @@ onMounted(async () => {
           </select>
         </div>
         <div
-          v-if="form.compare.mode === 'changed'"
+          v-if="form.provider === 'drive' && form.compare.mode === 'changed'"
           class="field"
         >
           <span class="label">A file counts as changed when it differs in</span>
