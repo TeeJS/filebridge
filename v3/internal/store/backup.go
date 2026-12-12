@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 // snapshotSchema is the newest database layout this build can read.
@@ -24,6 +25,10 @@ const snapshotSchema = 1
 // in use. A snapshot is one finished file; any of these beside it means it is not.
 var snapshotCompanions = []string{"-wal", "-shm", "-journal"}
 
+// snapshotVerifyHook is a test seam. It runs after SQLite has read the snapshot and
+// before the final identity and content checks. It is nil outside tests.
+var snapshotVerifyHook func(target string)
+
 // SnapshotInfo describes a snapshot that was read completely and found sound.
 type SnapshotInfo struct {
 	Bytes   int64
@@ -32,6 +37,12 @@ type SnapshotInfo struct {
 	Records int
 	// ByKind counts records per kind. It holds no record content.
 	ByKind map[string]int
+
+	// DirectoryFlushLimited is set by Snapshot when the snapshot's directory could
+	// not be flushed. The file's content was flushed and read back, but its name
+	// may not survive a power loss. This is a limit of the file system that the
+	// caller must report; the read-back does not cure it.
+	DirectoryFlushLimited bool
 }
 
 // Snapshot writes a consistent copy of the whole state into newFile, which must not
@@ -41,8 +52,9 @@ type SnapshotInfo struct {
 // returns. The secrets stay where they are: a snapshot is as unreadable without the
 // key file as the state database is.
 //
-// On any failure the file this call created is removed again; nothing else is
-// ever removed or replaced.
+// Snapshot never removes or replaces anything. When it fails after it has created
+// newFile, the partial or unverified file stays where it is for the owner to look
+// at, and the name cannot be used for another snapshot until the owner removes it.
 func (s *Store) Snapshot(ctx context.Context, newFile string) (SnapshotInfo, error) {
 	if s == nil || s.db == nil || s.box == nil {
 		return SnapshotInfo{}, errors.New("snapshot requires an open store")
@@ -65,50 +77,39 @@ func (s *Store) Snapshot(ctx context.Context, newFile string) (SnapshotInfo, err
 		return SnapshotInfo{}, fmt.Errorf("snapshot file must be new: %w", err)
 	}
 	if err := reserved.Close(); err != nil {
-		os.Remove(target)
-		return SnapshotInfo{}, err
+		return SnapshotInfo{}, fmt.Errorf("snapshot file could not be prepared; it was left in place: %w", err)
 	}
-	info, err := s.fillSnapshot(ctx, target)
-	if err != nil {
-		os.Remove(target)
-		return SnapshotInfo{}, err
-	}
-	return info, nil
-}
-
-func (s *Store) fillSnapshot(ctx context.Context, target string) (SnapshotInfo, error) {
 	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", target); err != nil {
-		return SnapshotInfo{}, fmt.Errorf("write snapshot: %w", err)
+		return SnapshotInfo{}, fmt.Errorf("write snapshot; the unfinished file was left in place: %w", err)
 	}
 	file, err := os.OpenFile(target, os.O_RDWR, 0)
 	if err != nil {
-		return SnapshotInfo{}, err
+		return SnapshotInfo{}, fmt.Errorf("flush snapshot; the unverified file was left in place: %w", err)
 	}
 	syncErr := file.Sync()
 	closeErr := file.Close()
-	if syncErr != nil {
-		return SnapshotInfo{}, fmt.Errorf("flush snapshot: %w", syncErr)
+	if syncErr != nil || closeErr != nil {
+		return SnapshotInfo{}, fmt.Errorf("flush snapshot; the unverified file was left in place: %w", errors.Join(syncErr, closeErr))
 	}
-	if closeErr != nil {
-		return SnapshotInfo{}, closeErr
-	}
-	// Not every file system can flush a directory; the read-back below is the proof.
+	limited := true
 	if dir, err := os.Open(filepath.Dir(target)); err == nil {
-		_ = dir.Sync()
+		limited = dir.Sync() != nil
 		dir.Close()
 	}
 	info, err := verifySnapshot(ctx, target, s.box)
 	if err != nil {
-		return SnapshotInfo{}, fmt.Errorf("snapshot failed its read-back: %w", err)
+		return SnapshotInfo{}, fmt.Errorf("snapshot failed its read-back and was left in place: %w", err)
 	}
+	info.DirectoryFlushLimited = limited
 	return info, nil
 }
 
 // VerifySnapshot reads a snapshot completely without changing it or anything beside
 // it: no lock file, no write-ahead log, no temporary copy. It refuses a file that is
 // not a plain file, one with SQLite companion files beside it, a newer or
-// uninitialized layout, a database that fails SQLite's integrity check, and any
-// record that the key does not decrypt.
+// uninitialized layout, a database that fails SQLite's integrity check, any record
+// that the key does not decrypt or that the store could not read back after a
+// restore, and a file that was replaced or changed while it was being read.
 func VerifySnapshot(ctx context.Context, file string, key []byte) (SnapshotInfo, error) {
 	if len(key) != 32 {
 		return SnapshotInfo{}, errors.New("state encryption requires a 32-byte key")
@@ -139,6 +140,8 @@ func noCompanions(target string) error {
 	return nil
 }
 
+// plainFile reports the name's own entry and refuses anything but a regular file.
+// It does not follow a link.
 func plainFile(target string) (os.FileInfo, error) {
 	info, err := os.Lstat(target)
 	if err != nil {
@@ -150,17 +153,40 @@ func plainFile(target string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func verifySnapshot(ctx context.Context, target string, box cipher.AEAD) (out SnapshotInfo, err error) {
-	before, err := plainFile(target)
+// openPlain opens the name for reading and proves that the open file is the plain
+// file the name stands for, not something a link led to or that was swapped in.
+func openPlain(target string) (*os.File, os.FileInfo, error) {
+	named, err := plainFile(target)
 	if err != nil {
-		return out, err
+		return nil, nil, err
 	}
+	handle, err := os.Open(target)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened, err := handle.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(named, opened) {
+		handle.Close()
+		return nil, nil, errors.New("snapshot changed while it was being opened")
+	}
+	return handle, opened, nil
+}
+
+func verifySnapshot(ctx context.Context, target string, box cipher.AEAD) (SnapshotInfo, error) {
 	if err := noCompanions(target); err != nil {
-		return out, err
+		return SnapshotInfo{}, err
 	}
-	out.Bytes = before.Size()
-	if out.SHA256, err = fileSHA256(ctx, target); err != nil {
-		return out, err
+	// The handle stays open for the whole verification. It pins the file that was
+	// checked first, so that a replacement of the name and a change of the content
+	// can both be told apart from the original afterwards.
+	handle, before, err := openPlain(target)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	defer handle.Close()
+	out := SnapshotInfo{Bytes: before.Size()}
+	if out.SHA256, err = handleSHA256(ctx, handle); err != nil {
+		return SnapshotInfo{}, err
 	}
 	p := filepath.ToSlash(target)
 	if runtime.GOOS == "windows" {
@@ -171,7 +197,7 @@ func verifySnapshot(ctx context.Context, target string, box cipher.AEAD) (out Sn
 	query := url.Values{"mode": {"ro"}, "immutable": {"1"}, "_pragma": {"query_only(1)"}}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: p, RawQuery: query.Encode()}).String())
 	if err != nil {
-		return out, err
+		return SnapshotInfo{}, err
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
@@ -182,13 +208,29 @@ func verifySnapshot(ctx context.Context, target string, box cipher.AEAD) (out Sn
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
-	// Reading must have left the file and its surroundings exactly as they were.
-	after, err := plainFile(target)
+	if snapshotVerifyHook != nil {
+		snapshotVerifyHook(target)
+	}
+	// What SQLite read must be what was hashed: the name must still stand for the
+	// pinned file, as a plain file, and that file's bytes must hash the same again.
+	// Size and time alone would miss a same-size replacement.
+	named, err := plainFile(target)
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
-	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
-		return SnapshotInfo{}, errors.New("snapshot changed while it was being verified")
+	pinned, err := handle.Stat()
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	if !os.SameFile(before, named) || !os.SameFile(before, pinned) || named.Size() != before.Size() || !named.ModTime().Equal(before.ModTime()) {
+		return SnapshotInfo{}, errors.New("snapshot was replaced or changed while it was being verified")
+	}
+	again, err := handleSHA256(ctx, handle)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	if again != out.SHA256 {
+		return SnapshotInfo{}, errors.New("snapshot content changed while it was being verified")
 	}
 	if err := noCompanions(target); err != nil {
 		return SnapshotInfo{}, err
@@ -229,34 +271,60 @@ func readSnapshot(ctx context.Context, db *sql.DB, box cipher.AEAD, out *Snapsho
 	if lines != 1 || !sound {
 		return errors.New("snapshot is damaged; SQLite's integrity check failed")
 	}
-	// Every record must decrypt, not only the key check: a snapshot that opens but
-	// holds records sealed with another key would restore into a broken state.
+	// Every record is read the way the store reads it after a restore: all of the
+	// columns the store selects and indexes by must be there and well formed, and
+	// the payload must decrypt under its own kind and ID. A snapshot that opens but
+	// holds one record the store cannot get back would restore into a broken state.
 	reader := &Store{box: box}
-	rows, err := db.QueryContext(ctx, "SELECT kind,id,payload FROM records ORDER BY seq")
+	rows, err := db.QueryContext(ctx, "SELECT seq,kind,id,version,job_id,state,request_key,created_at,payload FROM records ORDER BY seq")
 	if err != nil {
-		return errors.New("snapshot has no readable records")
+		return errors.New("snapshot does not have the state record layout")
 	}
 	defer rows.Close()
 	out.ByKind = map[string]int{}
+	identities := map[string]bool{}
+	requests := map[string]bool{}
 	keyChecked := false
 	for rows.Next() {
-		var kind, id string
+		var seq, version sql.NullInt64
+		var kind, id, jobID, state, requestKey, created sql.NullString
 		var encrypted []byte
-		if err := rows.Scan(&kind, &id, &encrypted); err != nil {
+		if err := rows.Scan(&seq, &kind, &id, &version, &jobID, &state, &requestKey, &created, &encrypted); err != nil {
 			return errors.New("snapshot has an unreadable record")
 		}
-		plain, err := reader.open(kind, id, encrypted)
+		if !seq.Valid || !kind.Valid || kind.String == "" || !id.Valid || id.String == "" || !jobID.Valid || !state.Valid || !created.Valid || encrypted == nil {
+			return errors.New("a snapshot record is missing a required field")
+		}
+		if !version.Valid || version.Int64 < 1 {
+			return errors.New("a snapshot record has an invalid version")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, created.String); err != nil {
+			return errors.New("a snapshot record has an invalid creation time")
+		}
+		identity := kind.String + "\x00" + id.String
+		if identities[identity] {
+			return errors.New("snapshot holds the same record twice")
+		}
+		identities[identity] = true
+		if requestKey.Valid {
+			request := kind.String + "\x00" + requestKey.String
+			if requests[request] {
+				return errors.New("snapshot holds the same request twice")
+			}
+			requests[request] = true
+		}
+		plain, err := reader.open(kind.String, id.String, encrypted)
 		if err != nil {
 			return errors.New("a snapshot record could not be decrypted; the key is wrong or the snapshot is damaged")
 		}
 		if !json.Valid(plain) {
 			return errors.New("a snapshot record is not valid state")
 		}
-		if kind == "internal" && id == "key-check" {
+		if kind.String == "internal" && id.String == "key-check" {
 			keyChecked = true
 		}
 		out.Records++
-		out.ByKind[kind]++
+		out.ByKind[kind.String]++
 	}
 	if err := rows.Err(); err != nil {
 		return errors.New("snapshot has an unreadable record")
@@ -267,12 +335,11 @@ func readSnapshot(ctx context.Context, db *sql.DB, box cipher.AEAD, out *Snapsho
 	return nil
 }
 
-func fileSHA256(ctx context.Context, target string) (string, error) {
-	file, err := os.Open(target)
-	if err != nil {
+// handleSHA256 hashes the whole open file from its start, whatever was read before.
+func handleSHA256(ctx context.Context, file *os.File) (string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	defer file.Close()
 	hash := sha256.New()
 	buffer := make([]byte, 1<<20)
 	for {
