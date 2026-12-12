@@ -84,7 +84,9 @@ func (e *Engine) SaveGoogleConfig(ctx context.Context, p auth.Principal, input G
 	}
 	e.oauthMu.Lock()
 	defer e.oauthMu.Unlock()
+	withdrawn := ""
 	err = e.State.Update(ctx, func(tx *store.Tx) error {
+		withdrawn = ""
 		old, err := tx.Get(ctx, "google_config", "main")
 		var previous googleSettings
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -111,7 +113,8 @@ func (e *Engine) SaveGoogleConfig(ctx context.Context, p auth.Principal, input G
 			return err
 		}
 		if previous.ClientID != "" && previous.ClientID != input.ClientID {
-			return disconnectGoogleTx(ctx, tx)
+			withdrawn, err = disconnectGoogleTx(ctx, tx)
+			return err
 		}
 		return nil
 	})
@@ -119,7 +122,53 @@ func (e *Engine) SaveGoogleConfig(ctx context.Context, p auth.Principal, input G
 		return model.GoogleConfig{}, err
 	}
 	e.Events.Publish(events.Change{Kind: "account", ID: "google"})
+	// The new client is saved and the old account is gone locally. oauthMu is still
+	// held, so no new sign-in can complete until Google has been told.
+	if !e.revokeGoogle(ctx, withdrawn) {
+		return model.GoogleConfig{}, fail("unavailable", "The new Google client was saved and Google Drive was disconnected here, but Google did not confirm that the old access was withdrawn. "+googleRevokeAdvice)
+	}
 	return e.googleConfig(ctx)
+}
+
+const googleRevokeURL = "https://oauth2.googleapis.com/revoke"
+const googleRevokeAdvice = "To be sure, remove FileBridge under Third-party access in your Google Account."
+
+// revokeGoogle asks Google to withdraw a token that has already been deleted here.
+// It is best effort and bounded: the caller has committed the local change first, and
+// a failure never restores the token. It reports whether Google confirmed that the
+// token no longer works. Neither the token nor Google's reply leaves this function.
+func (e *Engine) revokeGoogle(ctx context.Context, token string) bool {
+	if token == "" {
+		return true
+	}
+	// The request that asked for this may be abandoned; the withdrawal should still be sent.
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(bounded, "POST", googleRevokeURL, strings.NewReader(url.Values{"token": {token}}.Encode()))
+	if err != nil {
+		return false
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := e.googleHTTP().Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	if response.StatusCode == 200 {
+		return true
+	}
+	// Google answers 400 invalid_token for a token that is already revoked or expired,
+	// which is the outcome wanted.
+	if response.StatusCode != 400 {
+		return false
+	}
+	var reply struct {
+		Error string `json:"error"`
+	}
+	if err = json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&reply); err != nil {
+		return false
+	}
+	return reply.Error == "invalid_token"
 }
 func (e *Engine) googleHTTP() *http.Client {
 	if e.Options.GoogleHTTP != nil {
@@ -270,30 +319,47 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code, binding str
 	e.Events.Publish(events.Change{Kind: "account", ID: "google"})
 	return nil
 }
-func disconnectGoogleTx(ctx context.Context, tx *store.Tx) error {
+// disconnectGoogleTx removes the stored Google tokens and every open sign-in request.
+// It returns the token to withdraw at Google once the transaction has committed; the
+// caller must not contact Google from inside the transaction.
+func disconnectGoogleTx(ctx context.Context, tx *store.Tx) (string, error) {
 	states, err := tx.Scan(ctx, store.Query{Kind: "oauth_state", Limit: 100000})
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, r := range states.Items {
 		if err = tx.Delete(ctx, r.Kind, r.ID, r.Version); err != nil {
-			return err
+			return "", err
 		}
 	}
 	old, err := tx.Get(ctx, "account", "google")
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", err
+	}
+	previous, err := store.Decode[googleAccount](old)
+	if err != nil {
+		return "", err
 	}
 	next, err := store.Encode("account", "google", googleAccount{View: model.Account{ID: "google", Provider: "drive", Label: "Google Drive", State: "disconnected"}})
 	if err != nil {
-		return err
+		return "", err
 	}
 	next.State = "disconnected"
-	_, err = tx.Put(ctx, next, old.Version)
-	return err
+	if _, err = tx.Put(ctx, next, old.Version); err != nil {
+		return "", err
+	}
+	if previous.Token == nil {
+		return "", nil
+	}
+	// Revoking the refresh token withdraws the whole grant; the access token is the
+	// fallback for a record that never held one.
+	if previous.Token.RefreshToken != "" {
+		return previous.Token.RefreshToken, nil
+	}
+	return previous.Token.AccessToken, nil
 }
 func (e *Engine) DisconnectGoogle(ctx context.Context, p auth.Principal) error {
 	if err := e.admin(ctx, p); err != nil {
@@ -301,11 +367,22 @@ func (e *Engine) DisconnectGoogle(ctx context.Context, p auth.Principal) error {
 	}
 	e.oauthMu.Lock()
 	defer e.oauthMu.Unlock()
-	err := e.State.Update(ctx, func(tx *store.Tx) error { return disconnectGoogleTx(ctx, tx) })
-	if err == nil {
-		e.Events.Publish(events.Change{Kind: "account", ID: "google"})
+	withdrawn := ""
+	err := e.State.Update(ctx, func(tx *store.Tx) error {
+		var err error
+		withdrawn, err = disconnectGoogleTx(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return err
 	}
-	return err
+	e.Events.Publish(events.Change{Kind: "account", ID: "google"})
+	// Local removal is committed. oauthMu is still held, so a sign-in started after this
+	// point cannot be exchanged, and so cannot be caught by this withdrawal.
+	if !e.revokeGoogle(ctx, withdrawn) {
+		return fail("unavailable", "Google Drive was disconnected here, but Google did not confirm that access was withdrawn. "+googleRevokeAdvice)
+	}
+	return nil
 }
 func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Account, error) {
 	if err := e.requireList(ctx, p, "accounts:read", ""); err != nil {
