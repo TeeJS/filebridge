@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,13 +21,15 @@ import (
 
 type googleSettings struct{ ClientID, ClientSecret, RedirectURL string }
 type googleAccount struct {
-	View     model.Account
-	Token    *oauth2.Token
-	ClientID string
+	View       model.Account
+	Token      *oauth2.Token
+	ClientID   string
+	IdentityID string
 }
 type oauthState struct {
 	Principal             auth.Principal
 	Verifier              string
+	BindingHash           string
 	ExpiresAt             time.Time
 	Used                  bool
 	ClientID, RedirectURL string
@@ -35,8 +40,9 @@ type GoogleConfigInput struct {
 	RedirectURL  string `json:"redirectUrl"`
 }
 type ConnectResult struct {
-	URL       string    `json:"url"`
-	ExpiresAt time.Time `json:"expiresAt"`
+	URL            string    `json:"url"`
+	ExpiresAt      time.Time `json:"expiresAt"`
+	BrowserBinding string    `json:"-"`
 }
 
 func (e *Engine) googleSettings(ctx context.Context) (googleSettings, error) {
@@ -49,7 +55,7 @@ func (e *Engine) googleSettings(ctx context.Context) (googleSettings, error) {
 	}
 	return store.Decode[googleSettings](r)
 }
-func (e *Engine) GoogleConfig(ctx context.Context) (model.GoogleConfig, error) {
+func (e *Engine) googleConfig(ctx context.Context) (model.GoogleConfig, error) {
 	v, err := e.googleSettings(ctx)
 	return model.GoogleConfig{ClientID: v.ClientID, ClientSecretSet: v.ClientSecret != "", RedirectURL: v.RedirectURL}, err
 }
@@ -113,13 +119,13 @@ func (e *Engine) SaveGoogleConfig(ctx context.Context, p auth.Principal, input G
 		return model.GoogleConfig{}, err
 	}
 	e.Events.Publish(events.Change{Kind: "account", ID: "google"})
-	return e.GoogleConfig(ctx)
+	return e.googleConfig(ctx)
 }
 func (e *Engine) googleHTTP() *http.Client {
 	if e.Options.GoogleHTTP != nil {
 		return e.Options.GoogleHTTP
 	}
-	return netguard.NewClient(netguard.Policy{Hosts: []string{"oauth2.googleapis.com", "www.googleapis.com", "accounts.google.com"}})
+	return netguard.NewClient(netguard.Policy{Hosts: []string{"oauth2.googleapis.com", "www.googleapis.com"}})
 }
 func googleOAuth(v googleSettings) *oauth2.Config {
 	return &oauth2.Config{ClientID: v.ClientID, ClientSecret: v.ClientSecret, RedirectURL: v.RedirectURL, Scopes: []string{"https://www.googleapis.com/auth/drive.readonly"}, Endpoint: oauth2.Endpoint{AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token", AuthStyle: oauth2.AuthStyleInParams}}
@@ -139,19 +145,47 @@ func (e *Engine) ConnectGoogle(ctx context.Context, p auth.Principal) (ConnectRe
 	if err != nil {
 		return ConnectResult{}, err
 	}
-	state := oauthState{Principal: p, Verifier: oauth2.GenerateVerifier(), ExpiresAt: time.Now().UTC().Add(10 * time.Minute), ClientID: v.ClientID, RedirectURL: v.RedirectURL}
+	binding, err := auth.GenerateToken()
+	if err != nil {
+		return ConnectResult{}, err
+	}
+	state := oauthState{Principal: p, Verifier: oauth2.GenerateVerifier(), BindingHash: auth.Hash(binding), ExpiresAt: time.Now().UTC().Add(10 * time.Minute), ClientID: v.ClientID, RedirectURL: v.RedirectURL}
 	r, err := store.Encode("oauth_state", auth.Hash(raw), state)
 	if err != nil {
 		return ConnectResult{}, err
 	}
 	r.State = "pending"
-	if err = e.State.Update(ctx, func(tx *store.Tx) error { _, err := tx.Put(ctx, r, 0); return err }); err != nil {
+	if err = e.State.Update(ctx, func(tx *store.Tx) error {
+		rows, err := tx.Scan(ctx, store.Query{Kind: "oauth_state", Limit: 100000})
+		if err != nil {
+			return err
+		}
+		pending := 0
+		for _, old := range rows.Items {
+			value, err := store.Decode[oauthState](old)
+			if err != nil {
+				return err
+			}
+			if value.Used || !time.Now().Before(value.ExpiresAt) {
+				if err = tx.Delete(ctx, old.Kind, old.ID, old.Version); err != nil {
+					return err
+				}
+			} else {
+				pending++
+			}
+		}
+		if pending >= 8 {
+			return fail("unavailable", "Too many sign-in requests are open. Finish one or wait ten minutes.")
+		}
+		_, err = tx.Put(ctx, r, 0)
+		return err
+	}); err != nil {
 		return ConnectResult{}, err
 	}
-	return ConnectResult{URL: googleOAuth(v).AuthCodeURL(raw, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.S256ChallengeOption(state.Verifier)), ExpiresAt: state.ExpiresAt}, nil
+	return ConnectResult{URL: googleOAuth(v).AuthCodeURL(raw, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.S256ChallengeOption(state.Verifier)), ExpiresAt: state.ExpiresAt, BrowserBinding: binding}, nil
 }
-func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code string) error {
-	if rawState == "" || len(rawState) > 200 || code == "" || len(code) > 8192 {
+func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code, binding string) error {
+	if rawState == "" || len(rawState) > 200 || code == "" || len(code) > 8192 || binding == "" || len(binding) > 200 {
 		return fail("validation", "The Google authorization callback is incomplete.")
 	}
 	e.oauthMu.Lock()
@@ -169,17 +203,13 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code string) erro
 		if state.Used || !time.Now().Before(state.ExpiresAt) {
 			return fail("validation", "This sign-in request has expired or was already used.")
 		}
+		if subtle.ConstantTimeCompare([]byte(state.BindingHash), []byte(auth.Hash(binding))) != 1 {
+			return fail("validation", "This callback belongs to another browser. Start sign-in again here.")
+		}
 		if _, err = e.Auth.RevalidateTx(ctx, tx, state.Principal); err != nil {
 			return err
 		}
-		state.Used = true
-		next, err := store.Encode("oauth_state", r.ID, state)
-		if err != nil {
-			return err
-		}
-		next.State = "used"
-		_, err = tx.Put(ctx, next, r.Version)
-		return err
+		return tx.Delete(ctx, r.Kind, r.ID, r.Version)
 	})
 	if err != nil {
 		return err
@@ -191,7 +221,9 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code string) erro
 	if v.ClientID != state.ClientID || v.RedirectURL != state.RedirectURL {
 		return fail("validation", "The OAuth client changed; start sign-in again.")
 	}
-	oauthCtx := context.WithValue(ctx, oauth2.HTTPClient, e.googleHTTP())
+	bounded, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	oauthCtx := context.WithValue(bounded, oauth2.HTTPClient, e.googleHTTP())
 	token, err := googleOAuth(v).Exchange(oauthCtx, code, oauth2.VerifierOption(state.Verifier))
 	if err != nil {
 		return fail("needs_login", "Google could not complete sign-in. Start a new sign-in request.")
@@ -199,8 +231,15 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code string) erro
 	if token.RefreshToken == "" {
 		return fail("needs_login", "Google did not issue an offline refresh token. Reconnect and grant offline access.")
 	}
+	if granted, ok := token.Extra("scope").(string); ok && !scopeIncludes(granted, "https://www.googleapis.com/auth/drive.readonly") {
+		return fail("needs_login", "Google Drive read access was not granted. Reconnect and enable Drive access.")
+	}
+	identity, label, err := e.googleIdentity(bounded, token.AccessToken)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
-	account := googleAccount{View: model.Account{ID: "google", Provider: "google", Label: "Google Drive", State: "connected", LastCheckedAt: &now, LastRefreshAt: &now}, Token: token, ClientID: v.ClientID}
+	account := googleAccount{View: model.Account{ID: "google", Provider: "drive", Label: label, State: "connected", LastCheckedAt: &now, LastRefreshAt: &now}, Token: token, ClientID: v.ClientID, IdentityID: identity}
 	if err = e.State.Update(ctx, func(tx *store.Tx) error {
 		if _, err := e.Auth.RevalidateTx(ctx, tx, state.Principal); err != nil {
 			return err
@@ -208,6 +247,15 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code string) erro
 		old, err := tx.Get(ctx, "account", "google")
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
+		}
+		if err == nil {
+			previous, err := store.Decode[googleAccount](old)
+			if err != nil {
+				return err
+			}
+			if previous.IdentityID != "" && previous.IdentityID != identity && previous.View.State != "disconnected" {
+				return fail("validation", "A different Google account was selected. Disconnect the existing Google account before switching accounts.")
+			}
 		}
 		next, err := store.Encode("account", "google", account)
 		if err != nil {
@@ -223,6 +271,15 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code string) erro
 	return nil
 }
 func disconnectGoogleTx(ctx context.Context, tx *store.Tx) error {
+	states, err := tx.Scan(ctx, store.Query{Kind: "oauth_state", Limit: 100000})
+	if err != nil {
+		return err
+	}
+	for _, r := range states.Items {
+		if err = tx.Delete(ctx, r.Kind, r.ID, r.Version); err != nil {
+			return err
+		}
+	}
 	old, err := tx.Get(ctx, "account", "google")
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -230,7 +287,7 @@ func disconnectGoogleTx(ctx context.Context, tx *store.Tx) error {
 	if err != nil {
 		return err
 	}
-	next, err := store.Encode("account", "google", googleAccount{View: model.Account{ID: "google", Provider: "google", Label: "Google Drive", State: "disconnected"}})
+	next, err := store.Encode("account", "google", googleAccount{View: model.Account{ID: "google", Provider: "drive", Label: "Google Drive", State: "disconnected"}})
 	if err != nil {
 		return err
 	}
@@ -251,7 +308,7 @@ func (e *Engine) DisconnectGoogle(ctx context.Context, p auth.Principal) error {
 	return err
 }
 func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Account, error) {
-	if err := e.require(ctx, p, "accounts:read", ""); err != nil {
+	if err := e.requireList(ctx, p, "accounts:read", ""); err != nil {
 		return nil, err
 	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "account", Limit: 10000})
@@ -279,7 +336,7 @@ func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Accoun
 		out = append(out, view)
 	}
 	if !hasGoogle {
-		out = append(out, model.Account{ID: "google", Provider: "google", Label: "Google Drive", State: "disconnected"})
+		out = append(out, model.Account{ID: "google", Provider: "drive", Label: "Google Drive", State: "disconnected"})
 	}
 	return out, nil
 }
@@ -307,14 +364,19 @@ func (e *Engine) GoogleAccessToken(ctx context.Context) (string, error) {
 	if saved.ClientID != v.ClientID {
 		return "", fail("needs_login", "The Google OAuth client changed; reconnect Google Drive.")
 	}
-	token, refreshErr := googleOAuth(v).TokenSource(context.WithValue(ctx, oauth2.HTTPClient, e.googleHTTP()), saved.Token).Token()
+	if saved.Token.Valid() {
+		return saved.Token.AccessToken, nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	token, refreshErr := googleOAuth(v).TokenSource(context.WithValue(bounded, oauth2.HTTPClient, e.googleHTTP()), saved.Token).Token()
 	now := time.Now().UTC()
 	saved.View.LastCheckedAt = &now
 	if refreshErr != nil {
 		var response *oauth2.RetrieveError
-		if errors.As(refreshErr, &response) && response.ErrorCode == "invalid_grant" {
+		if errors.As(refreshErr, &response) && (response.ErrorCode == "invalid_grant" || response.ErrorCode == "invalid_client" || response.ErrorCode == "unauthorized_client") {
 			saved.View.State = "needs_login"
-			saved.View.Message = "Google sign-in expired or was revoked. Reconnect in Accounts."
+			saved.View.Message = "Google authorization or OAuth client is no longer valid. Check the client settings and reconnect in Accounts."
 		} else {
 			return "", fail("unavailable", "Google credentials could not be refreshed. Retry when the service is available.")
 		}
@@ -338,4 +400,42 @@ func (e *Engine) GoogleAccessToken(ctx context.Context) (string, error) {
 		return "", fail("needs_login", saved.View.Message)
 	}
 	return token.AccessToken, nil
+}
+
+func scopeIncludes(granted, wanted string) bool {
+	for _, scope := range strings.Fields(granted) {
+		if scope == wanted || scope == "https://www.googleapis.com/auth/drive" {
+			return true
+		}
+	}
+	return false
+}
+func (e *Engine) googleIdentity(ctx context.Context, token string) (string, string, error) {
+	request, err := http.NewRequestWithContext(ctx, "GET", "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress,permissionId)", nil)
+	if err != nil {
+		return "", "", err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := e.googleHTTP().Do(request)
+	if err != nil {
+		return "", "", fail("unavailable", "Google Drive account details could not be checked.")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		return "", "", fail("needs_login", "Google Drive access was not granted or this account is unavailable.")
+	}
+	var value struct {
+		User struct{ DisplayName, EmailAddress, PermissionID string }
+	}
+	if err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&value); err != nil || value.User.PermissionID == "" {
+		return "", "", fail("unavailable", "Google did not return a usable Drive account identity.")
+	}
+	label := value.User.EmailAddress
+	if label == "" {
+		label = value.User.DisplayName
+	}
+	if label == "" {
+		label = "Google Drive"
+	}
+	return value.User.PermissionID, label, nil
 }

@@ -256,6 +256,23 @@ func (t *Tx) Get(ctx context.Context, kind, id string) (Record, error) {
 	return t.store.get(ctx, t.sql, kind, id)
 }
 
+// Delete is reserved for expiring private control state and retention. Historical
+// jobs/runs use explicit retained tombstones rather than this operation.
+func (t *Tx) Delete(ctx context.Context, kind, id string, expected int64) error {
+	result, err := t.sql.ExecContext(ctx, "DELETE FROM records WHERE kind=? AND id=? AND version=?", kind, id, expected)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 func (t *Tx) Put(ctx context.Context, r Record, expected int64) (int64, error) {
 	if r.Kind == "" || r.ID == "" || !json.Valid(r.Payload) {
 		return 0, errors.New("invalid state record")

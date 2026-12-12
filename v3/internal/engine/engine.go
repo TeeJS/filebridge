@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
+	"github.com/TeeJS/filebridge/v3/internal/drive"
 	"github.com/TeeJS/filebridge/v3/internal/events"
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/store"
@@ -35,6 +36,7 @@ type Options struct {
 	ManagementToken, DataDirectory, TimeZone, WorkerURL, PublicURL string
 	Roots                                                          []model.Root
 	GoogleHTTP                                                     *http.Client
+	DriveSource                                                    drive.Source
 }
 type settings struct {
 	InstanceID, TimeZone string
@@ -61,6 +63,10 @@ type Engine struct {
 	Options    Options
 	mu         sync.Mutex
 	oauthMu    sync.Mutex
+	wake       chan struct{}
+	stop       context.CancelFunc
+	wg         sync.WaitGroup
+	cancels    map[string]context.CancelFunc
 	roots      map[string]*rootHandle
 }
 
@@ -71,7 +77,7 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 	if _, err := time.LoadLocation(options.TimeZone); err != nil {
 		return nil, errors.New("instance time zone is invalid")
 	}
-	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}}
+	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}}
 	defer func() {
 		if resultErr != nil {
 			e.Close()
@@ -162,6 +168,7 @@ func overlaps(a, b string) bool {
 	return false
 }
 func (e *Engine) Close() error {
+	e.Stop()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var first error
@@ -170,6 +177,7 @@ func (e *Engine) Close() error {
 			if err := root.root.Close(); first == nil {
 				first = err
 			}
+			root.root = nil
 		}
 	}
 	return first
@@ -180,6 +188,19 @@ func (e *Engine) require(ctx context.Context, p auth.Principal, scope, jobID str
 		return err
 	}
 	if !current.Can(scope, jobID) {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+func (e *Engine) requireList(ctx context.Context, p auth.Principal, scope, jobID string) error {
+	if jobID != "" {
+		return e.require(ctx, p, scope, jobID)
+	}
+	current, err := e.Auth.Revalidate(ctx, p)
+	if err != nil {
+		return err
+	}
+	if !current.HasScope(scope) {
 		return auth.ErrForbidden
 	}
 	return nil
@@ -202,7 +223,7 @@ func (e *Engine) rootViews() []model.Root {
 	}
 	return out
 }
-func (e *Engine) Settings(ctx context.Context) (settings, error) {
+func (e *Engine) settings(ctx context.Context) (settings, error) {
 	r, err := e.State.Get(ctx, "settings", "main")
 	if err != nil {
 		return settings{}, err
@@ -210,18 +231,27 @@ func (e *Engine) Settings(ctx context.Context) (settings, error) {
 	return store.Decode[settings](r)
 }
 func (e *Engine) Config(ctx context.Context, p auth.Principal) (model.Config, error) {
-	if err := e.require(ctx, p, "jobs:read", ""); err != nil {
+	if err := e.requireList(ctx, p, "jobs:read", ""); err != nil {
 		return model.Config{}, err
 	}
-	saved, err := e.Settings(ctx)
+	saved, err := e.settings(ctx)
 	if err != nil {
 		return model.Config{}, err
 	}
-	google, err := e.GoogleConfig(ctx)
+	google, err := e.googleConfig(ctx)
 	if err != nil {
 		return model.Config{}, err
 	}
-	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: e.rootViews(), SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: false, WebhookConfigured: saved.WebhookURL != "", Google: google, Scopes: auth.GrantableScopes}, nil
+	roots := e.rootViews()
+	scopes := auth.GrantableScopes
+	if p.Role != "admin" {
+		google = model.GoogleConfig{}
+		scopes = []string{}
+		for i := range roots {
+			roots[i].Path = ""
+		}
+	}
+	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: false, WebhookConfigured: saved.WebhookURL != "", Google: google, Scopes: scopes}, nil
 }
 
 type ConfigPatch struct {
@@ -317,7 +347,7 @@ func page[T any](values []T, offset, limit int) model.Page[T] {
 	return model.Page[T]{Items: values[offset:end], Total: total, Offset: offset, Limit: limit}
 }
 func (e *Engine) ListJobs(ctx context.Context, p auth.Principal, offset, limit int, provider string) (model.Page[model.Job], error) {
-	if err := e.require(ctx, p, "jobs:read", ""); err != nil {
+	if err := e.requireList(ctx, p, "jobs:read", ""); err != nil {
 		return model.Page[model.Job]{}, err
 	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "job", ExcludeStates: []string{"deleted"}, Limit: 100000})
@@ -344,7 +374,7 @@ func (e *Engine) SaveJob(ctx context.Context, p auth.Principal, id string, expec
 	if err := e.admin(ctx, p); err != nil {
 		return model.Job{}, err
 	}
-	settings, err := e.Settings(ctx)
+	settings, err := e.settings(ctx)
 	if err != nil {
 		return model.Job{}, err
 	}
@@ -358,7 +388,8 @@ func (e *Engine) SaveJob(ctx context.Context, p auth.Principal, id string, expec
 			return model.Job{}, validation(map[string]string{"web.ruleId": "Choose a configured valid site rule."})
 		}
 	}
-	if id == "" {
+	creating := id == ""
+	if creating {
 		if expected != 0 {
 			return model.Job{}, store.ErrConflict
 		}
@@ -369,6 +400,9 @@ func (e *Engine) SaveJob(ctx context.Context, p auth.Principal, id string, expec
 		old, err := tx.Get(ctx, "job", id)
 		var saved jobRecord
 		if errors.Is(err, store.ErrNotFound) {
+			if !creating {
+				return store.ErrNotFound
+			}
 			if expected != 0 {
 				return store.ErrConflict
 			}
@@ -453,7 +487,7 @@ func (e *Engine) DeleteJob(ctx context.Context, p auth.Principal, id string, exp
 	return err
 }
 func (e *Engine) Recoveries(ctx context.Context, p auth.Principal) ([]model.Recovery, error) {
-	if err := e.require(ctx, p, "runs:read", ""); err != nil {
+	if err := e.requireList(ctx, p, "runs:read", ""); err != nil {
 		return nil, err
 	}
 	if p.Role != "admin" {
@@ -475,8 +509,8 @@ func (e *Engine) Recoveries(ctx context.Context, p auth.Principal) ([]model.Reco
 }
 func (e *Engine) Root(id string) (*os.Root, *transfer.Writer, error) {
 	root := e.roots[id]
-	if root == nil || root.root == nil {
-		return nil, nil, fail("unavailable", "Destination root is not mounted or accessible.")
+	if root == nil || root.root == nil || !root.view.Available {
+		return nil, nil, fail("unavailable", "Destination root is not mounted, accessible or cleared for recovery.")
 	}
 	held, err := root.root.Stat(".")
 	if err != nil {

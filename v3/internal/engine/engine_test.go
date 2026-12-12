@@ -125,6 +125,9 @@ func TestOAuthStateOneUsePKCEAndEncryptedRefresh(t *testing.T) {
 	}
 	calls := 0
 	e.Options.GoogleHTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "www.googleapis.com" {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"user":{"permissionId":"member-one","emailAddress":"member@example.test"}}`)), Request: req}, nil
+		}
 		calls++
 		if req.URL.String() != "https://oauth2.googleapis.com/token" {
 			t.Fatalf("unexpected OAuth target: %s", req.URL)
@@ -138,20 +141,28 @@ func TestOAuthStateOneUsePKCEAndEncryptedRefresh(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"access_token":"access-secret","refresh_token":"refresh-secret","token_type":"Bearer","expires_in":3600}`)), Request: req}, nil
 	})}
 	state := query.Get("state")
-	if err = e.CompleteGoogle(ctx, state, "one-time-code"); err != nil {
+	if err = e.CompleteGoogle(ctx, state, "one-time-code", "wrong-browser"); err == nil {
+		t.Fatal("callback from another browser accepted")
+	}
+	if err = e.CompleteGoogle(ctx, state, "one-time-code", started.BrowserBinding); err != nil {
 		t.Fatal(err)
 	}
-	if err = e.CompleteGoogle(ctx, state, "one-time-code"); err == nil {
+	if err = e.CompleteGoogle(ctx, state, "one-time-code", started.BrowserBinding); err == nil {
 		t.Fatal("state replay accepted")
 	}
 	if calls != 1 {
 		t.Fatal("replayed callback exchanged a token")
 	}
+	before, _ := e.State.Get(ctx, "account", "google")
 	token, err := e.GoogleAccessToken(ctx)
 	if err != nil || token != "access-secret" {
 		t.Fatalf("token: %q %v", token, err)
 	}
 	accounts, err := e.Accounts(ctx, p)
+	after, _ := e.State.Get(ctx, "account", "google")
+	if after.Version != before.Version {
+		t.Fatal("a still-valid access token caused a database write")
+	}
 	if err != nil || len(accounts) != 1 || accounts[0].State != "connected" {
 		t.Fatalf("accounts: %+v %v", accounts, err)
 	}
@@ -192,12 +203,67 @@ func TestOAuthExpiryAndClientChangeFailClosed(t *testing.T) {
 	if err = e.State.Update(ctx, func(tx *store.Tx) error { _, err := tx.Put(ctx, next, r.Version); return err }); err != nil {
 		t.Fatal(err)
 	}
-	if err = e.CompleteGoogle(ctx, raw, "code"); err == nil {
+	if err = e.CompleteGoogle(ctx, raw, "code", started.BrowserBinding); err == nil {
 		t.Fatal("expired state accepted")
 	}
 	input.ClientID = "different.apps.googleusercontent.com"
 	input.ClientSecret = ""
 	if _, err = e.SaveGoogleConfig(ctx, p, input); err == nil {
 		t.Fatal("new client reused old secret")
+	}
+}
+
+func TestOAuthScopeAndIdentityCannotSilentlySwitch(t *testing.T) {
+	e, p := testEngine(t)
+	ctx := context.Background()
+	input := GoogleConfigInput{ClientID: "pilot.apps.googleusercontent.com", ClientSecret: "secret", RedirectURL: "https://filebridge.example/api/v1/oauth/google/callback"}
+	if _, err := e.SaveGoogleConfig(ctx, p, input); err != nil {
+		t.Fatal(err)
+	}
+	granted, identity := "openid", "member-one"
+	e.Options.GoogleHTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := `{"access_token":"access","refresh_token":"refresh","token_type":"Bearer","expires_in":3600,"scope":"` + granted + `"}`
+		if req.URL.Host == "www.googleapis.com" {
+			body = `{"user":{"permissionId":"` + identity + `","emailAddress":"member@example.test"}}`
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})}
+	finish := func() error {
+		started, err := e.ConnectGoogle(ctx, p)
+		if err != nil {
+			return err
+		}
+		u, _ := url.Parse(started.URL)
+		return e.CompleteGoogle(ctx, u.Query().Get("state"), "code", started.BrowserBinding)
+	}
+	if err := finish(); err == nil {
+		t.Fatal("connected without Drive scope")
+	}
+	granted = "https://www.googleapis.com/auth/drive.readonly"
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	identity = "member-two"
+	if err := finish(); err == nil {
+		t.Fatal("silently switched to another Drive account")
+	}
+	r, err := e.State.Get(ctx, "account", "google")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := store.Decode[googleAccount](r)
+	if saved.IdentityID != "member-one" {
+		t.Fatal("original identity was replaced")
+	}
+	started, err := e.ConnectGoogle(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(started.URL)
+	if err = e.DisconnectGoogle(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.CompleteGoogle(ctx, u.Query().Get("state"), "code", started.BrowserBinding); err == nil {
+		t.Fatal("disconnect left a usable pending OAuth state")
 	}
 }

@@ -25,7 +25,7 @@ type Principal struct {
 	TokenHash    string
 }
 
-func (p Principal) Can(scope, jobID string) bool {
+func (p Principal) HasScope(scope string) bool {
 	if p.Role == "admin" {
 		return true
 	}
@@ -39,8 +39,17 @@ func (p Principal) Can(scope, jobID string) bool {
 	if !found {
 		return false
 	}
-	if jobID == "" || len(p.JobIDs) == 0 {
+	return true
+}
+func (p Principal) Can(scope, jobID string) bool {
+	if !p.HasScope(scope) {
+		return false
+	}
+	if p.Role == "admin" || len(p.JobIDs) == 0 {
 		return true
+	}
+	if jobID == "" {
+		return false
 	}
 	for _, id := range p.JobIDs {
 		if id == jobID {
@@ -179,7 +188,17 @@ func (m *Manager) Create(ctx context.Context, name string, scopes, jobIDs []stri
 	}
 	r.RequestKey = hash
 	r.State = "active"
-	err = m.State.Update(ctx, func(tx *store.Tx) error { _, err := tx.Put(ctx, r, 0); return err })
+	err = m.State.Update(ctx, func(tx *store.Tx) error {
+		rows, err := tx.Scan(ctx, store.Query{Kind: "credential", State: "active", Limit: 1})
+		if err != nil {
+			return err
+		}
+		if rows.Total >= 1000 {
+			return errors.New("this installation already has 1,000 active credentials; revoke unused credentials first")
+		}
+		_, err = tx.Put(ctx, r, 0)
+		return err
+	})
 	if err != nil {
 		return view, "", err
 	}
@@ -218,6 +237,7 @@ func (m *Manager) Revoke(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		next.State = "revoked"
 		next.State = "revoked"
 		_, err = tx.Put(ctx, next, r.Version)
 		return err

@@ -46,3 +46,11 @@ jobs:
       - run: go vet ./internal/...
         working-directory: v3
       - run: node v3/tools/legacy-drive-fixtures.mjs
+      - run: npm ci
+        working-directory: v3/worker
+      - run: npm run typecheck
+        working-directory: v3/worker
+      - run: npx playwright install --with-deps chromium
+        working-directory: v3/worker
+      - run: npm test
+        working-directory: v3/worker

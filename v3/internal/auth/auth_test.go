@@ -34,6 +34,9 @@ func TestScopedCredentialCannotApproveOrEscapeJobsAndRevokesImmediately(t *testi
 	if p.Role != "agent" || !p.Can("jobs:propose", "job-one") || p.Can("jobs:propose", "job-two") || p.Can("approvals:approve", "job-one") {
 		t.Fatalf("incorrect grants: %+v", p.Session)
 	}
+	if !p.HasScope("jobs:read") || p.Can("jobs:read", "") {
+		t.Fatal("list scope was confused with authorization for an unspecified job")
+	}
 	if err := m.Revoke(ctx, view.ID); err != nil {
 		t.Fatal(err)
 	}

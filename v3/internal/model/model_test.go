@@ -1,9 +1,28 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestUnavailableRootsAndCapabilityRedaction(t *testing.T) {
+	job := JobDraft{Name: "Pilot", Provider: "drive", SourceURL: "https://drive.google.com/drive/folders/secret_folder_id?resourcekey=secret", DestinationRootID: "pilot", RelativeDestination: "models"}
+	job.Defaults("UTC")
+	if fields := job.Validate([]Root{{ID: "pilot"}}); fields["destinationRootId"] == "" {
+		t.Fatal("zero-value/unavailable root accepted")
+	}
+	if fields := job.Validate([]Root{{ID: "pilot", Available: true}}); len(fields) != 0 {
+		t.Fatalf("valid job refused: %v", fields)
+	}
+	redacted := RedactURL(job.SourceURL)
+	if strings.Contains(redacted, "secret") {
+		t.Fatalf("capability leaked: %s", redacted)
+	}
+	if !job.Compare.Content {
+		t.Fatal("new Drive job omitted content comparison by default")
+	}
+}
 
 func TestDriveLinksHaveNarrowShape(t *testing.T) {
 	for _, source := range []string{"https://drive.google.com/drive/folders/abc_123?usp=sharing", "https://drive.google.com/drive/u/0/folders/abc_123", "https://drive.google.com/open?id=abc_123"} {

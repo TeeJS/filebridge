@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -37,6 +38,7 @@ func (p Policy) allows(host string) bool {
 }
 
 var denied = []netip.Prefix{
+	netip.MustParsePrefix("::/96"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("2001:2::/48"), netip.MustParsePrefix("2001:10::/28"), netip.MustParsePrefix("2001:20::/28"), netip.MustParsePrefix("3fff::/20"),
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("fec0::/10"), netip.MustParsePrefix("2001::/32"), netip.MustParsePrefix("64:ff9b:1::/48"),
 }
 
@@ -84,6 +86,8 @@ func client(policy Policy, resolver Resolver, dial func(context.Context, string,
 	transport := &http.Transport{
 		Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConns: 16, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 45 * time.Second, ExpectContinueTimeout: time.Second,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return nil, err
@@ -103,9 +107,12 @@ func client(policy Policy, resolver Resolver, dial func(context.Context, string,
 					return nil, errors.New("source hostname includes a private or reserved address")
 				}
 			}
+			sort.SliceStable(ips, func(i, j int) bool { return ips[i].Is4() && !ips[j].Is4() })
 			var last error
 			for _, ip := range ips {
-				connection, err := dial(ctx, network, net.JoinHostPort(ip.String(), port))
+				attempt, stop := context.WithTimeout(ctx, 4*time.Second)
+				connection, err := dial(attempt, network, net.JoinHostPort(ip.String(), port))
+				stop()
 				if err == nil {
 					return connection, nil
 				}

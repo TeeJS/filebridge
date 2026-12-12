@@ -279,7 +279,7 @@ func (j *JobDraft) Defaults(zone string) {
 		j.Schedule.MissedPolicy = "once"
 	}
 	if j.Compare.Mode == "" {
-		j.Compare = Compare{Mode: "changed", Time: true, Size: true}
+		j.Compare = Compare{Mode: "changed", Time: true, Size: true, Content: j.Provider == "drive"}
 	}
 	if j.AllowedHosts == nil {
 		j.AllowedHosts = []string{}
@@ -313,6 +313,9 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	for _, root := range roots {
 		if root.ID == j.DestinationRootID {
 			rootFound = true
+			if !root.Available {
+				fields["destinationRootId"] = "The destination root is not mounted or accessible."
+			}
 		}
 	}
 	if !rootFound {
@@ -366,8 +369,13 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	if j.Compare.Mode != "all" && j.Compare.Mode != "changed" {
 		fields["compare.mode"] = "Choose changed files or all files."
 	}
-	if j.Provider == "web" && (j.Web == nil || j.Web.RuleID == "" || j.Web.MaxItems < 0 || j.Web.MaxItems > 1000) {
-		fields["web.ruleId"] = "Choose a valid site rule and an item limit from 0 to 1000."
+	if j.Provider == "web" {
+		if j.Web == nil || j.Web.RuleID == "" {
+			fields["web.ruleId"] = "Choose a valid site rule."
+		}
+		if j.Web != nil && (j.Web.MaxItems < 0 || j.Web.MaxItems > 1000) {
+			fields["web.maxItems"] = "Choose an item limit from 0 to 1000; 0 fetches none."
+		}
 	}
 	return fields
 }
@@ -424,9 +432,9 @@ func RedactURL(source string) string {
 		return "<redacted source>"
 	}
 	u.User = nil
-	if u.RawQuery != "" {
-		u.RawQuery = "redacted=1"
-	}
+	u.Path = "/redacted-source"
+	u.RawPath = ""
+	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
 }

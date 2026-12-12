@@ -143,6 +143,11 @@
         "copies": [],
         "unchanged": 1, "filtered": 0, "skips": [],
         "errors": [ { "path": "a.txt", "kind": "no-checksum" } ]
+      },
+      "expectedV3": {
+        "copies": [],
+        "unchanged": 0, "filtered": 0, "skips": [],
+        "errors": [ { "path": "a.txt", "kind": "no-checksum" } ]
       }
     },
     {
