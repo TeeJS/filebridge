@@ -1,0 +1,444 @@
+{
+  "baseTime": "2026-08-01T12:00:00.000Z",
+  "fixtures": [
+    {
+      "id": "D1",
+      "name": "new files, paging, recursion, native skipped",
+      "job": {},
+      "drive": {
+        "folders": {
+          "root": [
+            { "id": "f1", "name": "a.txt", "content": "AAA" },
+            { "id": "sub1", "name": "Sub", "folder": true },
+            { "id": "g1", "name": "Notes", "mimeType": "application/vnd.google-apps.document" },
+            { "id": "f3", "name": "c.txt", "content": "CC" }
+          ],
+          "sub1": [
+            { "id": "f2", "name": "b.txt", "content": "BBBB" }
+          ]
+        }
+      },
+      "dest": [],
+      "expected": {
+        "copies": [
+          { "rel": "a.txt", "driveId": "f1", "reason": "new file" },
+          { "rel": "c.txt", "driveId": "f3", "reason": "new file" },
+          { "rel": "Sub/b.txt", "driveId": "f2", "reason": "new file" }
+        ],
+        "unchanged": 0,
+        "filtered": 0,
+        "skips": [ { "path": "Notes", "kind": "native" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D2",
+      "name": "second run is all unchanged",
+      "job": {},
+      "drive": {
+        "folders": {
+          "root": [
+            { "id": "f1", "name": "a.txt", "content": "AAA" },
+            { "id": "sub1", "name": "Sub", "folder": true },
+            { "id": "g1", "name": "Notes", "mimeType": "application/vnd.google-apps.document" },
+            { "id": "f3", "name": "c.txt", "content": "CC" }
+          ],
+          "sub1": [
+            { "id": "f2", "name": "b.txt", "content": "BBBB" }
+          ]
+        }
+      },
+      "dest": [
+        { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": 0 },
+        { "rel": "c.txt", "content": "CC", "mtimeOffsetMs": 0 },
+        { "rel": "Sub/b.txt", "content": "BBBB", "mtimeOffsetMs": 0 }
+      ],
+      "expected": {
+        "copies": [],
+        "unchanged": 3,
+        "filtered": 0,
+        "skips": [ { "path": "Notes", "kind": "native" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D3a",
+      "name": "1.5 s older destination is inside the tolerance",
+      "job": {},
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": -1500 } ],
+      "expected": { "copies": [], "unchanged": 1, "filtered": 0, "skips": [], "errors": [] }
+    },
+    {
+      "id": "D3b",
+      "name": "2.5 s older destination is outside the tolerance",
+      "job": {},
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": -2500 } ],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "time differs" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D3c",
+      "name": "2.5 s newer destination also differs when newerOnly is off",
+      "job": {},
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": 2500 } ],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "time differs" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D4a",
+      "name": "newerOnly: source newer copies",
+      "job": { "compare": { "mode": "changed", "time": true, "newerOnly": true } },
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": -3600000 } ],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "source newer" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D4b",
+      "name": "newerOnly: destination newer is left alone",
+      "job": { "compare": { "mode": "changed", "time": true, "newerOnly": true } },
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": 3600000 } ],
+      "expected": { "copies": [], "unchanged": 1, "filtered": 0, "skips": [], "errors": [] }
+    },
+    {
+      "id": "D5",
+      "name": "same time, different size",
+      "job": {},
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAAAA", "mtimeOffsetMs": 0 } ],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "size differs" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D6",
+      "name": "content compare uses Drive's MD5 against the local file",
+      "job": { "compare": { "mode": "changed", "content": true } },
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAX", "mtimeOffsetMs": 0 } ],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "content differs" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "downloadsDuringPlan": 0
+      }
+    },
+    {
+      "id": "D7",
+      "name": "content compare with no Drive checksum reports instead of guessing",
+      "job": { "compare": { "mode": "changed", "content": true } },
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA", "noMd5": true } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": 0 } ],
+      "expected": {
+        "copies": [],
+        "unchanged": 1, "filtered": 0, "skips": [],
+        "errors": [ { "path": "a.txt", "kind": "no-checksum" } ]
+      }
+    },
+    {
+      "id": "D8a",
+      "name": "excluded file is filtered",
+      "job": { "exclude": ["*.log"] },
+      "drive": { "folders": { "root": [
+        { "id": "f1", "name": "a.txt", "content": "AAA" },
+        { "id": "f3", "name": "b.log", "content": "CC" }
+      ] } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 1, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D8b",
+      "name": "excluded folder is filtered and never listed",
+      "job": { "exclude": ["node_modules"] },
+      "drive": { "folders": {
+        "root": [
+          { "id": "sub1", "name": "node_modules", "folder": true },
+          { "id": "f1", "name": "a.txt", "content": "AAA" }
+        ],
+        "sub1": [ { "id": "f2", "name": "x.js", "content": "X" } ]
+      } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 1, "skips": [], "errors": [],
+        "foldersNotListed": ["sub1"]
+      }
+    },
+    {
+      "id": "D9",
+      "name": "two different items with one name: lower id wins, other is a skip",
+      "job": {},
+      "drive": { "folders": { "root": [
+        { "id": "f3", "name": "x.txt", "content": "CC" },
+        { "id": "f1", "name": "x.txt", "content": "AAA" }
+      ] } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "x.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0,
+        "skips": [ { "path": "x.txt", "kind": "collision" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D10",
+      "name": "the same id listed twice counts once",
+      "job": {},
+      "drive": { "folders": { "root": [
+        { "id": "f1", "name": "x.txt", "content": "AAA" },
+        { "id": "f1", "name": "x.txt", "content": "AAA" }
+      ] } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "x.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D11",
+      "name": "folder beats a file of the same name",
+      "job": {},
+      "drive": { "folders": {
+        "root": [
+          { "id": "f1", "name": "Thing", "content": "AAA" },
+          { "id": "subA", "name": "Thing", "folder": true }
+        ],
+        "subA": [ { "id": "f3", "name": "in.txt", "content": "CC" } ]
+      } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "Thing/in.txt", "driveId": "f3", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0,
+        "skips": [ { "path": "Thing", "kind": "collision" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D12a",
+      "name": "slash name vs real space name: the unsubstituted name wins (slash listed first)",
+      "job": {},
+      "drive": { "folders": {
+        "root": [
+          { "id": "gSlash", "name": "Guns/Ammo", "folder": true },
+          { "id": "gSpace", "name": "Guns Ammo", "folder": true }
+        ],
+        "gSlash": [ { "id": "x1", "name": "from-slash.txt", "content": "S" } ],
+        "gSpace": [ { "id": "x2", "name": "from-space.txt", "content": "P" } ]
+      } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "Guns Ammo/from-space.txt", "driveId": "x2", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0,
+        "skips": [ { "path": "Guns Ammo", "kind": "collision" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D12b",
+      "name": "slash name vs real space name: same winner with the other listing order",
+      "job": {},
+      "drive": { "folders": {
+        "root": [
+          { "id": "gSpace", "name": "Guns Ammo", "folder": true },
+          { "id": "gSlash", "name": "Guns/Ammo", "folder": true }
+        ],
+        "gSlash": [ { "id": "x1", "name": "from-slash.txt", "content": "S" } ],
+        "gSpace": [ { "id": "x2", "name": "from-space.txt", "content": "P" } ]
+      } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "Guns Ammo/from-space.txt", "driveId": "x2", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0,
+        "skips": [ { "path": "Guns Ammo", "kind": "collision" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D13",
+      "name": "name mapping matches Drive for Desktop on Windows",
+      "job": {},
+      "drive": { "folders": {
+        "root": [
+          { "id": "n1", "name": "Star Wars Blasters/Weapons", "folder": true },
+          { "id": "n2", "name": "1:6 Scale", "folder": true },
+          { "id": "n3", "name": "Ren: der*?.zip", "content": "Z" },
+          { "id": "n4", "name": "dots...", "content": "D" },
+          { "id": "n5", "name": "trailing/", "folder": true },
+          { "id": "n6", "name": "  ", "content": "B" }
+        ],
+        "n1": [ { "id": "n1a", "name": "w.txt", "content": "W" } ],
+        "n2": [ { "id": "n2a", "name": "s.txt", "content": "S" } ],
+        "n5": [ { "id": "n5a", "name": "t.txt", "content": "T" } ]
+      } },
+      "dest": [],
+      "expected": {
+        "copies": [
+          { "rel": "Star Wars Blasters Weapons/w.txt", "driveId": "n1a", "reason": "new file" },
+          { "rel": "1 6 Scale/s.txt", "driveId": "n2a", "reason": "new file" },
+          { "rel": "Ren  der  .zip", "driveId": "n3", "reason": "new file" },
+          { "rel": "dots", "driveId": "n4", "reason": "new file" },
+          { "rel": "trailing/t.txt", "driveId": "n5a", "reason": "new file" },
+          { "rel": "_", "driveId": "n6", "reason": "new file" }
+        ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D14a",
+      "name": "pasted link is a shortcut: list its target, keep the shortcut's name",
+      "job": { "folderId": "scRoot" },
+      "drive": {
+        "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] },
+        "meta": { "scRoot": { "id": "scRoot", "name": "My Shortcut", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "root" } }
+      },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "rootName": "My Shortcut"
+      }
+    },
+    {
+      "id": "D14b",
+      "name": "pasted link is a file: refuse, do not treat as an empty folder",
+      "job": { "folderId": "fRoot" },
+      "drive": {
+        "folders": {},
+        "meta": { "fRoot": { "id": "fRoot", "name": "movie.mp4", "content": "XX" } }
+      },
+      "dest": [],
+      "expected": { "planError": "not-a-folder" }
+    },
+    {
+      "id": "D15",
+      "name": "one subfolder cannot be listed: the rest is still planned",
+      "job": {},
+      "drive": { "folders": { "root": [
+        { "id": "f1", "name": "a.txt", "content": "AAA" },
+        { "id": "subX", "name": "Sub", "folder": true }
+      ] } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [],
+        "errors": [ { "path": "Sub", "kind": "list-failed" } ]
+      }
+    },
+    {
+      "id": "D16a",
+      "name": "403 userRateLimitExceeded is retried",
+      "job": {},
+      "drive": {
+        "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] },
+        "transient": [ { "call": "list", "folder": "root", "status": 403, "body": "{\"error\":{\"errors\":[{\"reason\":\"userRateLimitExceeded\"}]}}", "times": 1 } ]
+      },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D16b",
+      "name": "429 is retried",
+      "job": {},
+      "drive": {
+        "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] },
+        "transient": [ { "call": "list", "folder": "root", "status": 429, "body": "", "times": 1 } ]
+      },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D16c",
+      "name": "500 is retried",
+      "job": {},
+      "drive": {
+        "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] },
+        "transient": [ { "call": "list", "folder": "root", "status": 500, "body": "", "times": 1 } ]
+      },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D17",
+      "name": "shortcut child with follow off is a skip",
+      "job": {},
+      "drive": {
+        "folders": {
+          "root": [ { "id": "s1", "name": "Linked", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "tdir" } ],
+          "tdir": [ { "id": "f9", "name": "inner.txt", "content": "IN" } ]
+        }
+      },
+      "dest": [],
+      "expected": {
+        "copies": [],
+        "unchanged": 0, "filtered": 0,
+        "skips": [ { "path": "Linked", "kind": "shortcut" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D18",
+      "name": "names differing only by case collide on every platform (spec decision 1)",
+      "job": {},
+      "drive": { "folders": { "root": [
+        { "id": "f2", "name": "a.txt", "content": "BBB" },
+        { "id": "f1", "name": "A.txt", "content": "AAA" }
+      ] } },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "A.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0,
+        "skips": [ { "path": "a.txt", "kind": "collision" } ],
+        "errors": []
+      }
+    },
+    {
+      "id": "D19",
+      "name": "subfolder named after the Drive folder uses the mapped name",
+      "job": { "subfolderFromSource": true },
+      "drive": {
+        "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] },
+        "meta": { "root": { "id": "root", "name": "Jan/2027 Drop", "folder": true } }
+      },
+      "dest": [],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
+        "rootName": "Jan 2027 Drop",
+        "destSubfolder": "Jan 2027 Drop"
+      }
+    },
+    {
+      "id": "D20",
+      "name": "mode all copies even an identical file",
+      "job": { "compare": { "mode": "all" } },
+      "drive": { "folders": { "root": [ { "id": "f1", "name": "a.txt", "content": "AAA" } ] } },
+      "dest": [ { "rel": "a.txt", "content": "AAA", "mtimeOffsetMs": 0 } ],
+      "expected": {
+        "copies": [ { "rel": "a.txt", "driveId": "f1", "reason": "all files" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    }
+  ]
+}
