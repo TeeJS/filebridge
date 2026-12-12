@@ -13,12 +13,35 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
 
-const schedulePoll = 5 * time.Second
+const (
+	schedulePoll = 5 * time.Second
+	// A cursor further ahead of the clock than this was written while the clock was
+	// wrong; waiting for real time to pass it would silently stop the job.
+	scheduleFutureLimit = 5 * time.Minute
+	// With nothing due, the cursor is still moved forward this often.
+	scheduleCursorRefresh = time.Minute
+	// A sign-in failure holds a job's schedule until its account changes, and at most this long.
+	scheduleFenceLimit = 6 * time.Hour
+	scheduleClaimLife  = 30 * time.Minute
+	scheduleClaimKeep  = 7 * 24 * time.Hour
+	schedulePruneBatch = 200
+	schedulePruneEvery = time.Hour
+)
+
+// scheduleRetryLater reports a refusal that says nothing about the job itself, such
+// as every preview slot being busy. Those wait and try again without using up one
+// of the claim's attempts. The engine replaces this with its own test.
+var scheduleRetryLater = func(error) bool { return false }
 
 type scheduleCursor struct {
 	Revision int64
 	Cursor   time.Time
 	LastKey  string
+	// After a sign-in failure: the account the job needs, that account record's
+	// version at the time, and when the failure was recorded.
+	FenceAccount string
+	FenceVersion int64
+	FenceAt      time.Time
 }
 type scheduleClaim struct {
 	JobID                   string
@@ -29,17 +52,26 @@ type scheduleClaim struct {
 	Attempts                int
 }
 
-// scheduleLoop is independent of the transfer executor: one long download must
-// never stop due-time accounting for other jobs. Nothing starts by import/New.
+// scheduleLoop only reads the clock: it records which occurrences came due. It never
+// waits on a provider, so one slow source cannot make another job late. Nothing
+// starts by import/New.
 func (e *Engine) scheduleLoop(ctx context.Context) {
 	ticker := time.NewTicker(schedulePoll)
 	defer ticker.Stop()
+	var pruned time.Time
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := e.scheduleTick(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
-			slog.Error("schedule_tick_failed", "error_type", fmt.Sprintf("%T", err))
+		now := time.Now().UTC()
+		if err := e.claimDue(ctx, now); err != nil && ctx.Err() == nil {
+			slog.Error("schedule_claim_pass_failed", "error_type", fmt.Sprintf("%T", err))
+		}
+		if now.Sub(pruned) >= schedulePruneEvery {
+			pruned = now
+			if _, err := e.pruneScheduleClaims(ctx, now); err != nil && ctx.Err() == nil {
+				slog.Error("schedule_prune_failed", "error_type", fmt.Sprintf("%T", err))
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -47,6 +79,35 @@ func (e *Engine) scheduleLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// scheduleClaimsLoop does the provider work for claimed occurrences: planning,
+// queueing and retries. It runs apart from scheduleLoop and from the transfer executor.
+func (e *Engine) scheduleClaimsLoop(ctx context.Context) {
+	ticker := time.NewTicker(schedulePoll)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := e.processClaims(ctx, func() time.Time { return time.Now().UTC() }); err != nil && ctx.Err() == nil {
+			slog.Error("schedule_process_pass_failed", "error_type", fmt.Sprintf("%T", err))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// scheduleTick runs one claim pass and one processing pass at a fixed instant. The
+// runtime uses the two loops above; this is for deterministic tests.
+func (e *Engine) scheduleTick(ctx context.Context, now time.Time) error {
+	if err := e.claimDue(ctx, now); err != nil {
+		return err
+	}
+	return e.processClaims(ctx, func() time.Time { return now })
 }
 
 func (e *Engine) scheduleAllowed(ctx context.Context, id string, revision int64) error {
@@ -80,9 +141,9 @@ func (e *Engine) scheduleAllowedTx(ctx context.Context, tx *store.Tx, id string,
 	return nil
 }
 
-func (e *Engine) scheduleTick(ctx context.Context, now time.Time) error {
-	e.scheduleMu.Lock()
-	defer e.scheduleMu.Unlock()
+// claimDue looks at every enabled job once. A job that cannot be read or decided is
+// logged and passed over; it never stops the jobs after it.
+func (e *Engine) claimDue(ctx context.Context, now time.Time) error {
 	jobs, err := e.State.Scan(ctx, store.Query{Kind: "job", State: "enabled", Limit: 100000})
 	if err != nil {
 		return err
@@ -94,12 +155,19 @@ func (e *Engine) scheduleTick(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err = e.claimOccurrence(ctx, row.ID, now); err != nil {
-			return err
+		if err = e.claimOccurrence(ctx, row.ID, now); err != nil && ctx.Err() == nil {
+			slog.Warn("schedule_job_skipped", "job", row.ID, "error_type", fmt.Sprintf("%T", err))
 		}
 	}
-	// A crash after committing a claim resumes this exact request, rather than
-	// creating another occurrence. Provider planning stays outside the transaction.
+	return ctx.Err()
+}
+
+// processClaims works through the pending claims, oldest first. clock is read for
+// each claim, because the one before it may have taken minutes. A crash after a
+// claim was committed resumes that exact request rather than creating another.
+func (e *Engine) processClaims(ctx context.Context, clock func() time.Time) error {
+	e.scheduleMu.Lock()
+	defer e.scheduleMu.Unlock()
 	claims, err := e.State.Scan(ctx, store.Query{Kind: "schedule_claim", State: "pending", Limit: 100000})
 	if err != nil {
 		return err
@@ -108,23 +176,52 @@ func (e *Engine) scheduleTick(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		claim, err := store.Decode[scheduleClaim](claims.Items[i])
+		row := claims.Items[i]
+		claim, err := store.Decode[scheduleClaim](row)
 		if err != nil {
-			return err
-		}
-		if now.Before(claim.RetryAt) {
+			slog.Warn("schedule_claim_unreadable", "claim", row.ID, "error_type", fmt.Sprintf("%T", err))
 			continue
 		}
-		if err = e.processScheduleClaim(ctx, claims.Items[i], claim, now); err != nil {
-			return err
+		if clock().Before(claim.RetryAt) {
+			continue
+		}
+		if err = e.processScheduleClaim(ctx, row, claim, clock); err != nil && ctx.Err() == nil {
+			slog.Warn("schedule_claim_failed", "claim", row.ID, "job", claim.JobID, "error_type", fmt.Sprintf("%T", err))
 		}
 	}
-	return nil
+	return ctx.Err()
+}
+
+// scheduleAccount names the account record a job signs in with.
+func scheduleAccount(job jobRecord) string {
+	if job.View.Provider == "web" && job.View.Web != nil && job.View.Web.RuleID != "" {
+		return job.View.Web.RuleID
+	}
+	return "google"
+}
+
+// accountVersion is the stored version of an account record, or 0 when there is none.
+func accountVersion(ctx context.Context, tx *store.Tx, id string) (int64, error) {
+	r, err := tx.Get(ctx, "account", id)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, nil
+	}
+	return r.Version, err
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func (e *Engine) claimOccurrence(ctx context.Context, id string, now time.Time) error {
 	return e.State.Update(ctx, func(tx *store.Tx) error {
 		row, err := tx.Get(ctx, "job", id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -146,27 +243,65 @@ func (e *Engine) claimOccurrence(ctx context.Context, id string, now time.Time) 
 		if saved.SchedulesPaused {
 			return nil
 		}
+		// A job is accounted from the later of its schedule anchor and its last edit.
+		// Enabling a job that was created long ago must not look like a backlog, and an
+		// edit invalidates old authorization. The anchor itself is kept, so a name or
+		// source edit does not shift an interval.
+		fresh := scheduleCursor{Revision: job.View.Revision, Cursor: later(job.ScheduleAnchor, job.View.UpdatedAt)}
+		cursor, changed := fresh, true
 		cursorRow, err := tx.Get(ctx, "schedule_cursor", id)
-		cursor := scheduleCursor{Revision: job.View.Revision, Cursor: job.ScheduleAnchor}
 		if err == nil {
 			cursor, err = store.Decode[scheduleCursor](cursorRow)
 			if err != nil {
 				return err
 			}
+			changed = false
 			if cursor.Revision != job.View.Revision {
-				// An edit invalidates old authorization. Account from the edit instant;
-				// retain the schedule anchor so a name/source edit does not shift intervals.
-				cursor = scheduleCursor{Revision: job.View.Revision, Cursor: job.View.UpdatedAt}
+				cursor, changed = fresh, true
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		if now.Before(cursor.Cursor) {
-			return nil
-		} // clock rollback never rewinds a cursor
+		put := func() error {
+			next, err := store.Encode("schedule_cursor", id, cursor)
+			if err != nil {
+				return err
+			}
+			next.JobID = id
+			_, err = tx.Put(ctx, next, cursorRow.Version)
+			return err
+		}
+		if cursor.Cursor.After(now) {
+			if cursor.Cursor.Sub(now) <= scheduleFutureLimit {
+				return nil // a small clock rollback never rewinds a cursor
+			}
+			// The cursor was written while the clock was far ahead. Start again from
+			// the present without running anything for the time in between.
+			slog.Warn("schedule_cursor_reset", "job", id)
+			cursor.Cursor = now
+			return put()
+		}
+		if cursor.FenceAccount != "" {
+			version, err := accountVersion(ctx, tx, cursor.FenceAccount)
+			if err != nil {
+				return err
+			}
+			if version == cursor.FenceVersion && now.Sub(cursor.FenceAt) < scheduleFenceLimit {
+				// Still waiting for sign-in. The cursor stays where it is, so the missed
+				// policy decides what happens once the account is connected again.
+				return nil
+			}
+			cursor.FenceAccount, cursor.FenceVersion, cursor.FenceAt = "", 0, time.Time{}
+			changed = true
+		}
 		decision, err := schedule.Decide(job.View.Schedule, job.ScheduleAnchor, cursor.Cursor, now, cursor.LastKey, 2*schedulePoll)
 		if err != nil {
 			return err
+		}
+		passed := decision.Emit || decision.Skipped || decision.Duplicate
+		if !passed && !changed && now.Sub(cursor.Cursor) < scheduleCursorRefresh {
+			// Nothing came due, so the same cursor gives the same answer next time.
+			return nil
 		}
 		cursor.Cursor = now
 		if decision.Emit {
@@ -183,8 +318,10 @@ func (e *Engine) claimOccurrence(ctx context.Context, id string, now time.Time) 
 						state = "skipped"
 					}
 				}
-				// One current owner-review request is sufficient; do not flood Inbox
-				// with another preview each minute while a person is away.
+				// One current owner-review request is sufficient; do not flood Inbox with
+				// another preview each minute while a person is away. Only the schedule's
+				// own previews and the owner's count: an agent's proposal must not be able
+				// to hold the schedule back.
 				for _, proposalState := range []string{"pending", "approved"} {
 					rows, err := tx.Scan(ctx, store.Query{Kind: "proposal", JobID: id, State: proposalState, Limit: 100})
 					if err != nil {
@@ -194,6 +331,9 @@ func (e *Engine) claimOccurrence(ctx context.Context, id string, now time.Time) 
 						proposal, err := store.Decode[proposalRecord](row)
 						if err != nil {
 							return err
+						}
+						if !proposal.Scheduled && proposal.ActorID != "management" {
+							continue
 						}
 						if proposal.View.ExpectedRevision == job.View.Revision && now.Before(proposal.View.ExpiresAt) {
 							state = "skipped"
@@ -213,25 +353,22 @@ func (e *Engine) claimOccurrence(ctx context.Context, id string, now time.Time) 
 				return err
 			}
 		}
-		next, err := store.Encode("schedule_cursor", id, cursor)
-		if err != nil {
-			return err
-		}
-		next.JobID = id
-		_, err = tx.Put(ctx, next, cursorRow.Version)
-		return err
+		return put()
 	})
 }
 
-func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, claim scheduleClaim, now time.Time) error {
+func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, claim scheduleClaim, clock func() time.Time) error {
 	if err := e.scheduleAllowed(ctx, claim.JobID, claim.Revision); err != nil {
-		// Pause preserves a pending claim; a revision/owner change retires it.
+		// Pause preserves a pending claim. A revision or owner change, or a job that
+		// no longer exists, retires it.
 		var failure *Error
-		if errors.As(err, &failure) {
-			if failure.Code == "unavailable" {
-				return nil
-			}
-			return e.saveScheduleClaim(ctx, row, claim, "retired", false, nil)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return e.saveScheduleClaim(ctx, row, claim, "retired", false, nil, clock())
+		case errors.As(err, &failure) && failure.Code == "unavailable":
+			return nil
+		case errors.As(err, &failure):
+			return e.saveScheduleClaim(ctx, row, claim, "retired", false, nil, clock())
 		}
 		return err
 	}
@@ -245,6 +382,9 @@ func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, cla
 	if err == nil {
 		claim.ProposalID = proposal.ID
 		jobRow, readErr := e.State.Get(ctx, "job", claim.JobID)
+		if errors.Is(readErr, store.ErrNotFound) {
+			return e.saveScheduleClaim(ctx, row, claim, "retired", false, nil, clock())
+		}
 		if readErr != nil {
 			return readErr
 		}
@@ -253,26 +393,37 @@ func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, cla
 			return readErr
 		}
 		if job.View.Authority != "autonomous" {
-			return e.saveScheduleClaim(ctx, row, claim, "awaiting_approval", false, nil)
+			return e.saveScheduleClaim(ctx, row, claim, "awaiting_approval", false, nil, clock())
 		}
 		var run model.Run
 		run, err = e.ApplyProposal(bounded, p, proposal.ID)
 		if err == nil {
 			claim.RunID = run.ID
-			return e.saveScheduleClaim(ctx, row, claim, "applied", false, nil)
+			return e.saveScheduleClaim(ctx, row, claim, "applied", false, nil, clock())
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
+	// Planning may have taken minutes; judge age and the next try from the time now.
+	now := clock()
+	expired := now.Sub(claim.CreatedAt) > scheduleClaimLife
+	if scheduleRetryLater(err) && !expired {
+		claim.RetryAt = now.Add(2 * schedulePoll)
+		return e.saveScheduleClaim(ctx, row, claim, "pending", false, nil, now)
+	}
 	claim.Attempts++
-	if isNeedsLogin(err) || claim.Attempts >= 3 || now.Sub(claim.CreatedAt) > 30*time.Minute {
-		return e.saveScheduleClaim(ctx, row, claim, "failed", true, err)
+	if isNeedsLogin(err) || claim.Attempts >= 3 || expired {
+		return e.saveScheduleClaim(ctx, row, claim, "failed", true, err, now)
 	}
 	claim.RetryAt = now.Add(30 * time.Second)
-	return e.saveScheduleClaim(ctx, row, claim, "pending", false, nil)
+	return e.saveScheduleClaim(ctx, row, claim, "pending", false, nil, now)
 }
 
-func (e *Engine) saveScheduleClaim(ctx context.Context, row store.Record, claim scheduleClaim, state string, recordFailure bool, cause error) error {
+func (e *Engine) saveScheduleClaim(ctx context.Context, row store.Record, claim scheduleClaim, state string, recordFailure bool, cause error, now time.Time) error {
 	var failedRun model.Run
 	err := e.State.Update(ctx, func(tx *store.Tx) error {
+		failedRun = model.Run{}
 		current, err := tx.Get(ctx, "schedule_claim", row.ID)
 		if err != nil {
 			return err
@@ -280,21 +431,31 @@ func (e *Engine) saveScheduleClaim(ctx context.Context, row store.Record, claim 
 		if current.Version != row.Version {
 			return store.ErrConflict
 		}
+		saved := claim
 		if recordFailure {
+			name := ""
 			jobRow, err := tx.Get(ctx, "job", claim.JobID)
-			if err != nil {
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
-			job, err := store.Decode[jobRecord](jobRow)
-			if err != nil {
-				return err
+			if err == nil {
+				job, err := store.Decode[jobRecord](jobRow)
+				if err != nil {
+					return err
+				}
+				name = job.View.Name
+				if isNeedsLogin(cause) {
+					if err = e.fenceSchedule(ctx, tx, job, claim, now); err != nil {
+						return err
+					}
+				}
 			}
-			now := time.Now().UTC()
+			finished := time.Now().UTC()
 			runState := "failed"
 			if isNeedsLogin(cause) {
 				runState = "needs_login"
 			}
-			failedRun = model.Run{ID: model.RequestKey("schedule_failure", row.ID), JobID: claim.JobID, JobName: job.View.Name, Revision: claim.Revision, Trigger: "schedule", State: runState, CreatedAt: claim.CreatedAt, FinishedAt: &now, Error: safeMessage(cause), Warnings: []string{}}
+			failedRun = model.Run{ID: model.RequestKey("schedule_failure", row.ID), JobID: claim.JobID, JobName: name, Revision: claim.Revision, Trigger: "schedule", State: runState, CreatedAt: claim.CreatedAt, FinishedAt: &finished, Error: safeMessage(cause), Warnings: []string{}}
 			r, err := store.Encode("run", failedRun.ID, runRecord{View: failedRun})
 			if err != nil {
 				return err
@@ -303,9 +464,9 @@ func (e *Engine) saveScheduleClaim(ctx context.Context, row store.Record, claim 
 			if _, err = tx.Put(ctx, r, 0); err != nil {
 				return err
 			}
-			claim.RunID = failedRun.ID
+			saved.RunID = failedRun.ID
 		}
-		next, err := store.Encode("schedule_claim", row.ID, claim)
+		next, err := store.Encode("schedule_claim", row.ID, saved)
 		if err != nil {
 			return err
 		}
@@ -317,4 +478,84 @@ func (e *Engine) saveScheduleClaim(ctx context.Context, row store.Record, claim 
 		e.Events.Publish(events.Change{Kind: "run", ID: failedRun.ID, JobID: claim.JobID})
 	}
 	return err
+}
+
+// fenceSchedule holds a job's schedule after a sign-in failure. One failure is
+// recorded; later occurrences wait until the account record changes (someone signs
+// in, disconnects or a token is renewed) or scheduleFenceLimit passes, so a
+// disconnected account does not fill History with one failure per occurrence.
+func (e *Engine) fenceSchedule(ctx context.Context, tx *store.Tx, job jobRecord, claim scheduleClaim, now time.Time) error {
+	cursorRow, err := tx.Get(ctx, "schedule_cursor", claim.JobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	cursor, err := store.Decode[scheduleCursor](cursorRow)
+	if err != nil {
+		return err
+	}
+	if cursor.Revision != claim.Revision || job.View.Revision != claim.Revision {
+		return nil // the job was edited; the new revision starts without a fence
+	}
+	account := scheduleAccount(job)
+	version, err := accountVersion(ctx, tx, account)
+	if err != nil {
+		return err
+	}
+	cursor.FenceAccount, cursor.FenceVersion, cursor.FenceAt = account, version, now
+	next, err := store.Encode("schedule_cursor", claim.JobID, cursor)
+	if err != nil {
+		return err
+	}
+	next.JobID = claim.JobID
+	_, err = tx.Put(ctx, next, cursorRow.Version)
+	return err
+}
+
+// pruneScheduleClaims removes finished claims older than scheduleClaimKeep, at most
+// schedulePruneBatch a pass, oldest first. Pending claims are never removed. It
+// returns how many were removed.
+func (e *Engine) pruneScheduleClaims(ctx context.Context, now time.Time) (int, error) {
+	finished := store.Query{Kind: "schedule_claim", ExcludeStates: []string{"pending"}, Limit: 1}
+	count, err := e.State.Scan(ctx, finished)
+	if err != nil {
+		return 0, err
+	}
+	// Scans return the newest first, so the oldest are the last page.
+	finished.Limit = schedulePruneBatch
+	if count.Total > schedulePruneBatch {
+		finished.Offset = count.Total - schedulePruneBatch
+	}
+	rows, err := e.State.Scan(ctx, finished)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	err = e.State.Update(ctx, func(tx *store.Tx) error {
+		removed = 0
+		for _, row := range rows.Items {
+			claim, err := store.Decode[scheduleClaim](row)
+			if err != nil || now.Sub(claim.CreatedAt) <= scheduleClaimKeep {
+				continue
+			}
+			current, err := tx.Get(ctx, row.Kind, row.ID)
+			if errors.Is(err, store.ErrNotFound) || (err == nil && (current.Version != row.Version || current.State == "pending")) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err = tx.Delete(ctx, row.Kind, row.ID, row.Version); err != nil {
+				return err
+			}
+			removed++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
