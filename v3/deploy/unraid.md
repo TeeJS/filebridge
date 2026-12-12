@@ -149,7 +149,12 @@ The stack uses `pull_policy: never`: `filebridge3-engine:local` and
 `filebridge3-worker:local` are built here, not pulled from a registry. Do not point
 an automatic image updater at them. After a rebuild, rerun the checks.
 
-After the disposable-host runtime gates in [README](README.md#pending-gates) pass:
+### First start: disposable only
+
+The runtime gates in [README](README.md#pending-gates) can only be proven with the
+containers running, so the first start is a disposable one: the state and pilot
+folders the script just created, still empty apart from `init` and the enrollment
+marker. No Google or web-site sign-in, no job, no paid source.
 
 **HOST**
 
@@ -162,9 +167,11 @@ The `fb` array lasts only for that terminal session. In a new session, run the f
 **HOST** block of this section again.
 
 Open the public HTTPS address and sign in with the management token from
-`FILEBRIDGE_SECRETS_DIR/engine/admin.token`. Check worker isolation, the sandbox,
-free-space behaviour, a missing or unmounted destination and interactive sign-in
-before enabling jobs or using paid sources.
+`FILEBRIDGE_SECRETS_DIR/engine/admin.token`. Then work through the runtime gates:
+worker isolation, the sandbox, free-space behaviour, a missing or unmounted
+destination, stop and health, and interactive sign-in on a test site. Only when they
+have passed and are recorded: connect real accounts, create real jobs and download
+from paid sources.
 
 ## Compose Manager
 
@@ -176,7 +183,7 @@ stack at an existing folder, do not create a Compose Manager stack for FileBridg
 use the **HOST** commands instead. Never keep a second copy of the YAML or the
 settings.
 
-Keep stack autostart off until the disposable runtime proof passes. Only the normal
+Keep stack autostart off until the runtime gates have passed on the disposable start. Only the normal
 file (plus the shared-proxy overlay, if used) belongs in the stack. The init, backup
 and restore overlays are never part of it. The Docker-tab WebUI link opens the
 public HTTPS address; the worker has none.
