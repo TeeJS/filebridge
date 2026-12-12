@@ -33,9 +33,12 @@ versions. Treat every rebuild as a new build: rerun the checks before using it.
   the worker are on it. The worker listens on its address on this network and nowhere else.
 - `engine_out` and `worker_out` are separate outbound networks, so no other container
   shares a network with either service.
-- **The worker publishes no port.** Its API, the browser's debug port and VNC are never
-  reachable from the host or the LAN. Interactive sign-in is shown through the engine,
-  which proxies it behind a short-lived link.
+- **The worker publishes no port.** Its API, the browser's debug port and VNC are
+  therefore not offered on the host's addresses or to the LAN. This is not protection
+  from the Docker host itself: anyone with root or Docker access on the host can reach
+  the private network, enter either container and read every mounted directory.
+  Interactive sign-in is shown through the engine, which proxies it behind a
+  short-lived link.
 - The engine publishes one port, bound to the address in `FILEBRIDGE_PUBLISH`. Only the
   HTTPS reverse proxy should connect to it. The engine refuses any request whose Host is
   not the one in `FILEBRIDGE_PUBLIC_URL`, so opening `http://<host>:17331` directly does
@@ -75,9 +78,19 @@ Rules that matter:
   On Unraid keep the share on the pool only, so the mover never moves spool files to
   the array. Backup or snapshot tools are fine as long as they do not move files or
   create extra hard links inside the spool; a file with a second name is refused.
-- **Destinations are existing mounts.** List each in `compose.destinations.yaml`. If a
-  share is not mounted, the container must fail to start rather than write into an empty
-  directory on the wrong disk.
+- **Destinations are existing mounts.** List each in `compose.destinations.yaml`.
+  `create_host_path: false` makes Docker refuse to start when the source path does not
+  exist. **It does not check that a share is mounted.** When a share is unmounted but
+  its mount-point directory is still there, Docker starts normally and the engine sees
+  an empty directory on the wrong disk. The same happens when Docker restarts the
+  container by itself after a reboot, before the share is back.
+- **This draft does not yet protect against that.** The engine notices a destination
+  that changes while it runs, but not one that was already wrong when it started. A
+  check that each destination is the folder the owner approved is being designed. Until
+  it exists, do not point 3.0 at a real destination whose mount point can exist without
+  its share.
+- A share that is mounted after the container started is not seen by the container.
+  Restart the engine after mounting it.
 - **Back up the key and tokens separately from the state directory**, and keep their
   permissions. A state backup without the key cannot be read; a key from another
   installation must never be restored here.
@@ -156,9 +169,13 @@ Chromium's sandbox creates user namespaces. Docker's default seccomp profile blo
 for an unprivileged container, so the worker is given its own profile:
 
 - It is Docker's default seccomp profile **for the Docker version on the host**, with one
-  change: the namespace system calls Chromium needs (`clone`, `clone3`, `unshare`,
-  `setns`) are allowed without `CAP_SYS_ADMIN`. Playwright's Docker documentation
-  describes the same change.
+  change: the namespace system calls Chromium needs (`clone`, `setns`, `unshare`) are
+  allowed without `CAP_SYS_ADMIN`. Playwright's Docker documentation describes this
+  change, together with running as a separate non-root user
+  (https://playwright.dev/docs/docker).
+- `clone3` is not in that list and is not added by default. Add it only if the sandbox
+  proof on the real host shows that Chromium cannot start without it there, and record
+  the kernel, Docker and runtime versions that made it necessary.
 - It applies to the worker container only (`security_opt: seccomp=...`). No host-wide
   sysctl is changed, no AppArmor profile is loaded or disabled, the container is not
   privileged, and no capability is added. `cap_drop: ALL` and `no-new-privileges` stay.
@@ -181,9 +198,11 @@ host-wide setting.
 - Engine and worker run as the same UID:GID. Staged files are mode 0640 and task
   directories 0750, so the engine can read what the worker staged. Running the two
   under different users would need a shared group and is not supported by this file.
-- Health checks are not defined. The engine image has no HTTP client and the worker's
-  every route needs its bearer token; adding either just for a probe was not worth it.
-  The engine's `GET /api/v1/health` is available to the reverse proxy.
+- Health checks are not defined. The engine image has no HTTP client, and every route
+  of both services needs a bearer token, the engine's `GET /api/v1/health` included.
+  A probe would need a token of its own; that was not worth adding. A reverse proxy
+  cannot use the health route without a token either: let it check that the port
+  accepts connections.
 
 ## Updating and stopping
 
@@ -201,14 +220,19 @@ is used for real work there.
 1. **Images build** from a clean checkout with the moving tags, including
    `playwright install --with-deps chromium` on the current `node:latest` Debian.
 2. **Seccomp profile** produced from the host's Docker default, diffed against it, and
-   reviewed. Confirm the diff is only the namespace calls.
+   reviewed. Confirm the diff is only `clone`, `setns` and `unshare`. `clone3` needs a
+   recorded reason from the sandbox proof.
 3. **Sandbox proof on the host**: the worker starts Chromium with the sandbox enabled as
    the configured UID, with `cap_drop: ALL`, `no-new-privileges` and a read-only root.
    Record the kernel version, Docker version, and whether unprivileged user namespaces
    are permitted. Confirm no `--no-sandbox` appears in the browser's command line.
-4. **Mount proof on the host**: with one destination share deliberately unmounted,
-   `up` fails instead of creating the directory. With it mounted, the engine reports the
-   root as available and writes with the expected owner and permissions.
+4. **Mount proof on the host**, three cases. (a) Source path missing: `up` fails and
+   nothing is created. (b) Share unmounted with its mount-point directory still
+   present: the engine must report the root as unavailable and write nothing, after
+   `up` and again after Docker restarts the container by itself. **This case is
+   expected to fail until destination verification is built**; it blocks real use.
+   (c) Share mounted: the engine reports the root as available and writes with the
+   expected owner and permissions.
 5. **Isolation proof**: from the worker, the state directory, key, management token and
    destinations do not exist; the spool is writable. From the engine, the spool is
    read-only and profiles do not exist. From the host and the LAN, port 17332 and any

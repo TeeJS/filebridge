@@ -3,7 +3,8 @@
 # FILEBRIDGE_ROOTS_JSON. Only the engine gets these; the worker never does.
 #
 # The source must already exist and be mounted. create_host_path: false makes a
-# missing share an error instead of an empty directory that downloads would fill.
+# missing source path an error instead of a new empty directory. It does NOT detect a
+# share that is unmounted while its mount-point directory still exists; see the README.
 
 services:
   engine:
