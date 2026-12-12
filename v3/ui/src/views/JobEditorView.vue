@@ -118,7 +118,7 @@ function buildDraft(): JobDraft {
     include: splitLines(form.include),
     exclude: splitLines(form.exclude),
   }
-  if (form.provider === 'drive' && form.issueMonth !== '') draft.issueMonth = form.issueMonth
+  if (form.issueMonth !== '') draft.issueMonth = form.issueMonth
   if (form.provider === 'web') draft.web = { ruleId: form.ruleId, maxItems: Number(form.maxItems) }
   return draft
 }
@@ -377,11 +377,8 @@ onMounted(async () => {
             >{{ fields.relativeDestination }}</span>
           </div>
         </div>
-        <div
-          v-if="form.provider === 'drive'"
-          class="field"
-        >
-          <label for="job-month">Issue month</label>
+        <div class="field">
+          <label for="job-month">{{ form.provider === 'web' ? 'Fallback issue month' : 'Issue month' }}</label>
           <input
             id="job-month"
             v-model="form.issueMonth"
@@ -389,7 +386,14 @@ onMounted(async () => {
             :disabled="readOnly"
             style="max-width: 14rem"
           >
-          <span class="hint">Optional. Used in the destination when each month goes into its own folder.</span>
+          <span
+            v-if="form.provider === 'web'"
+            class="hint"
+          >Optional. Used only for an item whose page shows no date; a date from the site always wins. Left empty, such an item uses the day of the run.</span>
+          <span
+            v-else
+            class="hint"
+          >Optional. Used in the destination when each month goes into its own folder.</span>
           <span
             v-if="fields.issueMonth"
             class="error"
