@@ -67,7 +67,11 @@ export interface Lease {
   commit(bytes: number): void
   /** A staged file of this size was removed again. */
   drop(bytes: number): void
-  /** The task ended. Staged bytes stay counted until the task's spool is deleted. */
+  /**
+   * The task ended. Everything it held, including its cache allowance and any download
+   * still in progress, stays counted until the next successful refresh measures what
+   * is left on disk. Call refresh after closing.
+   */
   close(): void
 }
 
@@ -111,7 +115,7 @@ export class SpoolBudget {
    * Only one measurement runs at a time, and a caller that arrives meanwhile waits for
    * the same one. A scan of the disk takes time, and tasks may open, close or release
    * bytes while it runs. The scan leaves out the tasks that were live when it began,
-   * so: a task that closed meanwhile has its staged bytes added (exact); a task that
+   * so: a task that closed meanwhile has everything it held added; a task that
    * opened meanwhile may also have been scanned, and bytes released from a finished
    * spool may still have been seen (both count too much, never too little). Whenever
    * anything changed, the scan is repeated so the figure becomes exact; after three
@@ -198,8 +202,13 @@ export class SpoolBudget {
         let told = false
         for (;;) {
           if (signal.aborted) return
-          if (await this.canStart()) return
+          // The deadline comes first: a file is never started after it, room or not.
           if (this.now() >= deadline) throw new SpoolFull()
+          // A budget that cannot be measured is treated as full, not as free.
+          const room = await this.canStart().catch(() => {
+            throw new SpoolFull()
+          })
+          if (room) return
           if (!told) {
             told = true
             onWait()
@@ -212,7 +221,14 @@ export class SpoolBudget {
       inflight: (bytes) => {
         if (!closed) task.inflight = Math.max(0, bytes)
       },
-      over: async () => (await this.remaining()) < 0,
+      // A budget that cannot be measured counts as over.
+      over: async () => {
+        try {
+          return (await this.remaining()) < 0
+        } catch {
+          return true
+        }
+      },
       commit: (bytes) => {
         if (closed) return
         task.inflight = 0
@@ -225,10 +241,14 @@ export class SpoolBudget {
         if (closed) return
         closed = true
         this.live.delete(taskId)
-        // The staged files are still on disk; they now belong to the finished total.
-        this.finished += task.staged
+        // The staged files are still on disk and now belong to the finished total. The
+        // scratch space should be gone, but its removal may have failed, so the cache
+        // allowance and anything still in progress stay counted as well until a
+        // measurement shows what is really there.
+        const held = task.staged + task.inflight + this.options.cacheBytes
+        this.finished += held
         if (this.measuring) {
-          this.closedBytes.set(taskId, task.staged)
+          this.closedBytes.set(taskId, held)
           this.changed = true
         }
       },

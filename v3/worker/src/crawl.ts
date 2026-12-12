@@ -262,7 +262,8 @@ async function finish(download: Download, deadline: number, task: Task, deps: Ta
   const state: { outcome: Outcome; watching: boolean; wake: () => void } = { outcome: 'done', watching: true, wake: () => undefined }
   const guard = (async (): Promise<void> => {
     while (state.watching) {
-      const seen = await inspectProgress(task, deps, lease, deadline).catch((): Outcome => 'done')
+      // A look that fails says nothing about the size, so the download may not go on.
+      const seen = await inspectProgress(task, deps, lease, deadline).catch((): Outcome => 'spool-full')
       if (!state.watching) return
       if (seen !== 'done') {
         state.outcome = seen
@@ -291,10 +292,23 @@ async function finish(download: Download, deadline: number, task: Task, deps: Ta
   if (state.outcome === 'too-large') throw new WorkerError('too-large', 'A file is larger than the size limit.')
   if (state.outcome === 'spool-full') throw new SpoolFull()
   if (failure !== null) throw new WorkerError('download-failed', 'The site did not deliver the complete file.')
-  const last = await inspectProgress(task, deps, lease, Number.POSITIVE_INFINITY)
+  // The finished file is held to the same deadline, size limit and budget as a growing one.
+  const last = await inspectProgress(task, deps, lease, deadline).catch((): Outcome => 'spool-full')
   if (last === 'cancelled') throw new Cancelled()
+  if (last === 'timeout') throw new WorkerError('timeout', 'The item took longer than its time limit.')
   if (last === 'too-large') throw new WorkerError('too-large', 'A file is larger than the size limit.')
   if (last === 'spool-full') throw new SpoolFull()
+}
+
+/**
+ * Sets the in-progress figure to what is really left in the downloads directory. When
+ * that cannot be read, the last figure stays: bytes are never written off unseen.
+ */
+async function recount(task: Task, deps: TaskDeps, lease: Lease): Promise<void> {
+  await deps.spool.downloadBytes(task.taskId).then(
+    (bytes) => lease.inflight(bytes),
+    () => undefined,
+  )
 }
 
 /** Downloads every file of one item. On any failure the item's staged files are removed. */
@@ -315,6 +329,7 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
 
     for (const [position, control] of controls.entries()) {
       check(deps.signal)
+      if (Date.now() > deadline) throw new WorkerError('timeout', 'The item took longer than its time limit.')
       // Never start a file the spool has no room for; wait for the engine to free some.
       await lease.waitForSpace(deadline, deps.signal, () =>
         emit({ type: 'phase', taskId: task.taskId, phase: 'waiting-for-space', itemId: item.itemId }),
@@ -343,10 +358,13 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
         // Give the browser's own file its staged name instead of copying it, so the
         // file never takes its size twice. Where that is not possible the item fails.
         const artifact = await download.path()
-        await spool.adopt(task.taskId, artifact, fileId).catch(() => {
+        const size = await spool.adopt(task.taskId, artifact, fileId).catch(() => {
           throw new WorkerError('transfer-unsupported', 'The finished download could not be moved into the spool without copying it.')
         })
-        staged.set(fileId, 0)
+        // Counted as staged from the moment it has its staged name, with the size
+        // that was verified during the transfer; it is never counted a second time.
+        lease.commit(size)
+        staged.set(fileId, size)
         // Drop the browser's name now; the staged file is then the only one.
         await download.delete()
         // Nothing is reported until the staged name is the file's only name.
@@ -354,8 +372,7 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
           throw new WorkerError('transfer-unsupported', 'The finished download still has a second name in scratch space.')
         }
         const inspected = await inspectFile(target)
-        lease.commit(inspected.bytes)
-        staged.set(fileId, inspected.bytes)
+        if (inspected.bytes !== size) throw new WorkerError('download-failed', 'The staged file changed size after it was transferred.')
         if (inspected.bytes > task.limits.maxFileBytes) throw new WorkerError('too-large', 'A file is larger than the size limit.')
         if (inspected.looksLikeHtml) throw new WorkerError('html-response', 'The site sent a web page instead of the file.')
         names.set(key, filename)
@@ -372,18 +389,21 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
       } finally {
         hub.done(download)
         await download.delete().catch(() => undefined)
-        // Whatever was in progress is now either staged and counted, or gone.
-        lease.inflight(0)
+        await recount(task, deps, lease)
       }
     }
     return [...names.values()]
   } catch (err) {
     await hub.cancelAll()
     for (const [fileId, bytes] of staged) {
-      await spool.removeFile(task.taskId, fileId).catch(() => undefined)
-      lease.drop(bytes)
+      // The bytes are given back only when the file is really gone.
+      const removed = await spool.removeFile(task.taskId, fileId).then(
+        () => true,
+        () => false,
+      )
+      if (removed) lease.drop(bytes)
     }
-    lease.inflight(0)
+    await recount(task, deps, lease)
     throw err
   }
 }
@@ -424,7 +444,10 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     // tasks left behind.
     const held = budget.open(id)
     lease = held
-    await budget.refresh().catch(() => undefined)
+    // Without a measurement nothing is known about the room left, so nothing is started.
+    await budget.refresh().catch(() => {
+      throw new WorkerError('spool_full', 'The download spool could not be measured, so the task was not started.')
+    })
     context = await openContext(config, { profile: task.profile, pins, scratchDir: spool.scratchDir(id), headless: config.headless })
     signal.addEventListener('abort', () => void context?.close().catch(() => undefined), { once: true })
     await installGuard(context, allHosts, config.fixtureOrigin, (host) => emit({ type: 'blocked-request', taskId: id, finalUrlHost: host }))
@@ -509,8 +532,13 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     if (spooled) await spool.removeScratch(id).catch(() => undefined)
     // A preview never leaves files behind; a crawl's spool stays until the engine deletes the task.
     if (spooled && task.kind === 'preview') await spool.removeTask(id).catch(() => undefined)
-    // The scratch space is gone; staged files stay counted until the spool is deleted.
-    lease?.close()
+    // Closing keeps everything this task held counted, including its cache allowance,
+    // because removing the scratch space may have failed. The measurement that follows
+    // replaces that with what is really on disk; if it fails, the cautious figure stays.
+    if (lease) {
+      lease.close()
+      await budget.refresh().catch(() => undefined)
+    }
     locks.release(task.profile, id)
     emit({
       type: 'end',

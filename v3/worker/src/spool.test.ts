@@ -194,7 +194,7 @@ test('adopt gives a download its staged name without a second copy', async () =>
   await withRoot(async (_root, spool) => {
     await spool.prepare(id('a'))
     const source = await download(spool, id('a'), 'guid-1', 'PAYLOAD')
-    await spool.adopt(id('a'), source, 'i0001-f001')
+    assert.equal(await spool.adopt(id('a'), source, 'i0001-f001'), 7, 'the verified size is returned')
     const target = spool.filePath(id('a'), 'i0001-f001')
     const [from, to] = await Promise.all([lstat(source, { bigint: true }), lstat(target, { bigint: true })])
     assert.equal(to.ino, from.ino, 'one file, two names')
@@ -320,6 +320,28 @@ test('ownedBytes counts owned spools that are not live', async () => {
     assert.equal(await spool.ownedBytes(new Set()), 3002 + (await manifest(id('a'))) + (await manifest(id('b'))))
     assert.equal(await spool.ownedBytes(new Set([id('b')])), 1001 + (await manifest(id('a'))))
     assert.equal(await new Spool(path.join(root, 'missing')).ownedBytes(new Set()), 0)
+  })
+})
+
+test('a size that cannot be read is an error, never zero', async () => {
+  await withRoot(async (root, spool) => {
+    // Missing is the one case that counts as empty.
+    await spool.prepare(id('a'))
+    assert.equal(await spool.downloadBytes(id('a')), 0)
+    assert.equal(await spool.largestDownload(id('a')), 0)
+    await download(spool, id('a'), 'guid-1', 'ABC')
+    await download(spool, id('a'), 'guid-2', 'DEFGH')
+    assert.equal(await spool.downloadBytes(id('a')), 8)
+    assert.equal(await spool.largestDownload(id('a')), 5)
+
+    // A plain file where a directory is expected cannot be listed.
+    await spool.prepare(id('b'))
+    await writeFile(spool.downloadsDir(id('b')), 'not a directory')
+    await assert.rejects(spool.downloadBytes(id('b')))
+    await assert.rejects(spool.largestDownload(id('b')))
+    const notADirectory = path.join(root, 'plain-file')
+    await writeFile(notADirectory, 'x')
+    await assert.rejects(new Spool(notADirectory).ownedBytes(new Set()))
   })
 })
 

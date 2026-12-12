@@ -15,6 +15,9 @@ interface World {
   measured: number
   /** Runs after every simulated sleep, to change the world while something waits. */
   tick: () => void
+  /** Make reading free space, or measuring finished spools, fail. */
+  failFree: boolean
+  failMeasure: boolean
 }
 
 function world(overrides: { limit?: number; reserve?: number; floor?: number; cache?: number } = {}): World {
@@ -25,6 +28,8 @@ function world(overrides: { limit?: number; reserve?: number; floor?: number; ca
     now: 0,
     measured: 0,
     tick: () => undefined,
+    failFree: false,
+    failMeasure: false,
   }
   state.budget = new SpoolBudget({
     limitBytes: overrides.limit ?? 100 * MB,
@@ -33,9 +38,9 @@ function world(overrides: { limit?: number; reserve?: number; floor?: number; ca
     cacheBytes: overrides.cache ?? 0,
     measure: () => {
       state.measured += 1
-      return Promise.resolve(state.finished)
+      return state.failMeasure ? Promise.reject(new Error('cannot read the spool')) : Promise.resolve(state.finished)
     },
-    freeBytes: () => Promise.resolve(state.free),
+    freeBytes: () => (state.failFree ? Promise.reject(new Error('cannot read free space')) : Promise.resolve(state.free)),
     now: () => state.now,
     sleep: (ms) => {
       state.now += ms
@@ -113,19 +118,62 @@ test('a task id holds one lease at a time and can open again after closing', () 
   w.budget.open('a').close()
 })
 
-test('closing keeps staged bytes counted and returns the in-progress and cache share', async () => {
+test('closing keeps everything the task held counted until a measurement replaces it', async () => {
   const w = world({ cache: 5 * MB })
   const lease = w.budget.open('a')
   lease.commit(20 * MB)
   lease.inflight(30 * MB)
   lease.close()
-  assert.equal(await w.budget.remaining(), 80 * MB)
+  assert.equal(await w.budget.remaining(), 45 * MB, 'staged, in-progress and cache bytes all stay counted')
   // A closed lease no longer changes anything.
   lease.commit(50 * MB)
   lease.inflight(50 * MB)
   lease.drop(20 * MB)
   lease.close()
+  assert.equal(await w.budget.remaining(), 45 * MB)
+  // The scan finds only the staged file: the scratch space really was removed.
+  w.finished = 20 * MB
+  await w.budget.refresh()
   assert.equal(await w.budget.remaining(), 80 * MB)
+})
+
+test('a failed measurement after closing leaves the cautious figure in place', async () => {
+  const w = world({ cache: 5 * MB })
+  const lease = w.budget.open('a')
+  lease.commit(20 * MB)
+  lease.inflight(30 * MB)
+  lease.close()
+  w.failMeasure = true
+  await assert.rejects(w.budget.refresh())
+  assert.equal(await w.budget.remaining(), 45 * MB)
+  // A later measurement that works settles it, and may find the scratch space still there.
+  w.failMeasure = false
+  w.finished = 50 * MB
+  await w.budget.refresh()
+  assert.equal(await w.budget.remaining(), 50 * MB)
+})
+
+test('a budget that cannot be measured counts as over and refuses to start a file', async () => {
+  const w = world()
+  const lease = w.budget.open('a')
+  assert.equal(await lease.over(), false)
+  w.now += POLL_MS
+  w.failFree = true
+  assert.equal(await lease.over(), true)
+  await assert.rejects(w.budget.remaining())
+  let told = 0
+  await assert.rejects(lease.waitForSpace(60_000, never, () => (told += 1)), SpoolFull)
+  assert.equal(told, 0, 'it does not wait for something it cannot see')
+})
+
+test('the deadline is enforced before room is looked at', async () => {
+  const w = world()
+  const lease = w.budget.open('a')
+  assert.equal(await w.budget.canStart(), true)
+  w.now = 5000
+  await assert.rejects(lease.waitForSpace(5000, never, () => undefined), SpoolFull)
+  await assert.rejects(lease.waitForSpace(4000, never, () => undefined), SpoolFull)
+  await lease.waitForSpace(5001, never, () => undefined)
 })
 
 test('a failed item gives its staged bytes back', async () => {
