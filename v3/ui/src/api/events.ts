@@ -16,11 +16,16 @@ export interface EventHandlers {
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => {
+    const onAbort = (): void => {
       clearTimeout(timer)
       resolve()
-    }, { once: true })
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -80,9 +85,10 @@ export function startEvents(handlers: EventHandlers): () => void {
         const response = await fetch(apiUrl('/events'), {
           headers: { Accept: 'text/event-stream', ...authHeaders() },
           cache: 'no-store',
-          credentials: 'omit',
+          credentials: 'same-origin',
           signal,
         })
+        if (signal.aborted) return
         if (response.status === 401) {
           handlers.onUnauthorized()
           return

@@ -40,7 +40,7 @@ const statusText = computed(() => {
       return 'Already run'
     case 'rejected':
       return 'Rejected'
-    case 'stale':
+    default:
       return 'Out of date'
   }
 })
