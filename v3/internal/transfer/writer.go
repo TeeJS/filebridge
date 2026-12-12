@@ -23,6 +23,22 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
 )
 
+// RootBinding names one enrollment of a destination root: its generation and the
+// hash of its marker. The zero value means "no binding" and is only for low-level
+// fixtures; the engine always supplies a real one.
+type RootBinding struct {
+	Generation int64  `json:"generation"`
+	Hash       string `json:"hash"`
+}
+
+// BindingChangedFault is the fixed fault text of an intent that was written under a
+// different enrollment of its root than the one now active.
+const BindingChangedFault = "destination binding changed; recovery files were left untouched for review"
+
+// ErrPublishRefused reports that Spec.BeforePublish refused the publication. The
+// staged file, and the preserved prior file if there is one, are left for recovery.
+var ErrPublishRefused = errors.New("publication refused before the destination was changed")
+
 type Intent struct {
 	ID           string    `json:"id"`
 	RunID        string    `json:"runId"`
@@ -34,6 +50,10 @@ type Intent struct {
 	Bytes        int64     `json:"bytes"`
 	Fault        string    `json:"fault,omitempty"`
 	UpdatedAt    time.Time `json:"updatedAt"`
+
+	// RootBinding is the enrollment the write was made under. Recovery acts only
+	// while it is still the root's active one. Records from before bindings have none.
+	RootBinding RootBinding `json:"rootBinding"`
 }
 
 func (i Intent) stage() string {
@@ -66,6 +86,14 @@ type Spec struct {
 	ExpectedSHA256              string
 	Destination                 Destination
 	ModifiedAt                  time.Time
+
+	// RootBinding must equal the Writer's. It is copied into the intent.
+	RootBinding RootBinding
+
+	// BeforePublish, when set, is asked twice: once after the download is verified and
+	// before anything is created beside or moved from an existing name, and once
+	// immediately before the final publication. An error stops the write there.
+	BeforePublish func(context.Context) error `json:"-"`
 }
 
 type Result struct {
@@ -80,6 +108,11 @@ type Writer struct {
 	Journal  Journal
 	FileMode os.FileMode
 	DirMode  os.FileMode
+
+	// RootBinding is the active enrollment of Root. Writes made under another one
+	// are refused, and recovery leaves their files alone.
+	RootBinding RootBinding
+
 	// Exactly one Writer is held by the engine for each configured root.
 	// A Writer must not be copied. Recovery and writes share this gate.
 	mu                  sync.Mutex
@@ -198,6 +231,10 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	if w.Root == nil || w.Journal == nil || source == nil || spec.RunID == "" || spec.RootID == "" {
 		return out, errors.New("writer requires a root, durable journal, source and run identity")
 	}
+	// Checked before the journal, the source or the destination is touched.
+	if spec.RootBinding != w.RootBinding {
+		return out, errors.New("destination binding does not match this root; preview again")
+	}
 	if err := pathguard.Relative(spec.RelativePath); err != nil {
 		return out, err
 	}
@@ -231,10 +268,24 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	if _, err := rand.Read(token[:]); err != nil {
 		return out, err
 	}
-	i := Intent{ID: hex.EncodeToString(token[:]), RunID: spec.RunID, RootID: spec.RootID, RelativePath: spec.RelativePath, State: "writing"}
+	i := Intent{ID: hex.EncodeToString(token[:]), RunID: spec.RunID, RootID: spec.RootID, RootBinding: spec.RootBinding, RelativePath: spec.RelativePath, State: "writing"}
 	out.IntentID = i.ID
 	if err := w.save(ctx, &i); err != nil {
 		return out, fmt.Errorf("record write intent: %w", err)
+	}
+	// Set when BeforePublish refused. The root may no longer be the one this write
+	// was approved for, so nothing more is moved or removed in it now; the journal
+	// keeps the intent for a later recovery under a matching binding.
+	refused := false
+	beforePublish := func() error {
+		if spec.BeforePublish == nil {
+			return nil
+		}
+		if err := spec.BeforePublish(ctx); err != nil {
+			refused = true
+			return fmt.Errorf("%w: %v", ErrPublishRefused, err)
+		}
+		return nil
 	}
 	// Reconcile only this finished write under the same root gate. No other
 	// active writer can have its stage or backup collected by this cleanup.
@@ -242,7 +293,7 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 		if err != nil {
 			i.Fault = scrub(err.Error())
 			_ = w.save(context.WithoutCancel(ctx), &i)
-			if i.State != "committed" {
+			if i.State != "committed" && !refused {
 				_ = w.recoverOne(context.WithoutCancel(ctx), &i)
 			}
 		}
@@ -303,6 +354,10 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	if err := w.save(ctx, &i); err != nil {
 		return out, err
 	}
+	// First question: the download is verified and nothing but the stage exists yet.
+	if err := beforePublish(); err != nil {
+		return out, err
+	}
 	// Prove the same-directory, no-replace primitive before moving an old
 	// destination. No hard-link support is required or assumed.
 	probe, err := w.Root.OpenFile(i.probe(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -349,6 +404,11 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 		if err := w.save(ctx, &i); err != nil {
 			return out, err
 		}
+	}
+	// Second question, immediately before the name is given to the new file. A
+	// refusal here leaves the stage and, for a replacement, the preserved prior file.
+	if err := beforePublish(); err != nil {
+		return out, err
 	}
 	// Native no-replace rename publishes without clobbering a new file that
 	// appeared after the fingerprint check or the prior-file preservation.
@@ -400,6 +460,18 @@ func (w *Writer) Recover(ctx context.Context, rootID string) []error {
 	var failures []error
 	for _, i := range intents {
 		if i.RootID != rootID {
+			continue
+		}
+		// An intent from another enrollment of this root, or from before bindings
+		// existed, describes files in a tree this Writer may not be looking at.
+		// Decided before anything on disk is inspected, moved or removed. It is
+		// not a failure of the root: new work under the active binding may go on.
+		if i.RootBinding != w.RootBinding {
+			i.State = "needs_review"
+			i.Fault = BindingChangedFault
+			if err := w.save(ctx, &i); err != nil {
+				failures = append(failures, fmt.Errorf("intent %s: %w", i.ID, err))
+			}
 			continue
 		}
 		if err := w.recoverOne(ctx, &i); err != nil {
@@ -491,7 +563,7 @@ func (e scrubbedError) Error() string        { return e.message }
 func (e scrubbedError) Is(target error) bool { return e.sentinel != nil && target == e.sentinel }
 func safeFailure(err error) error {
 	e := scrubbedError{message: scrub(err.Error())}
-	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, os.ErrNotExist, os.ErrExist, os.ErrPermission} {
+	for _, sentinel := range []error{ErrPublishRefused, context.Canceled, context.DeadlineExceeded, os.ErrNotExist, os.ErrExist, os.ErrPermission} {
 		if errors.Is(err, sentinel) {
 			e.sentinel = sentinel
 			break
