@@ -26,6 +26,7 @@ type proposalRecord struct {
 	Job                model.JobDraft
 	ActorID, InputHash string
 	RunDate            time.Time
+	Scheduled          bool
 	// PlanFiles and PlanErrors are the plan's copy and error counts.
 	PlanFiles, PlanErrors int
 	// PlanDropped is set once the plan was removed because it can no longer be applied.
@@ -71,24 +72,17 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		if saved.InputHash != hash || saved.ActorID != p.CredentialID {
 			return model.Proposal{}, fail("revision_conflict", "This request ID was already used for a different request.")
 		}
-		return e.proposalView(p, effectiveProposal(saved.View, time.Now())), nil
+		return e.proposalView(p, effectiveProposal(saved.View, time.Now()), saved.Overrides), nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return model.Proposal{}, err
 	}
-	finishPreview, err := e.beginPreview(jobID)
+	finishPreview, err := e.beginPreview(jobID, p)
 	if err != nil {
 		return model.Proposal{}, err
 	}
 	defer finishPreview()
 	if err = e.State.Update(ctx, func(tx *store.Tx) error {
-		count, err := expireProposals(ctx, tx, jobID, time.Now())
-		if err != nil {
-			return err
-		}
-		if count >= maxOutstandingProposals {
-			return fail("unavailable", "This job has ten outstanding previews; reject or finish one first.")
-		}
-		return nil
+		return previewCapacity(ctx, tx, jobID, p, time.Now())
 	}); err != nil {
 		return model.Proposal{}, err
 	}
@@ -105,6 +99,14 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	}
 	if job.View.Revision != input.ExpectedRevision {
 		return model.Proposal{}, store.ErrConflict
+	}
+	if p.Role != "admin" && !job.View.Enabled {
+		return model.Proposal{}, auth.ErrForbidden
+	}
+	if p.Role == "system" {
+		if err = e.scheduleAllowed(ctx, jobID, input.ExpectedRevision); err != nil {
+			return model.Proposal{}, err
+		}
 	}
 	draft := job.View.JobDraft
 	if input.SourceURL != nil {
@@ -146,7 +148,7 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	id := model.ID()
 	preview := model.Preview{ID: id, JobID: jobID, Revision: job.View.Revision, CreatedAt: now, Counts: planned.Counts(), Actions: page(planned.Actions, 0, 50), Issues: planned.Issues()}
 	view := model.Proposal{ID: id, JobID: jobID, ExpectedRevision: job.View.Revision, Proposer: p.Name, CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), Status: "pending", SourceURL: draft.SourceURL, PreviousSourceURL: job.View.SourceURL, IssueMonth: draft.IssueMonth, ResolvedDestination: planned.Destination, RequestID: input.RequestID, Preview: preview}
-	saved := proposalRecord{View: view, Job: draft, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate, PlanFiles: len(planned.Copies), PlanErrors: len(planned.Errors), Overrides: !sameDraft(draft, job.View.JobDraft)}
+	saved := proposalRecord{View: view, Job: draft, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate, Scheduled: p.Role == "system", PlanFiles: len(planned.Copies), PlanErrors: len(planned.Errors), Overrides: !sameDraft(draft, job.View.JobDraft)}
 	record, err := store.Encode("proposal", view.ID, saved)
 	if err != nil {
 		return model.Proposal{}, err
@@ -177,18 +179,22 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		if latest.State == "deleted" || latestJob.View.Revision != input.ExpectedRevision {
 			return store.ErrConflict
 		}
+		if p.Role == "system" {
+			if err = e.scheduleAllowedTx(ctx, tx, jobID, input.ExpectedRevision, true); err != nil {
+				return err
+			}
+		}
 		// A retried request must get its original answer, not a "too many" refusal.
 		if _, err = tx.ByRequest(ctx, "proposal", key); err == nil {
 			return store.ErrDuplicateRequest
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		outstanding, err := expireProposals(ctx, tx, jobID, now)
-		if err != nil {
+		if err = previewCapacity(ctx, tx, jobID, p, now); err != nil {
 			return err
 		}
-		if outstanding >= maxOutstandingProposals {
-			return fail("unavailable", "This job already has the maximum number of previews waiting. Approve, reject or let one expire first.")
+		if p.Role != "admin" && !latestJob.View.Enabled {
+			return auth.ErrForbidden
 		}
 		if _, err = tx.Put(ctx, stored, 0); err != nil {
 			return err
@@ -208,18 +214,23 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		if other.InputHash != hash || other.ActorID != p.CredentialID {
 			return model.Proposal{}, store.ErrConflict
 		}
-		return e.proposalView(p, effectiveProposal(other.View, time.Now())), nil
+		return e.proposalView(p, effectiveProposal(other.View, time.Now()), other.Overrides), nil
 	}
 	if err != nil {
 		return model.Proposal{}, err
 	}
 	e.Events.Publish(events.Change{Kind: "proposal", ID: view.ID, JobID: jobID})
-	return e.proposalView(p, view), nil
+	return e.proposalView(p, view, saved.Overrides), nil
 }
-func (e *Engine) proposalView(p auth.Principal, value model.Proposal) model.Proposal {
+func (e *Engine) proposalView(p auth.Principal, value model.Proposal, overrides bool) model.Proposal {
 	if p.Role != "admin" {
 		value.SourceURL = model.RedactURL(value.SourceURL)
 		value.PreviousSourceURL = model.RedactURL(value.PreviousSourceURL)
+		if overrides && value.Status != "approved" && value.Status != "applied" {
+			value.ResolvedDestination = "Available after owner approval"
+			value.Preview.Actions.Items = []model.PreviewAction{}
+			value.Preview.Issues = []model.Issue{{Code: "approval_required", Message: "Item details are available after owner approval."}}
+		}
 	}
 	return value
 }
@@ -251,7 +262,7 @@ func (e *Engine) ListProposals(ctx context.Context, p auth.Principal, jobID, sta
 		if status != "" && view.Status != status {
 			continue
 		}
-		values = append(values, e.proposalView(p, view))
+		values = append(values, e.proposalView(p, view, saved.Overrides))
 	}
 	return page(values, offset, limit), nil
 }
@@ -269,6 +280,9 @@ func (e *Engine) PreviewActions(ctx context.Context, p auth.Principal, id string
 		return model.Page[model.PreviewAction]{}, err
 	}
 	if !p.Can("proposals:read", saved.View.JobID) {
+		return model.Page[model.PreviewAction]{}, store.ErrNotFound
+	}
+	if p.Role != "admin" && saved.Overrides && saved.View.Status != "approved" && saved.View.Status != "applied" {
 		return model.Page[model.PreviewAction]{}, auth.ErrForbidden
 	}
 	plan, err := loadPlan(ctx, e.State, id)

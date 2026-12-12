@@ -3,10 +3,12 @@ package engine
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
 	"github.com/TeeJS/filebridge/v3/internal/events"
 	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/schedule"
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
 
@@ -69,6 +71,29 @@ func (e *Engine) Rules(ctx context.Context, p auth.Principal) ([]model.SiteRule,
 	return out, nil
 }
 func (e *Engine) latestRun(ctx context.Context, job model.Job) (model.Job, error) {
+	if job.Enabled && job.Schedule.Kind != schedule.KindManual {
+		jobRow, err := e.State.Get(ctx, "job", job.ID)
+		if err != nil {
+			return job, err
+		}
+		record, err := store.Decode[jobRecord](jobRow)
+		if err != nil {
+			return job, err
+		}
+		saved, err := e.settings(ctx)
+		if err != nil {
+			return job, err
+		}
+		if record.OwnerID == e.InstanceID && !saved.SchedulesPaused {
+			next, ok, err := schedule.NextAfter(job.Schedule, record.ScheduleAnchor, time.Now())
+			if err != nil {
+				return job, err
+			}
+			if ok {
+				job.NextRunAt = &next
+			}
+		}
+	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "run", JobID: job.ID, Limit: 1})
 	if err != nil {
 		return job, err
@@ -80,6 +105,20 @@ func (e *Engine) latestRun(ctx context.Context, job model.Job) (model.Job, error
 		}
 		job.LastRun = &value.View
 		job.NeedsLogin = value.View.State == "needs_login"
+	}
+	if job.Provider == "drive" {
+		row, err := e.State.Get(ctx, "account", "google")
+		if errors.Is(err, store.ErrNotFound) {
+			job.NeedsLogin = true
+		} else if err != nil {
+			return job, err
+		} else {
+			account, err := store.Decode[googleAccount](row)
+			if err != nil {
+				return job, err
+			}
+			job.NeedsLogin = account.View.State != "connected" || account.Token == nil
+		}
 	}
 	return job, nil
 }

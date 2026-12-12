@@ -41,6 +41,7 @@ type Options struct {
 }
 type settings struct {
 	InstanceID, TimeZone string
+	SchedulerSecret      string
 	SchedulesPaused      bool
 	WebhookURL           string
 }
@@ -64,11 +65,12 @@ type Engine struct {
 	Options    Options
 	mu         sync.Mutex
 	oauthMu    sync.Mutex
+	scheduleMu sync.Mutex
 	wake       chan struct{}
 	stop       context.CancelFunc
 	wg         sync.WaitGroup
 	cancels    map[string]context.CancelFunc
-	previewing map[string]bool
+	previewing map[string]string
 	roots      map[string]*rootHandle
 }
 
@@ -79,7 +81,7 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 	if _, err := model.LoadTimeZone(options.TimeZone); err != nil {
 		return nil, errors.New("instance time zone is invalid")
 	}
-	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, previewing: map[string]bool{}}
+	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, previewing: map[string]string{}}
 	defer func() {
 		if resultErr != nil {
 			e.Close()
@@ -89,7 +91,11 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 	err := state.Update(ctx, func(tx *store.Tx) error {
 		r, err := tx.Get(ctx, "settings", "main")
 		if errors.Is(err, store.ErrNotFound) {
-			saved = settings{InstanceID: model.ID(), TimeZone: options.TimeZone}
+			secret, err := auth.GenerateToken()
+			if err != nil {
+				return err
+			}
+			saved = settings{InstanceID: model.ID(), TimeZone: options.TimeZone, SchedulerSecret: secret}
 			r, err = store.Encode("settings", "main", saved)
 			if err != nil {
 				return err
@@ -101,13 +107,28 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 			return err
 		}
 		saved, err = store.Decode[settings](r)
-		return err
+		if err != nil {
+			return err
+		}
+		if saved.SchedulerSecret == "" {
+			saved.SchedulerSecret, err = auth.GenerateToken()
+			if err != nil {
+				return err
+			}
+			next, err := store.Encode("settings", "main", saved)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Put(ctx, next, r.Version)
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	e.InstanceID = saved.InstanceID
-	e.Auth, err = auth.New(state, saved.InstanceID, options.ManagementToken)
+	e.Auth, err = auth.New(state, saved.InstanceID, options.ManagementToken, saved.SchedulerSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -228,8 +249,16 @@ func (e *Engine) admin(ctx context.Context, p auth.Principal) error {
 func (e *Engine) rootViews() []model.Root {
 	out := []model.Root{}
 	for _, configured := range e.Options.Roots {
+		e.mu.Lock()
 		if root := e.roots[configured.ID]; root != nil {
 			out = append(out, root.view)
+		}
+		e.mu.Unlock()
+	}
+	for i := range out {
+		if _, _, err := e.Root(out[i].ID); err != nil {
+			out[i].Available = false
+			out[i].Reason = safeMessage(err)
 		}
 	}
 	return out
@@ -258,9 +287,7 @@ func (e *Engine) Config(ctx context.Context, p auth.Principal) (model.Config, er
 	if p.Role != "admin" {
 		google = model.GoogleConfig{}
 		scopes = []string{}
-		for i := range roots {
-			roots[i].Path = ""
-		}
+		roots = []model.Root{}
 	}
 	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: false, WebhookConfigured: saved.WebhookURL != "", Google: google, Scopes: scopes}, nil
 }
@@ -456,6 +483,9 @@ func (e *Engine) SaveJob(ctx context.Context, p auth.Principal, id string, expec
 				return fail("revision_conflict", "Cancel or finish the queued/running job before editing it.")
 			}
 		}
+		if saved.View.Schedule != draft.Schedule {
+			saved.ScheduleAnchor = time.Now().UTC()
+		}
 		saved.View.JobDraft = draft
 		saved.View.Revision = expected + 1
 		saved.View.UpdatedAt = time.Now().UTC()
@@ -552,16 +582,23 @@ func (e *Engine) Root(id string) (*os.Root, *transfer.Writer, error) {
 	}
 	return handle, writer, nil
 }
-func (e *Engine) beginPreview(jobID string) (func(), error) {
+func (e *Engine) beginPreview(jobID string, p auth.Principal) (func(), error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.previewing[jobID] {
+	if _, exists := e.previewing[jobID]; exists {
 		return nil, fail("unavailable", "A preview for this job is already running; retry with the same request ID after it finishes.")
 	}
 	if len(e.previewing) >= 2 {
 		return nil, fail("unavailable", "Two previews are already running; retry shortly with the same request ID.")
 	}
-	e.previewing[jobID] = true
+	if p.Role != "admin" {
+		for _, role := range e.previewing {
+			if role != "admin" {
+				return nil, fail("unavailable", "An agent or scheduled preview is already running; retry shortly.")
+			}
+		}
+	}
+	e.previewing[jobID] = p.Role
 	return func() { e.mu.Lock(); delete(e.previewing, jobID); e.mu.Unlock() }, nil
 }
 func (e *Engine) DebugState() string {

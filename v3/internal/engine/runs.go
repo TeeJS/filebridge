@@ -86,6 +86,11 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		if err = proposalCurrent(ctx, tx, saved); err != nil {
 			return err
 		}
+		if saved.Scheduled {
+			if err = e.scheduleAllowedTx(ctx, tx, jobID, saved.View.ExpectedRevision, true); err != nil {
+				return err
+			}
+		}
 		jobRow, err := tx.Get(ctx, "job", jobID)
 		if err != nil {
 			return err
@@ -93,6 +98,9 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		job, err := store.Decode[jobRecord](jobRow)
 		if err != nil {
 			return err
+		}
+		if current.Role != "admin" && !job.View.Enabled {
+			return auth.ErrForbidden
 		}
 		// proposalCurrent has just confirmed the job is at the revision this preview was made for.
 		unchanged := sameDraft(saved.Job, job.View.JobDraft)
@@ -144,8 +152,12 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		if current.Role == "admin" {
 			trigger = "manual"
 		}
+		runPrincipal := current
+		if saved.Scheduled {
+			trigger, runPrincipal = "schedule", e.Auth.Scheduler(jobID)
+		}
 		result = model.Run{ID: model.ID(), JobID: jobID, JobName: job.View.Name, Revision: job.View.Revision, State: "queued", Trigger: trigger, ProposalID: id, CreatedAt: time.Now().UTC(), Warnings: []string{}}
-		run := runRecord{View: result, Principal: current, AuthorizationExpiresAt: saved.View.ExpiresAt, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
+		run := runRecord{View: result, Principal: runPrincipal, AuthorizationExpiresAt: saved.View.ExpiresAt, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
 		nextRun, err := store.Encode("run", result.ID, run)
 		if err != nil {
 			return err
@@ -291,6 +303,9 @@ func (e *Engine) CancelRun(ctx context.Context, p auth.Principal, id string) (mo
 		if !current.Can("jobs:run", value.View.JobID) {
 			return auth.ErrForbidden
 		}
+		if current.Role != "admin" && value.Principal.CredentialID != current.CredentialID {
+			return auth.ErrForbidden
+		}
 		if value.View.State != "queued" && value.View.State != "running" {
 			view = value.View
 			return nil
@@ -382,8 +397,9 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.mu.Unlock()
 		return err
 	}
-	e.wg.Add(1)
+	e.wg.Add(2)
 	go func() { defer e.wg.Done(); e.loop(runtimeCtx) }()
+	go func() { defer e.wg.Done(); e.scheduleLoop(runtimeCtx) }()
 	return nil
 }
 func (e *Engine) Stop() {
@@ -605,6 +621,14 @@ func (e *Engine) dispatchAllowed(ctx context.Context, tx *store.Tx, run runRecor
 	}
 	if jobRow.State == "deleted" || job.View.Revision != run.View.Revision {
 		return fail("revision_conflict", "The job changed after this run was queued.")
+	}
+	if p.Role != "admin" && !job.View.Enabled {
+		return auth.ErrForbidden
+	}
+	if run.View.Trigger == "schedule" {
+		if err = e.scheduleAllowedTx(ctx, tx, run.View.JobID, run.View.Revision, false); err != nil {
+			return err
+		}
 	}
 	if run.View.State == "queued" && !time.Now().Before(run.AuthorizationExpiresAt) {
 		return fail("stale_proposal", "The queued preview authorization expired.")

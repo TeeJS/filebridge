@@ -107,7 +107,7 @@ export interface Account {
 export interface GoogleConfig { clientId: string; clientSecretSet: boolean; redirectUrl: string }
 export interface SiteRule { id: string; name: string; hosts: string[]; valid: boolean; message?: string }
 export interface AgentCredential { id: string; name: string; scopes: string[]; jobIds: string[]; createdAt: string; expiresAt?: string; revoked: boolean }
-export interface CredentialDraft { name: string; scopes: string[]; jobIds: string[]; expiresAt?: string }
+export interface CredentialDraft { name: string; scopes: string[]; jobIds: string[]; allJobs: boolean; expiresAt?: string }
 export interface Config {
   instanceId: string
   version: string

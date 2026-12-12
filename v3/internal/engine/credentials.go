@@ -14,6 +14,7 @@ type CredentialDraft struct {
 	Name      string     `json:"name"`
 	Scopes    []string   `json:"scopes"`
 	JobIDs    []string   `json:"jobIds"`
+	AllJobs   bool       `json:"allJobs"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 }
 type CredentialResult struct {
@@ -35,6 +36,9 @@ func (e *Engine) CreateCredential(ctx context.Context, p auth.Principal, draft C
 	}
 	if len(draft.JobIDs) > 1000 {
 		return CredentialResult{}, validation(map[string]string{"jobIds": "Choose at most 1,000 jobs."})
+	}
+	if (!draft.AllJobs && len(draft.JobIDs) == 0) || (draft.AllJobs && len(draft.JobIDs) != 0) {
+		return CredentialResult{}, validation(map[string]string{"jobIds": "Select jobs, or explicitly grant All jobs with an empty selection."})
 	}
 	ids := []string{}
 	seen := map[string]bool{}

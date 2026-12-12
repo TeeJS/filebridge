@@ -64,16 +64,36 @@ type storedCredential struct {
 	Hash string           `json:"hash"`
 }
 type Manager struct {
-	State      *store.Store
-	InstanceID string
-	adminHash  string
+	State         *store.Store
+	InstanceID    string
+	adminHash     string
+	schedulerHash string
 }
 
-func New(state *store.Store, instanceID, managementToken string) (*Manager, error) {
+func New(state *store.Store, instanceID, managementToken string, schedulerSecret ...string) (*Manager, error) {
 	if len(managementToken) < 32 {
 		return nil, errors.New("management token must contain at least 32 characters")
 	}
-	return &Manager{State: state, InstanceID: instanceID, adminHash: Hash(managementToken)}, nil
+	m := &Manager{State: state, InstanceID: instanceID, adminHash: Hash(managementToken)}
+	if len(schedulerSecret) > 0 {
+		if len(schedulerSecret) != 1 || len(schedulerSecret[0]) < 32 {
+			return nil, errors.New("internal scheduler secret is invalid")
+		}
+		m.schedulerHash = Hash(schedulerSecret[0])
+	}
+	return m, nil
+}
+
+// Scheduler is an internal, job-bound identity. Authenticate never looks up its
+// hash, so it cannot be used as an HTTP bearer or grant owner approval.
+func (m *Manager) Scheduler(jobID string) Principal {
+	return Principal{Session: model.Session{Role: "system", Name: "Scheduler", Scopes: []string{"jobs:propose", "jobs:run"}, JobIDs: []string{jobID}, InstanceID: m.InstanceID}, CredentialID: "scheduler:" + jobID, TokenHash: m.schedulerHash}
+}
+func (m *Manager) scheduler(prior Principal) (Principal, bool) {
+	if m.schedulerHash == "" || prior.Role != "system" || prior.InstanceID != m.InstanceID || len(prior.JobIDs) != 1 || prior.JobIDs[0] == "" || prior.CredentialID != "scheduler:"+prior.JobIDs[0] || subtle.ConstantTimeCompare([]byte(prior.TokenHash), []byte(m.schedulerHash)) != 1 {
+		return Principal{}, false
+	}
+	return m.Scheduler(prior.JobIDs[0]), true
 }
 func Hash(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -126,6 +146,9 @@ func (m *Manager) lookup(ctx context.Context, reader requestReader, hash string)
 	return Principal{Session: model.Session{Role: role, Name: credential.View.Name, Scopes: credential.View.Scopes, JobIDs: credential.View.JobIDs, InstanceID: m.InstanceID}, CredentialID: credential.View.ID, TokenHash: hash}, nil
 }
 func (m *Manager) Revalidate(ctx context.Context, prior Principal) (Principal, error) {
+	if current, ok := m.scheduler(prior); ok {
+		return current, nil
+	}
 	current, err := m.fromHash(ctx, prior.TokenHash)
 	if err != nil || current.CredentialID != prior.CredentialID {
 		return Principal{}, ErrUnauthorized
@@ -133,6 +156,9 @@ func (m *Manager) Revalidate(ctx context.Context, prior Principal) (Principal, e
 	return current, nil
 }
 func (m *Manager) RevalidateTx(ctx context.Context, tx *store.Tx, prior Principal) (Principal, error) {
+	if current, ok := m.scheduler(prior); ok {
+		return current, nil
+	}
 	current, err := m.lookup(ctx, tx, prior.TokenHash)
 	if err != nil || current.CredentialID != prior.CredentialID {
 		return Principal{}, ErrUnauthorized

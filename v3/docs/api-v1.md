@@ -10,7 +10,7 @@ Use `Authorization: Bearer <management-or-scoped-token>` for every API request. 
 
 Other failures use `ApiError`: `validation` (400, optional field-path map), `revision_conflict` (409), `not_found` (404), `stale_proposal` (409), `needs_login` (409), `unavailable` (503). Show the supplied message; never display raw stacks or guess a successful result after a lost response. Reuse request IDs on retries.
 
-The outer Host gate accepts only the configured canonical HTTPS origin's Host and literal loopback/localhost. Keep that Host through a reverse proxy. After twenty failed bearer attempts from one direct peer in a minute, authentication returns 429 until that minute expires; forwarded addresses are ignored, so proxy users share a bucket. SSE overflow produces a `resync` change without identifiers; refetch all visible authorized state.
+The outer Host gate accepts the configured canonical HTTPS origin's Host; literal loopback/localhost additionally requires a loopback peer. Keep the canonical Host through a reverse proxy and restrict the engine port to that proxy/private container network. After twenty failed bearer attempts from one direct peer in a minute, authentication returns 429 until that minute expires; forwarded addresses are ignored, so proxy users share a bucket. SSE overflow produces a `resync` change without identifiers; refetch all visible authorized state. Scoped Config omits destination roots and Google client settings.
 
 ## MCP
 
@@ -25,7 +25,11 @@ The outer Host gate accepts only the configured canonical HTTPS origin's Host an
 | runs:read | get_run_status, list_runs |
 | accounts:read | list_accounts |
 
-Preview/run inputs include `jobId`, `expectedRevision` and a stable `requestId`. Proposal/run lookups use `id`. Preview overrides are `sourceUrl`, `issueMonth` and `relativeDestination`; existing owner policy and human approval rules still apply. No approval or security-management tool exists. Failures return `isError:true` with a structured `{error:{code,message,fields?}}`; source capabilities and secrets are redacted. Preview work has a two-minute deadline, one active preview per job and two per installation, with at most ten outstanding unexpired proposals per job.
+Preview/run inputs include `jobId`, `expectedRevision` and a stable `requestId`. Proposal/run lookups use `id`. Preview overrides are `sourceUrl`, `issueMonth` and `relativeDestination`; existing owner policy and human approval rules still apply. No approval or security-management tool exists. Failures return `isError:true` with a structured `{error:{code,message,fields?}}`; source capabilities and secrets are redacted. Preview work has a two-minute deadline, one active preview per job and two per installation. Only one agent/scheduler preview may occupy those slots, reserving owner capacity. A credential may hold three outstanding proposals per job, within ten per job overall; at capacity an owner may replace the oldest unapproved agent preview. Approved snapshots are preserved.
+
+Creating a credential requires `allJobs:false` with selected `jobIds`, or explicit `allJobs:true` with an empty `jobIds` array (including future jobs). Omitting jobs cannot silently grant all jobs. Disabled jobs refuse non-admin new previews/runs/apply; the owner may run them explicitly. Scoped cancellation permits only runs initiated by that credential; owner cancellation covers any run. A revoked queued credential is refused before source access, even if its queue row remains visible.
+
+Agent source overrides use the owner's Google read access to plan the requested folder. Before owner approval, scoped responses return counts with item actions/issues and the resolved destination withheld, because the latter may include the source folder's name. `get_preview_actions` also refuses access. The owner sees the exact details for review. Once approved, authorized scoped clients may read those details.
 
 ## Endpoints (relative to /api/v1)
 

@@ -2,7 +2,7 @@
 
 The independent Go engine and embedded Vue UI run from this directory. This is an integration build, not a replacement for the running 2.0.1 installation. Do not point it at legacy state, browser profiles or live destinations during development.
 
-Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE and scoped MCP tools. The separate Playwright worker and its Go client pass fixture tests; engine integration and real subscription proof are still in progress. Schedule arithmetic is tested, but dispatch, deployment packaging and migration are not yet complete. A saved schedule is configuration only in this build.
+Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE, scoped MCP tools and durable scheduler dispatch. The separate Playwright worker and its Go client pass fixture tests; engine integration, real subscription proof, deployment packaging and migration are still in progress.
 
 ## Build and run locally on Windows
 
@@ -23,7 +23,7 @@ Open `http://127.0.0.1:17331`. Read the management token from `.local/state/admi
 
 Environment equivalents are `FILEBRIDGE_DATA_DIR`, `FILEBRIDGE_KEY_FILE`, `FILEBRIDGE_ADMIN_TOKEN_FILE`, `FILEBRIDGE_LISTEN`, `FILEBRIDGE_PUBLIC_URL` and `FILEBRIDGE_TIME_ZONE`. Repeat `--root id=absolute-path` for independent non-overlapping destinations, or pass `--roots-json` / `FILEBRIDGE_ROOTS_JSON` as an array of `{id,label,path}` objects. Root IDs start with a lower-case letter and contain at most 40 lower-case letters, digits or hyphens. Schedules use explicit IANA time zones. The same state directory has one engine owner; separate machines/installs have distinct job sets.
 
-Non-loopback binding requires the canonical HTTPS reverse-proxy origin through `--public-url`. The proxy must preserve that exact Host and provide HTTPS to clients. Direct LAN HTTP is refused by the Host gate. Only the configured canonical Host and literal loopback/localhost are accepted. No unauthenticated API is provided beyond health and the browser-bound OAuth callback. Twenty failed bearer attempts from the direct peer address in one minute temporarily block that peer; forwarded-address headers are not trusted, so users behind one proxy share this limit.
+Non-loopback binding requires the canonical HTTPS reverse-proxy origin through `--public-url`. The proxy must preserve that exact Host and provide HTTPS to clients. Restrict the engine port to the proxy host or a private container network; the Host gate does not encrypt the proxy-to-engine connection. Only the configured canonical Host is accepted remotely. Literal loopback/localhost also requires a loopback peer address. No unauthenticated API is provided beyond health and the browser-bound OAuth callback. Twenty failed bearer attempts from the direct peer address in one minute temporarily block that peer; forwarded-address headers are not trusted, so users behind one proxy share this limit.
 
 Back up the encryption key and management token separately from the state directory, keeping their protected permissions. The management token file defaults inside the state directory; an unattended state backup must protect or exclude that file as appropriate. Never restore a key from another installation. A consistent backup/restore and migration procedure remains a release gate.
 
@@ -31,7 +31,13 @@ Back up the encryption key and management token separately from the state direct
 
 Use the Streamable HTTP endpoint `https://YOUR-HOST/mcp` with `Authorization: Bearer <scoped-agent-token>`. Create the credential in Settings and grant only the required scopes/jobs. The management token is refused at this endpoint. Tool discovery follows the token scopes; tools include permitted job reads, immutable previews, pending proposals, approved apply, autonomous configured runs, cancellation, run status and account status. Source capabilities and secrets stay redacted.
 
+Credential creation requires selected job IDs or an explicit `allJobs:true` with an empty selection. That option also grants access to future jobs. A disabled job refuses agent proposals/runs; the owner may still run it explicitly. Agents cancel only runs they initiated. An override preview reads through the owner's Drive access; item details stay hidden from scoped tokens until owner approval.
+
 Agents cannot approve proposals or change roots, credentials, filters, deletion or authority policies. Preview and run requests require stable request IDs; reuse them after a lost response. The endpoint is stateless and rechecks the credential on every HTTP request, including revocation. See [API v1](docs/api-v1.md).
+
+## Schedules
+
+Schedules start only with the explicit engine runtime. Enabled jobs owned by this installation use durable occurrence claims and an internal job-bound identity that survives management-token rotation and is never accepted as a bearer. Approval jobs create a preview in Inbox; configured autonomous jobs queue the exact preview. Existing work or a current pending preview prevents overlapping scheduled requests. Pause stops new scheduled planning/queueing; already queued/running work retains its authorization. See [scheduler behavior](docs/scheduler.md) for missed runs and daylight-saving changes.
 
 ## Google Drive setup
 
