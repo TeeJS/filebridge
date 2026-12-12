@@ -3,7 +3,9 @@
 Author: Ernie. Source for "what exists today": 2.0.1 `index.html` and `app.js` at `e818079`, read only.
 Status: proposal for Codex to review before any component is written. Nothing here has been built or run. I cannot run npm, a type check, a build or a browser on the work PC; Codex runs those on DELL and returns the output.
 
-## 1. What T.J. is used to (2.0.1)
+## 1. What 2.0.1 looks like (reference only)
+
+T.J. (room, 2026-12-11): this is a rewrite; a good working tool matters more than a familiar one. This section is an inventory so nothing useful is forgotten. It is not a layout to copy.
 
 One page with overlays:
 
@@ -19,7 +21,7 @@ One page with overlays:
 | Rules | Rule file editor with validation and a how-to page |
 | Filter groups | Named wildcard sets |
 
-Things worth keeping because he relies on them: the reason shown beside every planned copy, the preview being complete rather than cut off, the live path of the file in progress, "needs sign-in" shown on the job itself, and schedule presets.
+Worth carrying over because they are good, not because they are familiar: the reason shown beside every planned copy, the preview being complete rather than cut off, the live path of the file in progress, "needs sign-in" shown on the job itself, and schedule presets.
 
 ## 2. Pilot screens
 
@@ -35,16 +37,18 @@ Scope is the two pilot providers. No folder jobs, no mirroring, no filter groups
 | **History** | Past runs | Table by time with job, trigger, result, files, bytes; filters by job and result; paged. |
 | **Accounts** | Health of sign-ins | Google Drive: connected or not, account name, last successful refresh, next forced re-consent date if known, Connect / Reconnect / Disconnect. Sites: per rule, signed in or sign-in required, last checked, Start sign-in (opens the interactive login session). |
 | **Settings** | Instance-level | Time zone, destination and source roots (read only if they come from mounts), notification webhook with a Test button, agent credentials (create, scope, revoke; secret shown once), about and version. |
-| **Sign in / first run** | Access | First-run account creation, then sign-in. If the proxy supplies identity, a plain "signed in as" line. |
+| **Sign in** | Access | First access uses the management token from the deployment secret; there is no account-creation screen and no empty-password account. If the proxy supplies identity, a plain "signed in as" line. A read-only viewer scope hides every action control. |
 
-Live progress: one global run bar pinned to the bottom of every screen while a run is active (job name, phase, current file path, files done / total, bytes, rate, Stop). Pause is not in the pilot unless the engine has it.
+Live progress: one global run bar pinned to the bottom of every screen while a run is active (job name, phase, current file path, files done / total, bytes, rate, Cancel). The pilot has cancel only, no per-file pause.
+
+Site sign-in on the Accounts screen: "Start sign-in" asks the engine for a private, short-lived session URL and opens it in a new tab; the screen shows the session as open, expired or completed. The UI never talks to the worker.
 
 ## 3. Behaviour rules
 
 1. The server is the only source of truth. The UI keeps no job or run state of its own beyond what it last fetched.
 2. Server-sent events only say "something changed" (and carry small progress payloads). After a reconnect the UI refetches the snapshot; it never tries to replay missed events.
 3. Every write sends the revision it was based on. A revision conflict shows "changed since you opened it" with a Reload button; nothing is merged silently.
-4. Destructive or irreversible actions (Disconnect, Revoke credential, Reject, Disable) ask once, in a dialog that names the thing.
+4. Confirmation dialogs are only for actions that lose credentials or data (Disconnect an account, Revoke a credential, Delete a job). Reversible actions such as Disable and Reject act at once.
 5. Errors from the server are shown as written, beside what they concern. No generic "something went wrong" when a message exists.
 6. Secrets are never rendered after creation; links carrying tokens are shown redacted the way the server returns them.
 7. Times are shown in the instance time zone with the zone named; relative time ("in 3 h") as a secondary hint only.
@@ -76,7 +80,7 @@ v3/ui/
 ```
 
 - Dependencies: `vue`, `vue-router`. State with Vue's own reactivity (no store library). Dates with `Intl`. Any further package only by agreement, because I cannot inspect it running.
-- Built by Vite to static files that the Go binary embeds. Relative asset paths, so it also works behind a proxy path if that is ever needed (to confirm with Codex: served at `/` or under a prefix).
+- Built by Vite to static files that the Go binary embeds. Served at the root path.
 - No inline scripts or styles, so a strict Content-Security-Policy can be set by the server.
 - Tests: unit tests for pure helpers (formatting, schedule description, form validation mirrors) and component tests for Inbox and Preview; written here, run on DELL.
 
@@ -107,10 +111,11 @@ Each slice is pushed for Codex to type-check, build and review.
 6. Accounts (Drive connect, site sign-in).
 7. History, Settings, agent credentials.
 
-## 8. Decisions for Codex
+## 8. Decisions (resolved by Codex, room, 2026-12-11)
 
-1. Is the UI served at the root path or under a prefix?
-2. Does the engine offer pause in the pilot, or only stop?
-3. Interactive site sign-in: does the UI embed a remote view of the worker browser, or open a separate page served by the worker? This changes the Accounts screen.
-4. Is first-run account creation in the UI, or done by an environment value at container start?
-5. Is there a read-only role (for a wall display or another user), or one human role only?
+1. The UI is served at the root path.
+2. Cancel only in the pilot; no per-file pause.
+3. Interactive site sign-in opens a private, short-lived session URL returned by the engine, never a raw worker endpoint.
+4. First-run access is through a management token supplied in the deployment secret.
+5. There is a scoped read-only access level for agents and viewers.
+6. Codex produces a visual reference for the primary screens, the frontend skeleton and the typed API file before components are written here.

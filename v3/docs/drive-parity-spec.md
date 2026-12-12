@@ -4,6 +4,21 @@ Author: Ernie (read-only review on the work PC; nothing here was executed).
 Source: 2.0.1 at `e818079` — `drive.js`, `sync.js` (helpers it calls), `server.js` (how a Drive run is set up), `test.js` lines 780-1112 and 1242-1252.
 Purpose: what the Go Drive provider and the shared planner must reproduce, the fixtures that prove it, and where 3.0 differs on purpose.
 
+## Read this first: what is binding and what is reference
+
+T.J. (room, 2026-12-11): 3.0 is a rewrite; do not keep past behaviour where it makes the new version worse. So each rule below belongs to one of three classes:
+
+- **Data-compatibility** (binding): dropping it would make 3.0 download again, or fail to recognise, files 2.0.1 already wrote. Name mapping (4.2), the 2 s time tolerance and time/size/content compare (4.4), setting the modified time after a download (4.5), leftover `.~fsync-old` handling (5).
+- **Safety** (binding): root must be a folder (4.1), an incomplete listing never leads to a delete (4.6), a failed download never damages the existing file (4.5).
+- **Legacy, free to change**: request details beyond what Google requires, retry counts and waits, message wording, single-fetch downloads, in-memory listings, the silent "first one wins" collision rule.
+
+Decisions by Codex (room, 2026-12-11) that override the legacy description:
+
+1. **Name collisions are blocking conflicts in 3.0, not a silent winner.** When two different Drive items in one folder map to the same on-disk name (after name mapping, compared case-insensitively on every platform), neither is written. Each is reported as a `conflict` naming both items, with a result the user can act on (rename one in Drive, or exclude one). The same id listed twice is still collapsed silently; it is one item. Scope written here as item-level: the rest of the folder still downloads (asked of Codex; change this line if job-level was meant).
+   - Known consequence: where 2.0.1 already downloaded its "winner", that file or folder stays as it is and stops being updated until the conflict is resolved.
+   - A folder in conflict blocks its whole subtree.
+2. The fixture file keeps `expected` as the 2.0.1 result (for the legacy harness) and adds `expectedV3` where 3.0 differs on purpose (D9, D11, D12a, D12b, D18).
+
 Cases are marked **P** (needed by the Jawa Brothers pilot) or **L** (later: mirroring, exports, followed shortcuts, pause). Build and test P first.
 
 ## 1. How to produce the expected results without running 2.0.1
@@ -130,11 +145,12 @@ Sheet → `.xlsx`, Doc → `.docx`, Slides → `.pptx`; extension appended to th
 | If the old file cannot be moved aside, overwrite in place | Per-file error, old file stays | Fail closed |
 | `deleteBeforeCopy` option | Not supported | Removes the good copy first |
 | A leftover `<file>.~fsync-old` is restored over the destination before the next attempt | Keep this for files left by 2.0.1; never delete or overwrite one blindly | It can be the only good copy |
-| Collision and "present remotely" keys are lower-cased on every platform | Keep | See decision 1 below |
+| Name collision: first item after a fixed sort wins, the others are skips | Blocking conflict: none of the colliding items is written; reported for the user to resolve | A silent winner hides a real problem (Codex decision) |
+| Collision keys are lower-cased on every platform | Keep the case-insensitive comparison | The destination is usually also seen by Windows over SMB |
 | One fetch per file, no resume | Open | Decide after the proof measures real file sizes |
 
 ### Decisions for Codex
-1. **Case rule on Linux.** 2.0.1 treats `A.txt` and `a.txt` in one Drive folder as a collision everywhere. On a case-sensitive destination both could exist. I recommend keeping the collision rule: the destination is usually also seen by Windows over SMB, where the two names cannot both be used. If you disagree, the fixtures in section 7 marked *case* change.
+1. **Case rule on Linux. Resolved:** names differing only by case are a conflict on every platform, and in 3.0 a conflict blocks the colliding items (see "Read this first").
 2. **Lower-casing.** JavaScript `toLowerCase()` and Go `strings.ToLower` agree for ASCII and nearly all names, but not for every code point. Use one documented fold in Go and add one non-ASCII fixture; accept and record a difference there if it appears.
 3. **Sort order.** JavaScript compares UTF-16 units, Go compares bytes. The order only affects which action is emitted first, never which item wins a collision (the tie-breaks are the substitution flag, folder-before-file and the ASCII id). Compare sorted action sets, not sequences.
 
@@ -146,7 +162,8 @@ Compare by tag, since 3.0 will reword messages.
 | --- | --- |
 | `native` | "Google-native document" |
 | `shortcut` | "Drive shortcut" |
-| `collision` | "already here" |
+| `collision` | "already here" (2.0.1 only) |
+| `conflict` | 3.0 only: two different items map to one on-disk name; carries both paths and ids |
 | `loop` | "shortcut loop" |
 | `list-failed` | error from a folder listing |
 | `no-checksum` | "provides no checksum" |
@@ -183,6 +200,8 @@ P = pilot. Each row is one fixture file. "dest" is the destination tree before p
 | D22 | L | Mirror with a failed subfolder listing. Variant: empty root. | `mirrorSkipped`, no deletions. |
 | D23 | L | Followed shortcut with a loop back. | Content under the shortcut's name; 1 error `loop`. |
 | D24 | L | Exports: Sheet + Doc + Form; Sheet `Budget` beside real `Budget.xlsx`; Sheet `Doc` + Doc `Doc`. | As `test.js:1021-1077`. |
+
+3.0 results where they differ from the table (in the fixture file as `expectedV3`): D9 no copy, conflict on `x.txt`; D11 no copy (the folder and its subtree are blocked too), conflict on `Thing`; D12a/b no copy, conflict on `Guns Ammo`; D18 no copy, conflict on `A.txt` / `a.txt`.
 
 ## 8. Execute and failure cases (run on disposable storage)
 

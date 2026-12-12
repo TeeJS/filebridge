@@ -21,4 +21,5 @@ These were written by hand from reading `drive.js` and `test.js` at `e818079`. T
 - `job.folderId` defaults to `root`. `job.compare` absent means the legacy default (time + size).
 - `expected.copies` is a set: compare after sorting by `rel`. `expected.skips` and `expected.errors` compare `path` and `kind` (kinds are listed in the spec, section 6).
 - `expected.rootName` is the result of the root-name lookup (`drive.folderName` in 2.0.1), used for `subfolderFromSource`.
+- `expectedV3`, where present, is the 3.0 result that differs from 2.0.1 on purpose (name collisions are blocking conflicts). The Go planner is checked against `expectedV3` when it exists, otherwise against `expected`. `conflicts[].ids` is a set; `path` is the mapped on-disk name of the first id in sorted order.
 - `expected.planError` means the whole plan must fail with that kind.
