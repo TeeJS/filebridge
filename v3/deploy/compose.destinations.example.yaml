@@ -1,0 +1,15 @@
+# Copy to compose.destinations.yaml and list the real destination mounts.
+# One entry per destination root. Each target must match a "path" in
+# FILEBRIDGE_ROOTS_JSON. Only the engine gets these; the worker never does.
+#
+# The source must already exist and be mounted. create_host_path: false makes a
+# missing share an error instead of an empty directory that downloads would fill.
+
+services:
+  engine:
+    volumes:
+      - type: bind
+        source: /mnt/user/EXAMPLE-SHARE/EXAMPLE-FOLDER
+        target: /destinations/example
+        bind:
+          create_host_path: false
