@@ -87,23 +87,69 @@ onBeforeUnmount(() => {
     <div class="page-head">
       <div>
         <h1>{{ run ? run.jobName : 'Run' }}</h1>
-        <p v-if="run" :class="'tone-' + runStateTone(run.state)">{{ runStateText(run.state) }}</p>
+        <p
+          v-if="run"
+          :class="'tone-' + runStateTone(run.state)"
+        >
+          {{ runStateText(run.state) }}
+        </p>
       </div>
       <div class="actions">
-        <button v-if="run && active && canWrite" type="button" :disabled="busy" @click="cancel">Cancel run</button>
-        <RouterLink class="button" to="/history">Back to history</RouterLink>
+        <button
+          v-if="run && active && canWrite"
+          type="button"
+          :disabled="busy"
+          @click="cancel"
+        >
+          Cancel run
+        </button>
+        <RouterLink
+          class="button"
+          to="/history"
+        >Back to history</RouterLink>
       </div>
     </div>
 
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
-    <div v-if="!run && !error" class="empty">Loading…</div>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
+    </div>
+    <div
+      v-if="!run && !error"
+      class="empty"
+    >
+      Loading…
+    </div>
 
     <template v-if="run">
-      <div v-if="run.error" class="notice bad">{{ run.error }}</div>
-      <div v-if="run.state === 'cancelled'" class="notice">This run was cancelled. Files that were already verified were kept.</div>
-      <div v-if="run.warnings.length > 0" class="notice warn">
+      <div
+        v-if="run.error"
+        class="notice bad"
+      >
+        {{ run.error }}
+      </div>
+      <div
+        v-if="run.state === 'cancelled'"
+        class="notice"
+      >
+        This run was cancelled. Files that were already verified were kept.
+      </div>
+      <div
+        v-if="run.warnings.length > 0"
+        class="notice warn"
+      >
         <strong>Warnings</strong>
-        <ul><li v-for="(warning, index) in run.warnings" :key="index">{{ warning }}</li></ul>
+        <ul>
+          <li
+            v-for="(warning, index) in run.warnings"
+            :key="index"
+          >
+            {{ warning }}
+          </li>
+        </ul>
       </div>
 
       <dl class="facts panel">
@@ -121,27 +167,58 @@ onBeforeUnmount(() => {
         <dd>{{ formatBytes(run.bytes) }}</dd>
         <template v-if="run.progress && active">
           <dt>Now</dt>
-          <dd>{{ run.progress.phase }}<template v-if="run.progress.relativePath"> · {{ run.progress.relativePath }}</template></dd>
+          <dd>
+            {{ run.progress.phase }}<template v-if="run.progress.relativePath">
+              · {{ run.progress.relativePath }}
+            </template>
+          </dd>
         </template>
       </dl>
 
       <div class="table-wrap">
         <table class="stack">
-          <thead><tr><th>File</th><th>Result</th><th class="num">Size</th><th>Note</th></tr></thead>
+          <thead>
+            <tr>
+              <th>File</th><th>Result</th><th class="num">
+                Size
+              </th><th>Note</th>
+            </tr>
+          </thead>
           <tbody>
-            <tr v-for="outcome in run.outcomes.items" :key="outcome.relativePath">
-              <td class="wrap mono">{{ outcome.relativePath }}</td>
-              <td :class="'tone-' + outcomeTone(outcome)">{{ outcomeText(outcome) }}</td>
-              <td class="num">{{ formatBytes(outcome.bytes) }}</td>
-              <td class="wrap">{{ outcome.message ?? '' }}</td>
+            <tr
+              v-for="outcome in run.outcomes.items"
+              :key="outcome.relativePath"
+            >
+              <td class="wrap mono">
+                {{ outcome.relativePath }}
+              </td>
+              <td :class="'tone-' + outcomeTone(outcome)">
+                {{ outcomeText(outcome) }}
+              </td>
+              <td class="num">
+                {{ formatBytes(outcome.bytes) }}
+              </td>
+              <td class="wrap">
+                {{ outcome.message ?? '' }}
+              </td>
             </tr>
             <tr v-if="run.outcomes.items.length === 0">
-              <td colspan="4" class="empty">{{ active ? 'No files have finished yet.' : 'No files were recorded for this run.' }}</td>
+              <td
+                colspan="4"
+                class="empty"
+              >
+                {{ active ? 'No files have finished yet.' : 'No files were recorded for this run.' }}
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <PagerBar :offset="run.outcomes.offset" :limit="run.outcomes.limit" :total="run.outcomes.total" @change="goTo" />
+      <PagerBar
+        :offset="run.outcomes.offset"
+        :limit="run.outcomes.limit"
+        :total="run.outcomes.total"
+        @change="goTo"
+      />
     </template>
   </div>
 </template>

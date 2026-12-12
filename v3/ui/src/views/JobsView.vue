@@ -77,20 +77,50 @@ async function confirmDelete(): Promise<void> {
         <h1>Jobs</h1>
         <p>Downloads continue when this window is closed.</p>
       </div>
-      <RouterLink v-if="canWrite" class="button primary large" to="/jobs/new">+ Add job</RouterLink>
+      <RouterLink
+        v-if="canWrite"
+        class="button primary large"
+        to="/jobs/new"
+      >+ Add job</RouterLink>
     </div>
 
-    <div v-if="pendingApprovals > 0" class="band">
+    <div
+      v-if="pendingApprovals > 0"
+      class="band"
+    >
       <span>{{ pendingApprovals }} {{ pendingApprovals === 1 ? 'approval needs' : 'approvals need' }} your review</span>
-      <RouterLink class="button amber" to="/inbox">Open inbox</RouterLink>
+      <RouterLink
+        class="button amber"
+        to="/inbox"
+      >Open inbox</RouterLink>
     </div>
 
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
+    </div>
 
-    <div v-if="login" class="notice warn">
+    <div
+      v-if="login"
+      class="notice warn"
+    >
       Sign-in page for {{ login.jobName }} is ready until {{ formatDateTime(login.session.expiresAt) }}.
-      <a :href="login.session.url" target="_blank" rel="noopener noreferrer">Open the sign-in page</a>
-      <button type="button" class="link" style="margin-left: 1rem" @click="login = null">Dismiss</button>
+      <a
+        :href="login.session.url"
+        target="_blank"
+        rel="noopener noreferrer"
+      >Open the sign-in page</a>
+      <button
+        type="button"
+        class="link"
+        style="margin-left: 1rem"
+        @click="login = null"
+      >
+        Dismiss
+      </button>
     </div>
 
     <div class="table-wrap">
@@ -99,18 +129,37 @@ async function confirmDelete(): Promise<void> {
           <tr><th>Job</th><th>Destination</th><th>Schedule</th><th>Last run</th><th>Actions</th></tr>
         </thead>
         <tbody>
-          <tr v-for="job in data.jobs" :key="job.id">
+          <tr
+            v-for="job in data.jobs"
+            :key="job.id"
+          >
             <td>
-              <div class="name">{{ job.name }}</div>
-              <div class="sub">{{ providerText(job) }}<template v-if="!job.enabled"> · Disabled</template></div>
+              <div class="name">
+                {{ job.name }}
+              </div>
+              <div class="sub">
+                {{ providerText(job) }}<template v-if="!job.enabled">
+                  · Disabled
+                </template>
+              </div>
             </td>
-            <td class="wrap">{{ destinationText(job, data.config) }}</td>
+            <td class="wrap">
+              {{ destinationText(job, data.config) }}
+            </td>
             <td>
               {{ scheduleText(job.schedule) }}
-              <div v-if="job.enabled && job.nextRunAt" class="sub">Next {{ formatDateTime(job.nextRunAt) }}</div>
+              <div
+                v-if="job.enabled && job.nextRunAt"
+                class="sub"
+              >
+                Next {{ formatDateTime(job.nextRunAt) }}
+              </div>
             </td>
             <td>
-              <span v-if="job.needsLogin" class="tone-warn">Sign-in required</span>
+              <span
+                v-if="job.needsLogin"
+                class="tone-warn"
+              >Sign-in required</span>
               <RouterLink
                 v-else-if="job.lastRun"
                 :class="'tone-' + runStateTone(job.lastRun.state)"
@@ -118,23 +167,56 @@ async function confirmDelete(): Promise<void> {
               >
                 {{ runStateText(job.lastRun.state) }} · {{ formatDate(job.lastRun.finishedAt ?? job.lastRun.createdAt) }}
               </RouterLink>
-              <span v-else class="tone-muted">Never run</span>
+              <span
+                v-else
+                class="tone-muted"
+              >Never run</span>
             </td>
             <td>
               <div class="actions">
-                <RouterLink class="button" :to="{ name: 'job-preview', params: { id: job.id } }">Preview</RouterLink>
+                <RouterLink
+                  class="button"
+                  :to="{ name: 'job-preview', params: { id: job.id } }"
+                >Preview</RouterLink>
                 <template v-if="canWrite">
-                  <button v-if="job.needsLogin && job.web" type="button" class="primary" :disabled="busyId === job.id" @click="startLogin(job)">Sign in</button>
-                  <button v-else type="button" class="primary" :disabled="busyId === job.id" @click="run(job)">Run</button>
+                  <button
+                    v-if="job.needsLogin && job.web"
+                    type="button"
+                    class="primary"
+                    :disabled="busyId === job.id"
+                    @click="startLogin(job)"
+                  >
+                    Sign in
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="primary"
+                    :disabled="busyId === job.id"
+                    @click="run(job)"
+                  >
+                    Run
+                  </button>
                   <details class="menu">
-                    <summary :aria-label="'More actions for ' + job.name">•••</summary>
+                    <summary :aria-label="'More actions for ' + job.name">
+                      •••
+                    </summary>
                     <div>
                       <RouterLink :to="{ name: 'job-edit', params: { id: job.id } }">Edit</RouterLink>
                       <RouterLink :to="{ name: 'history', query: { job: job.id } }">Run history</RouterLink>
-                      <button type="button" :disabled="job.sourceUrlRedacted" @click="setEnabled(job, !job.enabled, $event)">
+                      <button
+                        type="button"
+                        :disabled="job.sourceUrlRedacted"
+                        @click="setEnabled(job, !job.enabled, $event)"
+                      >
                         {{ job.enabled ? 'Disable' : 'Enable' }}
                       </button>
-                      <button type="button" @click="askDelete(job, $event)">Delete…</button>
+                      <button
+                        type="button"
+                        @click="askDelete(job, $event)"
+                      >
+                        Delete…
+                      </button>
                     </div>
                   </details>
                 </template>
@@ -142,17 +224,36 @@ async function confirmDelete(): Promise<void> {
             </td>
           </tr>
           <tr v-if="data.loaded && data.jobs.length === 0">
-            <td colspan="5" class="empty">
+            <td
+              colspan="5"
+              class="empty"
+            >
               No jobs yet.
-              <template v-if="canWrite"> Use Add job to set up the first download.</template>
+              <template v-if="canWrite">
+                Use Add job to set up the first download.
+              </template>
             </td>
           </tr>
-          <tr v-if="!data.loaded"><td colspan="5" class="empty">Loading…</td></tr>
+          <tr v-if="!data.loaded">
+            <td
+              colspan="5"
+              class="empty"
+            >
+              Loading…
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
-    <p v-if="data.jobsTotal > data.jobs.length" class="footnote">Showing {{ data.jobs.length }} of {{ data.jobsTotal }} jobs.</p>
-    <p class="footnote">Copy only · Files are verified before replacement</p>
+    <p
+      v-if="data.jobsTotal > data.jobs.length"
+      class="footnote"
+    >
+      Showing {{ data.jobs.length }} of {{ data.jobsTotal }} jobs.
+    </p>
+    <p class="footnote">
+      Copy only · Files are verified before replacement
+    </p>
 
     <ConfirmDialog
       v-if="deleting"

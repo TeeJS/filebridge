@@ -47,46 +47,111 @@ async function startLogin(account: Account): Promise<void> {
       </div>
     </div>
 
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
-    <div v-if="!data.inbox" class="empty">Loading…</div>
-    <div v-else-if="nothing" class="panel empty">Nothing needs your attention.</div>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
+    </div>
+    <div
+      v-if="!data.inbox"
+      class="empty"
+    >
+      Loading…
+    </div>
+    <div
+      v-else-if="nothing"
+      class="panel empty"
+    >
+      Nothing needs your attention.
+    </div>
 
     <section v-if="proposals.length > 0">
       <h2>Approvals</h2>
-      <div v-for="proposal in proposals" :key="proposal.id" class="panel">
-        <div class="page-head" style="margin-bottom: 0">
+      <div
+        v-for="proposal in proposals"
+        :key="proposal.id"
+        class="panel"
+      >
+        <div
+          class="page-head"
+          style="margin-bottom: 0"
+        >
           <div>
-            <div class="name">{{ jobName(proposal) }}</div>
+            <div class="name">
+              {{ jobName(proposal) }}
+            </div>
             <div class="sub">
               {{ formatCount(proposal.preview.counts.files) }} files · {{ formatBytes(proposal.preview.counts.bytes) }} ·
               proposed by {{ proposal.proposer }} · {{ formatDateTime(proposal.createdAt) }}
             </div>
           </div>
-          <button type="button" :aria-expanded="openId === proposal.id" @click="openId = openId === proposal.id ? '' : proposal.id">
+          <button
+            type="button"
+            :aria-expanded="openId === proposal.id"
+            @click="openId = openId === proposal.id ? '' : proposal.id"
+          >
             {{ openId === proposal.id ? 'Hide' : 'Review' }}
           </button>
         </div>
-        <div v-if="openId === proposal.id" style="margin-top: 1rem">
-          <ProposalPanel :proposal="proposal" @updated="scheduleRefresh()" />
+        <div
+          v-if="openId === proposal.id"
+          style="margin-top: 1rem"
+        >
+          <ProposalPanel
+            :proposal="proposal"
+            @updated="scheduleRefresh()"
+          />
         </div>
       </div>
     </section>
 
     <section v-if="signIns.length > 0">
       <h2>Sign-ins needed</h2>
-      <div v-for="account in signIns" :key="account.id" class="panel">
-        <div class="page-head" style="margin-bottom: 0">
+      <div
+        v-for="account in signIns"
+        :key="account.id"
+        class="panel"
+      >
+        <div
+          class="page-head"
+          style="margin-bottom: 0"
+        >
           <div>
-            <div class="name">{{ account.label }}</div>
-            <div class="sub">{{ account.message ?? 'The site sign-in has ended.' }}</div>
+            <div class="name">
+              {{ account.label }}
+            </div>
+            <div class="sub">
+              {{ account.message ?? 'The site sign-in has ended.' }}
+            </div>
           </div>
           <template v-if="canWrite">
-            <button v-if="account.provider === 'web'" type="button" class="primary" :disabled="busy" @click="startLogin(account)">Start sign-in</button>
-            <RouterLink v-else class="button primary" to="/accounts">Open accounts</RouterLink>
+            <button
+              v-if="account.provider === 'web'"
+              type="button"
+              class="primary"
+              :disabled="busy"
+              @click="startLogin(account)"
+            >
+              Start sign-in
+            </button>
+            <RouterLink
+              v-else
+              class="button primary"
+              to="/accounts"
+            >Open accounts</RouterLink>
           </template>
         </div>
-        <p v-if="login && login.accountId === account.id" style="margin: 0.75rem 0 0">
-          <a :href="login.session.url" target="_blank" rel="noopener noreferrer">Open the sign-in page</a>
+        <p
+          v-if="login && login.accountId === account.id"
+          style="margin: 0.75rem 0 0"
+        >
+          <a
+            :href="login.session.url"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Open the sign-in page</a>
           <span class="sub"> · ready until {{ formatDateTime(login.session.expiresAt) }}</span>
         </p>
       </div>
@@ -98,11 +163,18 @@ async function startLogin(account: Account): Promise<void> {
         <table class="stack">
           <thead><tr><th>Job</th><th>When</th><th>Result</th><th>Reason</th></tr></thead>
           <tbody>
-            <tr v-for="run in failures" :key="run.id">
+            <tr
+              v-for="run in failures"
+              :key="run.id"
+            >
               <td><RouterLink :to="{ name: 'run', params: { id: run.id } }">{{ run.jobName }}</RouterLink></td>
               <td>{{ formatDateTime(run.finishedAt ?? run.createdAt) }}</td>
-              <td class="tone-bad">{{ runStateText(run.state) }}</td>
-              <td class="wrap">{{ run.error ?? '' }}</td>
+              <td class="tone-bad">
+                {{ runStateText(run.state) }}
+              </td>
+              <td class="wrap">
+                {{ run.error ?? '' }}
+              </td>
             </tr>
           </tbody>
         </table>

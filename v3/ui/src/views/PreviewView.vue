@@ -76,37 +76,101 @@ onBeforeUnmount(() => controller?.abort())
     <div class="page-head">
       <div>
         <h1>Preview{{ job ? ' · ' + job.name : '' }}</h1>
-        <p v-if="job">{{ providerText(job) }} · A preview reads the source and writes nothing.</p>
+        <p v-if="job">
+          {{ providerText(job) }} · A preview reads the source and writes nothing.
+        </p>
       </div>
-      <RouterLink class="button" to="/jobs">Back to jobs</RouterLink>
+      <RouterLink
+        class="button"
+        to="/jobs"
+      >Back to jobs</RouterLink>
     </div>
 
-    <form v-if="job && job.provider === 'drive'" class="form panel" @submit.prevent="runPreview">
+    <form
+      v-if="job && job.provider === 'drive'"
+      class="form panel"
+      @submit.prevent="runPreview"
+    >
       <div class="field">
         <label for="pv-source">New Drive folder link</label>
-        <input id="pv-source" v-model="sourceUrl" type="url" autocomplete="off" spellcheck="false" :disabled="job.sourceUrlRedacted || loading">
+        <input
+          id="pv-source"
+          v-model="sourceUrl"
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
+          :disabled="job.sourceUrlRedacted || loading"
+        >
         <span class="hint">Leave empty to preview the link already saved on the job.</span>
-        <span v-if="fields.sourceUrl" class="error">{{ fields.sourceUrl }}</span>
+        <span
+          v-if="fields.sourceUrl"
+          class="error"
+        >{{ fields.sourceUrl }}</span>
       </div>
       <div class="field">
         <label for="pv-month">Issue month</label>
-        <input id="pv-month" v-model="issueMonth" type="month" :disabled="loading" style="max-width: 14rem">
-        <span v-if="fields.issueMonth" class="error">{{ fields.issueMonth }}</span>
+        <input
+          id="pv-month"
+          v-model="issueMonth"
+          type="month"
+          :disabled="loading"
+          style="max-width: 14rem"
+        >
+        <span
+          v-if="fields.issueMonth"
+          class="error"
+        >{{ fields.issueMonth }}</span>
       </div>
       <div class="actions">
-        <button type="submit" class="primary" :disabled="loading">{{ loading ? 'Reading the source…' : 'Preview' }}</button>
+        <button
+          type="submit"
+          class="primary"
+          :disabled="loading"
+        >
+          {{ loading ? 'Reading the source…' : 'Preview' }}
+        </button>
       </div>
     </form>
 
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
-    <div v-if="loading" class="notice" role="status">
-      Reading the source. Large folders can take a few minutes.
-      <button type="button" class="link" style="margin-left: 1rem" @click="stop">Stop</button>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
     </div>
-    <div v-if="job && job.provider === 'web' && !loading && !proposal" class="actions">
-      <button type="button" class="primary" @click="runPreview">Preview again</button>
+    <div
+      v-if="loading"
+      class="notice"
+      role="status"
+    >
+      Reading the source. Large folders can take a few minutes.
+      <button
+        type="button"
+        class="link"
+        style="margin-left: 1rem"
+        @click="stop"
+      >
+        Stop
+      </button>
+    </div>
+    <div
+      v-if="job && job.provider === 'web' && !loading && !proposal"
+      class="actions"
+    >
+      <button
+        type="button"
+        class="primary"
+        @click="runPreview"
+      >
+        Preview again
+      </button>
     </div>
 
-    <ProposalPanel v-if="proposal" :proposal="proposal" @updated="proposal = $event" />
+    <ProposalPanel
+      v-if="proposal"
+      :proposal="proposal"
+      @updated="proposal = $event"
+    />
   </div>
 </template>

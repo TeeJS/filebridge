@@ -54,9 +54,20 @@ async function cancel(): Promise<void> {
 </script>
 
 <template>
-  <div v-if="run" class="runbar" role="status" aria-live="off">
-    <RouterLink class="name" :to="{ name: 'run', params: { id: run.id } }">{{ run.jobName }}</RouterLink>
-    <span class="what" :title="what">{{ what }}</span>
+  <div
+    v-if="run"
+    class="runbar"
+    role="status"
+    aria-live="off"
+  >
+    <RouterLink
+      class="name"
+      :to="{ name: 'run', params: { id: run.id } }"
+    >{{ run.jobName }}</RouterLink>
+    <span
+      class="what"
+      :title="what"
+    >{{ what }}</span>
     <div
       class="meter"
       :class="{ unknown: percent === null }"
@@ -69,8 +80,21 @@ async function cancel(): Promise<void> {
       <i :style="percent === null ? undefined : { width: percent + '%' }" />
     </div>
     <span class="amount">{{ amount }}</span>
-    <span v-if="waiting > 0" class="amount">+{{ waiting }} waiting</span>
-    <span v-if="error" class="tone-bad">{{ error }}</span>
-    <button v-if="canWrite" type="button" :disabled="busy" @click="cancel">Cancel</button>
+    <span
+      v-if="waiting > 0"
+      class="amount"
+    >+{{ waiting }} waiting</span>
+    <span
+      v-if="error"
+      class="tone-bad"
+    >{{ error }}</span>
+    <button
+      v-if="canWrite"
+      type="button"
+      :disabled="busy"
+      @click="cancel"
+    >
+      Cancel
+    </button>
   </div>
 </template>

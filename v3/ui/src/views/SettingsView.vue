@@ -114,9 +114,26 @@ onMounted(() => {
       <h1>Settings</h1>
     </div>
 
-    <div v-if="notice" class="notice ok" role="status">{{ notice }}</div>
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
-    <div v-if="!data.config" class="empty">Loading…</div>
+    <div
+      v-if="notice"
+      class="notice ok"
+      role="status"
+    >
+      {{ notice }}
+    </div>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
+    </div>
+    <div
+      v-if="!data.config"
+      class="empty"
+    >
+      Loading…
+    </div>
 
     <template v-if="data.config">
       <section class="panel">
@@ -125,7 +142,9 @@ onMounted(() => {
           <dt>Version</dt>
           <dd>{{ data.config.version }}</dd>
           <dt>Instance</dt>
-          <dd class="mono">{{ data.config.instanceId }}</dd>
+          <dd class="mono">
+            {{ data.config.instanceId }}
+          </dd>
           <dt>Signed in as</dt>
           <dd>{{ session.info?.name }} ({{ session.info?.role }})</dd>
           <dt>Deleting files</dt>
@@ -137,121 +156,283 @@ onMounted(() => {
 
       <section class="panel">
         <h2>Storage locations</h2>
-        <p class="sub">Set when FileBridge is deployed. Jobs can only write inside these.</p>
-        <dl v-if="data.config.roots.length > 0" class="facts">
-          <template v-for="root in data.config.roots" :key="root.id">
+        <p class="sub">
+          Set when FileBridge is deployed. Jobs can only write inside these.
+        </p>
+        <dl
+          v-if="data.config.roots.length > 0"
+          class="facts"
+        >
+          <template
+            v-for="root in data.config.roots"
+            :key="root.id"
+          >
             <dt>{{ root.label }}</dt>
-            <dd class="mono">{{ root.path }}</dd>
+            <dd class="mono">
+              {{ root.path }}
+            </dd>
           </template>
         </dl>
-        <p v-else class="tone-warn">No storage locations are configured.</p>
+        <p
+          v-else
+          class="tone-warn"
+        >
+          No storage locations are configured.
+        </p>
       </section>
 
       <section class="panel">
         <h2>Schedules</h2>
         <p>{{ data.config.schedulesPaused ? 'Schedules are paused. Jobs run only when started by hand.' : 'Schedules are running.' }}</p>
-        <div v-if="canWrite" class="actions" style="margin-bottom: 1rem">
-          <button type="button" :disabled="busy" @click="togglePaused">
+        <div
+          v-if="canWrite"
+          class="actions"
+          style="margin-bottom: 1rem"
+        >
+          <button
+            type="button"
+            :disabled="busy"
+            @click="togglePaused"
+          >
             {{ data.config.schedulesPaused ? 'Resume schedules' : 'Pause all schedules' }}
           </button>
         </div>
-        <form class="form" @submit.prevent="saveTimeZone">
+        <form
+          class="form"
+          @submit.prevent="saveTimeZone"
+        >
           <div class="field">
             <label for="set-tz">Default time zone</label>
-            <input id="set-tz" v-model="timeZone" type="text" spellcheck="false" :disabled="!canWrite" style="max-width: 20rem">
+            <input
+              id="set-tz"
+              v-model="timeZone"
+              type="text"
+              spellcheck="false"
+              :disabled="!canWrite"
+              style="max-width: 20rem"
+            >
             <span class="hint">An IANA name such as America/Denver.</span>
           </div>
-          <div v-if="canWrite" class="actions"><button type="submit" :disabled="busy">Save time zone</button></div>
+          <div
+            v-if="canWrite"
+            class="actions"
+          >
+            <button
+              type="submit"
+              :disabled="busy"
+            >
+              Save time zone
+            </button>
+          </div>
         </form>
       </section>
 
-      <section v-if="canWrite" class="panel">
+      <section
+        v-if="canWrite"
+        class="panel"
+      >
         <h2>Notifications</h2>
         <p>{{ data.config.webhookConfigured ? 'A notification address is saved. It is never shown.' : 'No notification address is saved.' }}</p>
-        <form class="form" autocomplete="off" @submit.prevent="saveWebhook">
+        <form
+          class="form"
+          autocomplete="off"
+          @submit.prevent="saveWebhook"
+        >
           <div class="field">
             <label for="set-hook">{{ data.config.webhookConfigured ? 'Replace the address' : 'Webhook address' }}</label>
-            <input id="set-hook" v-model="webhookUrl" type="url" required autocomplete="off" spellcheck="false">
+            <input
+              id="set-hook"
+              v-model="webhookUrl"
+              type="url"
+              required
+              autocomplete="off"
+              spellcheck="false"
+            >
           </div>
           <div class="actions">
-            <button type="submit" :disabled="busy">Save address</button>
-            <button type="button" :disabled="busy || !data.config.webhookConfigured" @click="testNotification">Send a test</button>
+            <button
+              type="submit"
+              :disabled="busy"
+            >
+              Save address
+            </button>
+            <button
+              type="button"
+              :disabled="busy || !data.config.webhookConfigured"
+              @click="testNotification"
+            >
+              Send a test
+            </button>
           </div>
         </form>
       </section>
 
       <section class="panel">
         <h2>Site rules</h2>
-        <div v-if="rules.length === 0" class="sub">No site rules are installed.</div>
-        <dl v-else class="facts">
-          <template v-for="rule in rules" :key="rule.id">
+        <div
+          v-if="rules.length === 0"
+          class="sub"
+        >
+          No site rules are installed.
+        </div>
+        <dl
+          v-else
+          class="facts"
+        >
+          <template
+            v-for="rule in rules"
+            :key="rule.id"
+          >
             <dt>{{ rule.name }}</dt>
             <dd>
               {{ rule.hosts.join(', ') }}
-              <span v-if="!rule.valid" class="tone-bad"> · Not valid{{ rule.message ? ': ' + rule.message : '' }}</span>
+              <span
+                v-if="!rule.valid"
+                class="tone-bad"
+              > · Not valid{{ rule.message ? ': ' + rule.message : '' }}</span>
             </dd>
           </template>
         </dl>
       </section>
 
-      <section v-if="canWrite" class="panel">
+      <section
+        v-if="canWrite"
+        class="panel"
+      >
         <h2>Agent and viewer access</h2>
-        <p class="sub">Tokens for other programs or read-only viewers. Each can be limited to certain actions and jobs.</p>
+        <p class="sub">
+          Tokens for other programs or read-only viewers. Each can be limited to certain actions and jobs.
+        </p>
 
-        <div v-if="newToken" class="notice ok">
+        <div
+          v-if="newToken"
+          class="notice ok"
+        >
           <strong>Token for {{ newToken.name }}</strong>
           <p>Copy it now. It is shown once and cannot be read again.</p>
           <code class="token-once">{{ newToken.token }}</code>
-          <button type="button" style="margin-top: 0.75rem" @click="newToken = null">I have copied it</button>
+          <button
+            type="button"
+            style="margin-top: 0.75rem"
+            @click="newToken = null"
+          >
+            I have copied it
+          </button>
         </div>
 
         <div class="table-wrap">
           <table class="stack">
             <thead><tr><th>Name</th><th>Allowed</th><th>Jobs</th><th>Expires</th><th>Actions</th></tr></thead>
             <tbody>
-              <tr v-for="credential in credentials" :key="credential.id">
+              <tr
+                v-for="credential in credentials"
+                :key="credential.id"
+              >
                 <td>
                   {{ credential.name }}
-                  <div class="sub">Created {{ formatDate(credential.createdAt) }}</div>
+                  <div class="sub">
+                    Created {{ formatDate(credential.createdAt) }}
+                  </div>
                 </td>
-                <td class="wrap">{{ credential.scopes.join(', ') }}</td>
+                <td class="wrap">
+                  {{ credential.scopes.join(', ') }}
+                </td>
                 <td>{{ credential.jobIds.length === 0 ? 'All jobs' : credential.jobIds.length + ' selected' }}</td>
                 <td>{{ credential.expiresAt ? formatDateTime(credential.expiresAt) : 'Never' }}</td>
                 <td>
-                  <span v-if="credential.revoked" class="tone-muted">Revoked</span>
-                  <button v-else type="button" class="danger" :disabled="busy" @click="revoking = credential">Revoke…</button>
+                  <span
+                    v-if="credential.revoked"
+                    class="tone-muted"
+                  >Revoked</span>
+                  <button
+                    v-else
+                    type="button"
+                    class="danger"
+                    :disabled="busy"
+                    @click="revoking = credential"
+                  >
+                    Revoke…
+                  </button>
                 </td>
               </tr>
-              <tr v-if="credentials.length === 0"><td colspan="5" class="empty">No tokens have been created.</td></tr>
+              <tr v-if="credentials.length === 0">
+                <td
+                  colspan="5"
+                  class="empty"
+                >
+                  No tokens have been created.
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
 
-        <form class="form" @submit.prevent="createCredential">
+        <form
+          class="form"
+          @submit.prevent="createCredential"
+        >
           <h3>Create a token</h3>
           <div class="field">
             <label for="cred-name">Name</label>
-            <input id="cred-name" v-model="draft.name" type="text" required style="max-width: 24rem">
+            <input
+              id="cred-name"
+              v-model="draft.name"
+              type="text"
+              required
+              style="max-width: 24rem"
+            >
           </div>
           <div class="field">
             <span class="label">Allowed actions</span>
-            <label v-for="scope in data.config.scopes" :key="scope" class="check">
-              <input v-model="draft.scopes" type="checkbox" :value="scope"> <span class="mono">{{ scope }}</span>
+            <label
+              v-for="scope in data.config.scopes"
+              :key="scope"
+              class="check"
+            >
+              <input
+                v-model="draft.scopes"
+                type="checkbox"
+                :value="scope"
+              > <span class="mono">{{ scope }}</span>
             </label>
           </div>
-          <div v-if="data.jobs.length > 0" class="field">
+          <div
+            v-if="data.jobs.length > 0"
+            class="field"
+          >
             <span class="label">Limit to jobs</span>
             <span class="hint">Leave all unticked to allow every job.</span>
-            <label v-for="job in data.jobs" :key="job.id" class="check">
-              <input v-model="draft.jobIds" type="checkbox" :value="job.id"> {{ job.name }}
+            <label
+              v-for="job in data.jobs"
+              :key="job.id"
+              class="check"
+            >
+              <input
+                v-model="draft.jobIds"
+                type="checkbox"
+                :value="job.id"
+              > {{ job.name }}
             </label>
           </div>
           <div class="field">
             <label for="cred-exp">Expires on</label>
-            <input id="cred-exp" v-model="draft.expires" type="date" style="max-width: 14rem">
+            <input
+              id="cred-exp"
+              v-model="draft.expires"
+              type="date"
+              style="max-width: 14rem"
+            >
             <span class="hint">Leave empty for no expiry.</span>
           </div>
-          <div class="actions"><button type="submit" class="primary" :disabled="busy || draft.scopes.length === 0">Create token</button></div>
+          <div class="actions">
+            <button
+              type="submit"
+              class="primary"
+              :disabled="busy || draft.scopes.length === 0"
+            >
+              Create token
+            </button>
+          </div>
         </form>
       </section>
     </template>

@@ -50,46 +50,112 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="row" style="max-width: 36rem; margin-bottom: 1rem">
+    <div
+      class="row"
+      style="max-width: 36rem; margin-bottom: 1rem"
+    >
       <div class="field">
         <label for="hist-job">Job</label>
-        <select id="hist-job" v-model="jobFilter">
-          <option value="">All jobs</option>
-          <option v-for="job in data.jobs" :key="job.id" :value="job.id">{{ job.name }}</option>
+        <select
+          id="hist-job"
+          v-model="jobFilter"
+        >
+          <option value="">
+            All jobs
+          </option>
+          <option
+            v-for="job in data.jobs"
+            :key="job.id"
+            :value="job.id"
+          >
+            {{ job.name }}
+          </option>
         </select>
       </div>
       <div class="field">
         <label for="hist-state">Result</label>
-        <select id="hist-state" v-model="stateFilter">
-          <option value="">Any result</option>
-          <option v-for="state in states" :key="state" :value="state">{{ runStateText(state) }}</option>
+        <select
+          id="hist-state"
+          v-model="stateFilter"
+        >
+          <option value="">
+            Any result
+          </option>
+          <option
+            v-for="state in states"
+            :key="state"
+            :value="state"
+          >
+            {{ runStateText(state) }}
+          </option>
         </select>
       </div>
     </div>
 
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
+    </div>
 
     <div class="table-wrap">
       <table class="stack">
         <thead>
-          <tr><th>Job</th><th>Started</th><th>Result</th><th>Started by</th><th class="num">Files</th><th class="num">Size</th></tr>
+          <tr>
+            <th>Job</th><th>Started</th><th>Result</th><th>Started by</th><th class="num">
+              Files
+            </th><th class="num">
+              Size
+            </th>
+          </tr>
         </thead>
         <tbody>
           <template v-if="page">
-            <tr v-for="run in page.items" :key="run.id">
+            <tr
+              v-for="run in page.items"
+              :key="run.id"
+            >
               <td><RouterLink :to="{ name: 'run', params: { id: run.id } }">{{ run.jobName }}</RouterLink></td>
               <td>{{ formatDateTime(run.startedAt ?? run.createdAt) }}</td>
-              <td :class="'tone-' + runStateTone(run.state)">{{ runStateText(run.state) }}</td>
+              <td :class="'tone-' + runStateTone(run.state)">
+                {{ runStateText(run.state) }}
+              </td>
               <td>{{ run.trigger === 'schedule' ? 'Schedule' : run.trigger === 'agent' ? 'Agent' : 'By hand' }}</td>
-              <td class="num">{{ run.files.toLocaleString() }}</td>
-              <td class="num">{{ formatBytes(run.bytes) }}</td>
+              <td class="num">
+                {{ run.files.toLocaleString() }}
+              </td>
+              <td class="num">
+                {{ formatBytes(run.bytes) }}
+              </td>
             </tr>
-            <tr v-if="page.items.length === 0"><td colspan="6" class="empty">No runs match.</td></tr>
+            <tr v-if="page.items.length === 0">
+              <td
+                colspan="6"
+                class="empty"
+              >
+                No runs match.
+              </td>
+            </tr>
           </template>
-          <tr v-else><td colspan="6" class="empty">Loading…</td></tr>
+          <tr v-else>
+            <td
+              colspan="6"
+              class="empty"
+            >
+              Loading…
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
-    <PagerBar v-if="page" :offset="page.offset" :limit="page.limit" :total="page.total" @change="goTo" />
+    <PagerBar
+      v-if="page"
+      :offset="page.offset"
+      :limit="page.limit"
+      :total="page.total"
+      @change="goTo"
+    />
   </div>
 </template>

@@ -9,9 +9,24 @@ const last = computed(() => Math.min(props.offset + props.limit, props.total))
 </script>
 
 <template>
-  <div v-if="total > limit" class="pager">
-    <button type="button" :disabled="offset <= 0" @click="emit('change', Math.max(0, offset - limit))">Previous</button>
+  <div
+    v-if="total > limit"
+    class="pager"
+  >
+    <button
+      type="button"
+      :disabled="offset <= 0"
+      @click="emit('change', Math.max(0, offset - limit))"
+    >
+      Previous
+    </button>
     <span>{{ first.toLocaleString() }}–{{ last.toLocaleString() }} of {{ total.toLocaleString() }}</span>
-    <button type="button" :disabled="offset + limit >= total" @click="emit('change', offset + limit)">Next</button>
+    <button
+      type="button"
+      :disabled="offset + limit >= total"
+      @click="emit('change', offset + limit)"
+    >
+      Next
+    </button>
   </div>
 </template>

@@ -133,35 +133,109 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="notice" class="notice ok" role="status">{{ notice }}</div>
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
-    <div v-if="data.config && !data.config.workerAvailable" class="notice warn">
+    <div
+      v-if="notice"
+      class="notice ok"
+      role="status"
+    >
+      {{ notice }}
+    </div>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
+    </div>
+    <div
+      v-if="data.config && !data.config.workerAvailable"
+      class="notice warn"
+    >
       The browser worker is not running, so web site sign-ins and web downloads are unavailable until it is started.
     </div>
 
-    <div v-if="!accounts && !error" class="empty">Loading…</div>
-    <div v-else-if="accounts && accounts.length === 0" class="panel empty">No accounts yet. They appear when a job needs one.</div>
+    <div
+      v-if="!accounts && !error"
+      class="empty"
+    >
+      Loading…
+    </div>
+    <div
+      v-else-if="accounts && accounts.length === 0"
+      class="panel empty"
+    >
+      No accounts yet. They appear when a job needs one.
+    </div>
 
-    <div v-for="account in accounts ?? []" :key="account.id" class="panel">
-      <div class="page-head" style="margin-bottom: 0.5rem">
+    <div
+      v-for="account in accounts ?? []"
+      :key="account.id"
+      class="panel"
+    >
+      <div
+        class="page-head"
+        style="margin-bottom: 0.5rem"
+      >
         <div>
-          <div class="name">{{ account.label }}</div>
-          <div :class="'tone-' + stateTone(account)">{{ stateText(account) }}</div>
+          <div class="name">
+            {{ account.label }}
+          </div>
+          <div :class="'tone-' + stateTone(account)">
+            {{ stateText(account) }}
+          </div>
         </div>
-        <div v-if="canWrite" class="actions">
+        <div
+          v-if="canWrite"
+          class="actions"
+        >
           <template v-if="account.provider === 'drive'">
-            <button v-if="account.state !== 'not_configured' && account.state !== 'connected'" type="button" class="primary" :disabled="busy" @click="connectGoogle(account)">Connect</button>
-            <button v-if="account.state === 'connected'" type="button" :disabled="busy" @click="connectGoogle(account)">Reconnect</button>
-            <button v-if="account.state === 'connected' || account.state === 'needs_login'" type="button" class="danger" :disabled="busy" @click="confirmDisconnect = true">Disconnect…</button>
+            <button
+              v-if="account.state !== 'not_configured' && account.state !== 'connected'"
+              type="button"
+              class="primary"
+              :disabled="busy"
+              @click="connectGoogle(account)"
+            >
+              Connect
+            </button>
+            <button
+              v-if="account.state === 'connected'"
+              type="button"
+              :disabled="busy"
+              @click="connectGoogle(account)"
+            >
+              Reconnect
+            </button>
+            <button
+              v-if="account.state === 'connected' || account.state === 'needs_login'"
+              type="button"
+              class="danger"
+              :disabled="busy"
+              @click="confirmDisconnect = true"
+            >
+              Disconnect…
+            </button>
           </template>
-          <button v-else type="button" :class="{ primary: account.state !== 'connected' }" :disabled="busy || data.config?.workerAvailable === false" @click="startWebLogin(account)">
+          <button
+            v-else
+            type="button"
+            :class="{ primary: account.state !== 'connected' }"
+            :disabled="busy || data.config?.workerAvailable === false"
+            @click="startWebLogin(account)"
+          >
             Start sign-in
           </button>
         </div>
       </div>
-      <p v-if="account.message">{{ account.message }}</p>
+      <p v-if="account.message">
+        {{ account.message }}
+      </p>
       <p v-if="link && link.accountId === account.id">
-        <a :href="link.url" target="_blank" rel="noopener noreferrer">Open the sign-in page</a>
+        <a
+          :href="link.url"
+          target="_blank"
+          rel="noopener noreferrer"
+        >Open the sign-in page</a>
         <span class="sub"> · ready until {{ formatDateTime(link.expiresAt) }}. This page updates when the sign-in is complete.</span>
       </p>
       <dl class="facts">
@@ -178,29 +252,74 @@ onMounted(() => {
       </dl>
     </div>
 
-    <form v-if="canWrite && data.config" class="form panel" autocomplete="off" @submit.prevent="saveGoogle">
+    <form
+      v-if="canWrite && data.config"
+      class="form panel"
+      autocomplete="off"
+      @submit.prevent="saveGoogle"
+    >
       <h2>Google sign-in application</h2>
-      <p class="sub">The OAuth client from your own Google Cloud project. FileBridge asks Google for read-only Drive access.</p>
+      <p class="sub">
+        The OAuth client from your own Google Cloud project. FileBridge asks Google for read-only Drive access.
+      </p>
       <div class="field">
         <label for="g-id">Client ID</label>
-        <input id="g-id" v-model="google.clientId" type="text" required spellcheck="false" autocomplete="off">
-        <span v-if="googleFields.clientId" class="error">{{ googleFields.clientId }}</span>
+        <input
+          id="g-id"
+          v-model="google.clientId"
+          type="text"
+          required
+          spellcheck="false"
+          autocomplete="off"
+        >
+        <span
+          v-if="googleFields.clientId"
+          class="error"
+        >{{ googleFields.clientId }}</span>
       </div>
       <div class="field">
         <label for="g-secret">Client secret</label>
-        <input id="g-secret" v-model="google.clientSecret" type="password" :required="!data.config.google.clientSecretSet" autocomplete="off">
+        <input
+          id="g-secret"
+          v-model="google.clientSecret"
+          type="password"
+          :required="!data.config.google.clientSecretSet"
+          autocomplete="off"
+        >
         <span class="hint">{{ data.config.google.clientSecretSet ? 'A secret is saved and never shown. Leave this empty to keep it; a new client ID needs its secret entered again.' : 'No secret is saved yet.' }}</span>
-        <span v-if="googleFields.clientSecret" class="error">{{ googleFields.clientSecret }}</span>
+        <span
+          v-if="googleFields.clientSecret"
+          class="error"
+        >{{ googleFields.clientSecret }}</span>
       </div>
       <div class="field">
         <label for="g-redirect">Redirect address</label>
-        <input id="g-redirect" v-model="google.redirectUrl" type="url" required spellcheck="false">
+        <input
+          id="g-redirect"
+          v-model="google.redirectUrl"
+          type="url"
+          required
+          spellcheck="false"
+        >
         <span class="hint">Must match the address registered with Google and end in /api/v1/oauth/google/callback.</span>
-        <span v-if="googleFields.redirectUrl" class="error">{{ googleFields.redirectUrl }}</span>
+        <span
+          v-if="googleFields.redirectUrl"
+          class="error"
+        >{{ googleFields.redirectUrl }}</span>
       </div>
       <div class="actions">
-        <button type="submit" class="primary" :disabled="busy">Save</button>
-        <span v-if="googleSaved" class="tone-ok" role="status">Saved</span>
+        <button
+          type="submit"
+          class="primary"
+          :disabled="busy"
+        >
+          Save
+        </button>
+        <span
+          v-if="googleSaved"
+          class="tone-ok"
+          role="status"
+        >Saved</span>
       </div>
     </form>
 

@@ -100,50 +100,99 @@ async function reject(): Promise<void> {
       <dt>Status</dt>
       <dd>
         {{ statusText }}
-        <template v-if="proposal.status === 'stale' && proposal.staleReason"> · {{ proposal.staleReason }}</template>
+        <template v-if="proposal.status === 'stale' && proposal.staleReason">
+          · {{ proposal.staleReason }}
+        </template>
       </dd>
       <dt>Proposed by</dt>
       <dd>{{ proposal.proposer }} · {{ formatDateTime(proposal.createdAt) }}</dd>
       <dt>Source</dt>
-      <dd class="mono">{{ proposal.sourceUrl }}</dd>
+      <dd class="mono">
+        {{ proposal.sourceUrl }}
+      </dd>
       <template v-if="sourceChanged">
         <dt>Previous source</dt>
-        <dd class="mono">{{ proposal.previousSourceUrl }}</dd>
+        <dd class="mono">
+          {{ proposal.previousSourceUrl }}
+        </dd>
       </template>
       <template v-if="proposal.issueMonth">
         <dt>Issue month</dt>
         <dd>{{ proposal.issueMonth }}</dd>
       </template>
       <dt>Destination</dt>
-      <dd class="mono">{{ proposal.resolvedDestination }}</dd>
+      <dd class="mono">
+        {{ proposal.resolvedDestination }}
+      </dd>
       <dt>Expires</dt>
       <dd>{{ formatDateTime(proposal.expiresAt) }}</dd>
     </dl>
 
     <div class="stats">
-      <div class="stat"><b>{{ formatCount(counts.files) }}</b><span>Files to download</span></div>
-      <div class="stat"><b>{{ formatBytes(counts.bytes) }}</b><span>To download</span></div>
-      <div class="stat"><b>{{ formatCount(counts.overwrites) }}</b><span>Existing files replaced</span></div>
-      <div class="stat"><b>{{ formatCount(counts.unchanged) }}</b><span>Unchanged</span></div>
-      <div class="stat"><b>{{ counts.deletions }}</b><span>Deleted (copy only)</span></div>
+      <div class="stat">
+        <b>{{ formatCount(counts.files) }}</b><span>Files to download</span>
+      </div>
+      <div class="stat">
+        <b>{{ formatBytes(counts.bytes) }}</b><span>To download</span>
+      </div>
+      <div class="stat">
+        <b>{{ formatCount(counts.overwrites) }}</b><span>Existing files replaced</span>
+      </div>
+      <div class="stat">
+        <b>{{ formatCount(counts.unchanged) }}</b><span>Unchanged</span>
+      </div>
+      <div class="stat">
+        <b>{{ counts.deletions }}</b><span>Deleted (copy only)</span>
+      </div>
     </div>
 
-    <div v-if="proposal.preview.issues.length > 0" class="notice warn">
+    <div
+      v-if="proposal.preview.issues.length > 0"
+      class="notice warn"
+    >
       <strong>{{ proposal.preview.issues.length }} {{ proposal.preview.issues.length === 1 ? 'problem' : 'problems' }} found</strong>
       <ul>
-        <li v-for="(issue, index) in proposal.preview.issues" :key="index">
-          <span v-if="issue.path" class="mono">{{ issue.path }}: </span>{{ issue.message }}
+        <li
+          v-for="(issue, index) in proposal.preview.issues"
+          :key="index"
+        >
+          <span
+            v-if="issue.path"
+            class="mono"
+          >{{ issue.path }}: </span>{{ issue.message }}
         </li>
       </ul>
     </div>
 
-    <div v-if="error" class="notice bad" role="alert">{{ error }}</div>
+    <div
+      v-if="error"
+      class="notice bad"
+      role="alert"
+    >
+      {{ error }}
+    </div>
 
-    <div v-if="canWrite && (proposal.status === 'pending' || proposal.status === 'approved')" class="actions" style="margin-bottom: 1rem">
-      <button type="button" class="primary large" :disabled="busy" @click="approveAndRun">
+    <div
+      v-if="canWrite && (proposal.status === 'pending' || proposal.status === 'approved')"
+      class="actions"
+      style="margin-bottom: 1rem"
+    >
+      <button
+        type="button"
+        class="primary large"
+        :disabled="busy"
+        @click="approveAndRun"
+      >
         {{ proposal.status === 'pending' ? 'Approve and run' : 'Run now' }}
       </button>
-      <button v-if="proposal.status === 'pending'" type="button" :disabled="busy" @click="reject">Reject</button>
+      <button
+        v-if="proposal.status === 'pending'"
+        type="button"
+        :disabled="busy"
+        @click="reject"
+      >
+        Reject
+      </button>
     </div>
     <p v-else-if="proposal.runId">
       <RouterLink :to="{ name: 'run', params: { id: proposal.runId } }">Open the run</RouterLink>
@@ -152,19 +201,46 @@ async function reject(): Promise<void> {
     <div class="table-wrap">
       <table class="stack">
         <thead>
-          <tr><th>File</th><th>Action</th><th>Reason</th><th class="num">Size</th></tr>
+          <tr>
+            <th>File</th><th>Action</th><th>Reason</th><th class="num">
+              Size
+            </th>
+          </tr>
         </thead>
         <tbody>
-          <tr v-for="item in actions.items" :key="item.relativePath">
-            <td class="wrap mono">{{ item.relativePath }}</td>
-            <td :class="item.overwrites ? 'tone-warn' : item.action === 'download' ? 'tone-info' : 'tone-muted'">{{ actionText(item) }}</td>
-            <td class="wrap">{{ item.reason }}</td>
-            <td class="num">{{ formatBytes(item.bytes) }}</td>
+          <tr
+            v-for="item in actions.items"
+            :key="item.relativePath"
+          >
+            <td class="wrap mono">
+              {{ item.relativePath }}
+            </td>
+            <td :class="item.overwrites ? 'tone-warn' : item.action === 'download' ? 'tone-info' : 'tone-muted'">
+              {{ actionText(item) }}
+            </td>
+            <td class="wrap">
+              {{ item.reason }}
+            </td>
+            <td class="num">
+              {{ formatBytes(item.bytes) }}
+            </td>
           </tr>
-          <tr v-if="actions.items.length === 0"><td colspan="4" class="empty">No files are listed for this preview.</td></tr>
+          <tr v-if="actions.items.length === 0">
+            <td
+              colspan="4"
+              class="empty"
+            >
+              No files are listed for this preview.
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
-    <PagerBar :offset="actions.offset" :limit="actions.limit" :total="actions.total" @change="loadPage" />
+    <PagerBar
+      :offset="actions.offset"
+      :limit="actions.limit"
+      :total="actions.total"
+      @change="loadPage"
+    />
   </div>
 </template>
