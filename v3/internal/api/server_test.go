@@ -235,8 +235,44 @@ func TestOAuthConnectCookieContainsNoAPIToken(t *testing.T) {
 	if strings.Contains(string(body), cookies[0].Value) || strings.Contains(string(body), "secret") {
 		t.Fatal("connect body exposed a private value")
 	}
-	status, _, _ = call(t, server, "", "GET", callbackPath+"?state=anything&code=anything", nil, "")
-	if status != 400 {
-		t.Fatal("callback without browser binding accepted")
+	client := *server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	result, err := client.Get(server.URL + callbackPath + "?state=anything&code=anything")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Body.Close()
+	if result.StatusCode != 303 || result.Header.Get("Location") != "/accounts?googleError=browser_mismatch" {
+		t.Fatal("callback without browser binding did not show an actionable result")
+	}
+}
+
+func TestPreAuthLockoutAndCanonicalHost(t *testing.T) {
+	e, _, server, token := testServer(t)
+	for i := 0; i < 20; i++ {
+		call(t, server, "wrong", "GET", "/api/v1/session", nil, "")
+	}
+	status, _, _ := call(t, server, token, "GET", "/api/v1/session", nil, "")
+	if status != 429 {
+		t.Fatal("guesses were still evaluated after the host was blocked")
+	}
+	request := httptest.NewRequest("GET", "http://attacker.example/api/v1/health", nil)
+	recorder := httptest.NewRecorder()
+	server.Config.Handler.ServeHTTP(recorder, request)
+	if recorder.Code != 403 {
+		t.Fatal("DNS-rebinding host accepted")
+	}
+	e.Options.PublicURL = "https://filebridge.example"
+	request = httptest.NewRequest("GET", "http://192.168.1.10:17331/api/v1/health", nil)
+	recorder = httptest.NewRecorder()
+	server.Config.Handler.ServeHTTP(recorder, request)
+	if recorder.Code != 403 {
+		t.Fatal("direct LAN host served the HTTPS-proxy app")
+	}
+	request = httptest.NewRequest("GET", "http://filebridge.example/api/v1/health", nil)
+	recorder = httptest.NewRecorder()
+	server.Config.Handler.ServeHTTP(recorder, request)
+	if recorder.Code != 200 {
+		t.Fatal("canonical proxy Host was refused")
 	}
 }

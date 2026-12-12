@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"math"
+	"os"
 	"strings"
 )
 
@@ -44,7 +46,7 @@ func (c *Client) CopyArtifact(ctx context.Context, taskID string, staged Event, 
 	if staged.Type != EventFileStaged || staged.TaskID != taskID || !ok || !fileIDPattern.MatchString(fileID) {
 		return Artifact{}, requestError("The staged file does not belong to this task.")
 	}
-	if staged.Bytes < 0 || !sha256Pattern.MatchString(staged.SHA256) {
+	if staged.Bytes < 0 || staged.Bytes == math.MaxInt64 || !sha256Pattern.MatchString(staged.SHA256) {
 		return Artifact{}, requestError("The staged file has no valid size or SHA-256.")
 	}
 	if dst == nil {
@@ -54,7 +56,7 @@ func (c *Client) CopyArtifact(ctx context.Context, taskID string, staged Event, 
 	// Rebuilt from validated parts; the event's text is not used as a path.
 	name := taskID + "/" + fileID
 	folder, err := c.spool.Lstat(taskID)
-	if err != nil || !folder.IsDir() {
+	if err != nil || !folder.IsDir() || folder.Mode()&os.ModeSymlink != 0 {
 		return Artifact{}, artifactError("The task's spool folder is missing or is not a plain folder.")
 	}
 	before, err := c.spool.Lstat(name)

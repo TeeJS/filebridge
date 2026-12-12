@@ -68,6 +68,7 @@ type Engine struct {
 	stop       context.CancelFunc
 	wg         sync.WaitGroup
 	cancels    map[string]context.CancelFunc
+	previewing map[string]bool
 	roots      map[string]*rootHandle
 }
 
@@ -75,10 +76,10 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 	if options.TimeZone == "" {
 		options.TimeZone = "America/Denver"
 	}
-	if _, err := time.LoadLocation(options.TimeZone); err != nil {
+	if _, err := model.LoadTimeZone(options.TimeZone); err != nil {
 		return nil, errors.New("instance time zone is invalid")
 	}
-	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}}
+	e := &Engine{State: state, Options: options, roots: map[string]*rootHandle{}, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, previewing: map[string]bool{}}
 	defer func() {
 		if resultErr != nil {
 			e.Close()
@@ -110,9 +111,13 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 	if err != nil {
 		return nil, err
 	}
+	e.Options.ManagementToken = ""
 	for _, root := range options.Roots {
-		if root.ID == "" || e.roots[root.ID] != nil {
-			return nil, errors.New("destination root IDs must be nonempty and unique")
+		if !model.ValidRootID(root.ID) || e.roots[root.ID] != nil {
+			return nil, errors.New("destination root IDs must be unique lower-case names (1-40 letters/digits/hyphens, starting with a letter)")
+		}
+		if !filepath.IsAbs(root.Path) {
+			return nil, errors.New("destination roots require absolute paths")
 		}
 		absolute, err := filepath.Abs(root.Path)
 		if err != nil {
@@ -271,7 +276,7 @@ func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch Config
 		return model.Config{}, err
 	}
 	if patch.TimeZone != nil {
-		if _, err := time.LoadLocation(*patch.TimeZone); err != nil {
+		if _, err := model.LoadTimeZone(*patch.TimeZone); err != nil {
 			return model.Config{}, validation(map[string]string{"timeZone": "Choose an IANA time zone."})
 		}
 	}
@@ -529,11 +534,15 @@ func (e *Engine) Recoveries(ctx context.Context, p auth.Principal) ([]model.Reco
 	return out, nil
 }
 func (e *Engine) Root(id string) (*os.Root, *transfer.Writer, error) {
+	e.mu.Lock()
 	root := e.roots[id]
 	if root == nil || root.root == nil || !root.view.Available {
+		e.mu.Unlock()
 		return nil, nil, fail("unavailable", "Destination root is not mounted, accessible or cleared for recovery.")
 	}
-	held, err := root.root.Stat(".")
+	handle, writer := root.root, root.writer
+	e.mu.Unlock()
+	held, err := handle.Stat(".")
 	if err != nil {
 		return nil, nil, fail("unavailable", "Destination root cannot be checked.")
 	}
@@ -541,7 +550,19 @@ func (e *Engine) Root(id string) (*os.Root, *transfer.Writer, error) {
 	if err != nil || !os.SameFile(held, current) {
 		return nil, nil, fail("unavailable", "Destination root changed or was unmounted; restart after checking the mount.")
 	}
-	return root.root, root.writer, nil
+	return handle, writer, nil
+}
+func (e *Engine) beginPreview(jobID string) (func(), error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.previewing[jobID] {
+		return nil, fail("unavailable", "A preview for this job is already running; retry with the same request ID after it finishes.")
+	}
+	if len(e.previewing) >= 2 {
+		return nil, fail("unavailable", "Two previews are already running; retry shortly with the same request ID.")
+	}
+	e.previewing[jobID] = true
+	return func() { e.mu.Lock(); delete(e.previewing, jobID); e.mu.Unlock() }, nil
 }
 func (e *Engine) DebugState() string {
 	return fmt.Sprintf("FileBridge %s instance %s", model.Version, e.InstanceID)

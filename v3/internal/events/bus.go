@@ -36,6 +36,16 @@ func (b *Bus) Publish(change Change) {
 		select {
 		case ch <- change:
 		default:
+			// A slow subscriber needs a full refresh, not a silently stale view.
+		drain:
+			for {
+				select {
+				case <-ch:
+				default:
+					break drain
+				}
+			}
+			ch <- Change{Kind: "resync"}
 		}
 	}
 }

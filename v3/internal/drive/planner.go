@@ -17,8 +17,6 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 )
 
 type Copy struct {
@@ -43,7 +41,7 @@ type Plan struct {
 
 // Fold deliberately uses Unicode case folding after NFC on every platform. This
 // also blocks canonically equivalent names before an SMB client can collapse them.
-func Fold(value string) string { return cases.Fold().String(norm.NFC.String(value)) }
+func Fold(value string) string { return pathguard.CollisionKey(value) }
 
 func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobDraft, folderID, resourceKey string, runDate time.Time) (Plan, error) {
 	p := Plan{Copies: []Copy{}, Actions: []model.PreviewAction{}, Skips: []Note{}, Errors: []Note{}}

@@ -254,7 +254,7 @@ func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code, binding str
 				return err
 			}
 			if previous.IdentityID != "" && previous.IdentityID != identity && previous.View.State != "disconnected" {
-				return fail("validation", "A different Google account was selected. Disconnect the existing Google account before switching accounts.")
+				return fail("oauth_account_changed", "A different Google account was selected. Disconnect the existing Google account before switching accounts.")
 			}
 		}
 		next, err := store.Encode("account", "google", account)

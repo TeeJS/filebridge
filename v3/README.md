@@ -2,7 +2,7 @@
 
 The independent Go engine and embedded Vue UI run from this directory. This is an integration build, not a replacement for the running 2.0.1 installation. Do not point it at legacy state, browser profiles or live destinations during development.
 
-Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox and authenticated SSE. The separate Playwright worker has passing Windows fake-site tests; its Go integration and real subscription proof are still in progress. Scheduler dispatch, MCP, deployment packaging and migration are not yet complete. A saved schedule is configuration only in this build.
+Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE and scoped MCP tools. The separate Playwright worker and its Go client pass fixture tests; engine integration and real subscription proof are still in progress. Schedule arithmetic is tested, but dispatch, deployment packaging and migration are not yet complete. A saved schedule is configuration only in this build.
 
 ## Build and run locally on Windows
 
@@ -21,7 +21,17 @@ New-Item -ItemType Directory -Force .local/destination
 
 Open `http://127.0.0.1:17331`. Read the management token from `.local/state/admin.token` and enter it on the sign-in screen. FileBridge does not print it. The UI retains it only in memory; reload signs out. `.local` and `bin` are ignored by Git. `init` refuses existing state or secrets; `serve` never creates a replacement key. The encryption key must stay outside the state directory and every destination root. On Windows generated secret files have a protected owner/SYSTEM DACL; on Unix they use mode 0600. Existing destination directories are opened, never created as a substitute for a missing mount.
 
-Environment equivalents are `FILEBRIDGE_DATA_DIR`, `FILEBRIDGE_KEY_FILE`, `FILEBRIDGE_ADMIN_TOKEN_FILE`, `FILEBRIDGE_LISTEN`, `FILEBRIDGE_PUBLIC_URL` and `FILEBRIDGE_TIME_ZONE`. Repeat `--root id=absolute-path` for independent non-overlapping destinations. The same state directory has one engine owner; separate machines/installs have distinct job sets. Non-loopback binding requires the canonical HTTPS reverse-proxy origin through `--public-url`. No unauthenticated API is provided beyond health and the browser-bound OAuth callback.
+Environment equivalents are `FILEBRIDGE_DATA_DIR`, `FILEBRIDGE_KEY_FILE`, `FILEBRIDGE_ADMIN_TOKEN_FILE`, `FILEBRIDGE_LISTEN`, `FILEBRIDGE_PUBLIC_URL` and `FILEBRIDGE_TIME_ZONE`. Repeat `--root id=absolute-path` for independent non-overlapping destinations, or pass `--roots-json` / `FILEBRIDGE_ROOTS_JSON` as an array of `{id,label,path}` objects. Root IDs start with a lower-case letter and contain at most 40 lower-case letters, digits or hyphens. Schedules use explicit IANA time zones. The same state directory has one engine owner; separate machines/installs have distinct job sets.
+
+Non-loopback binding requires the canonical HTTPS reverse-proxy origin through `--public-url`. The proxy must preserve that exact Host and provide HTTPS to clients. Direct LAN HTTP is refused by the Host gate. Only the configured canonical Host and literal loopback/localhost are accepted. No unauthenticated API is provided beyond health and the browser-bound OAuth callback. Twenty failed bearer attempts from the direct peer address in one minute temporarily block that peer; forwarded-address headers are not trusted, so users behind one proxy share this limit.
+
+Back up the encryption key and management token separately from the state directory, keeping their protected permissions. The management token file defaults inside the state directory; an unattended state backup must protect or exclude that file as appropriate. Never restore a key from another installation. A consistent backup/restore and migration procedure remains a release gate.
+
+## MCP access
+
+Use the Streamable HTTP endpoint `https://YOUR-HOST/mcp` with `Authorization: Bearer <scoped-agent-token>`. Create the credential in Settings and grant only the required scopes/jobs. The management token is refused at this endpoint. Tool discovery follows the token scopes; tools include permitted job reads, immutable previews, pending proposals, approved apply, autonomous configured runs, cancellation, run status and account status. Source capabilities and secrets stay redacted.
+
+Agents cannot approve proposals or change roots, credentials, filters, deletion or authority policies. Preview and run requests require stable request IDs; reuse them after a lost response. The endpoint is stateless and rechecks the credential on every HTTP request, including revocation. See [API v1](docs/api-v1.md).
 
 ## Google Drive setup
 
@@ -43,4 +53,4 @@ npm run typecheck
 npm test
 ```
 
-These tests use temporary profiles/spools and a fake subscription site. They do not prove Patreon membership, real Mystery Makers downloads, Unraid mount semantics or Linux Chromium sandbox/interactive sign-in. CI keeps those failures visible rather than disabling the sandbox.
+These tests use temporary profiles/spools and a fake subscription site. Windows and Ubuntu CI pass all 41 worker tests with Chromium's sandbox enabled. The ephemeral Ubuntu runner uses a binary-specific AppArmor user-namespace allowance; no global sandbox disable is used. This does not prove Patreon membership, real Mystery Makers downloads, Unraid mount semantics, container sandbox configuration or interactive sign-in.

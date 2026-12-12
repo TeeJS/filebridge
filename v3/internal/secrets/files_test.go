@@ -29,3 +29,19 @@ func TestPrivateSecretCreationIsExclusive(t *testing.T) {
 		}
 	}
 }
+
+func TestUnixRefusesGroupReadableSecret(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses a protected DACL at creation")
+	}
+	name := filepath.Join(t.TempDir(), "key")
+	if err := Create(name, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(name, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(name, 100); err == nil {
+		t.Fatal("group-readable key accepted")
+	}
+}

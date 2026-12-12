@@ -387,14 +387,14 @@ func TestDeleteTask(t *testing.T) {
 
 func TestCleanText(t *testing.T) {
 	cases := map[string]string{
-		"":                           "",
-		"  plain  ":                  "plain",
-		"line\none\ttwo":             "line one two",
-		"esc\x1b[0m":                 "esc[0m",
-		"rtl‮evil​":        "rtlevil",
-		"bad\xffutf8":                "badutf8",
-		strings.Repeat("é", 400):     strings.Repeat("é", 300),
-		"sep arator there": "sep arator there",
+		"":                       "",
+		"  plain  ":              "plain",
+		"line\none\ttwo":         "line one two",
+		"esc\x1b[0m":             "esc[0m",
+		"rtl‮evil​":              "rtlevil",
+		"bad\xffutf8":            "badutf8",
+		strings.Repeat("é", 400): strings.Repeat("é", 300),
+		"sep arator there":       "sep arator there",
 	}
 	for input, want := range cases {
 		if got := cleanText(input, 300); got != want {

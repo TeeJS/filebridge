@@ -317,7 +317,7 @@ func (s *streamState) stage(event *Event) error {
 	if len(name) > 255 || strings.Contains(name, "/") || pathguard.Relative(name) != nil {
 		return outOfContract("an unsafe file name")
 	}
-	key := strings.ToLower(name)
+	key := pathguard.CollisionKey(name)
 	if _, ok := s.stagedKeys[key]; ok {
 		return outOfContract("two files with the same name for one item")
 	}

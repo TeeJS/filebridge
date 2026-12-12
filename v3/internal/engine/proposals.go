@@ -75,6 +75,23 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return model.Proposal{}, err
 	}
+	finishPreview, err := e.beginPreview(jobID)
+	if err != nil {
+		return model.Proposal{}, err
+	}
+	defer finishPreview()
+	if err = e.State.Update(ctx, func(tx *store.Tx) error {
+		count, err := expireProposals(ctx, tx, jobID, time.Now())
+		if err != nil {
+			return err
+		}
+		if count >= maxOutstandingProposals {
+			return fail("unavailable", "This job has ten outstanding previews; reject or finish one first.")
+		}
+		return nil
+	}); err != nil {
+		return model.Proposal{}, err
+	}
 	r, err := e.State.Get(ctx, "job", jobID)
 	if err != nil {
 		return model.Proposal{}, err

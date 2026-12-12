@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 func Create(filename string, value []byte) error {
@@ -36,6 +37,9 @@ func Read(filename string, max int) ([]byte, error) {
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("secret must be a regular file")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("secret file must not be readable or writable by group or other users (use mode 0600 or 0400)")
 	}
 	value, err := io.ReadAll(io.LimitReader(file, int64(max)+1))
 	if err != nil {

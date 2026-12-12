@@ -24,3 +24,14 @@ func TestDriveMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryNamesAndPortableUnicodeCollisions(t *testing.T) {
+	for _, name := range []string{"model.stl.~fsync-old", "nested/model.stl.~FSYNC-DL"} {
+		if Relative(name) == nil {
+			t.Fatalf("could overwrite a legacy recovery file: %s", name)
+		}
+	}
+	if CollisionKey("e\u0301.zip") != CollisionKey("é.zip") || CollisionKey("Straße.stl") != CollisionKey("STRASSE.stl") {
+		t.Fatal("portable Unicode collision key is inconsistent")
+	}
+}

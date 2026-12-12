@@ -5,10 +5,14 @@ package pathguard
 
 import (
 	"fmt"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"path"
 	"strings"
 	"unicode"
 )
+
+func CollisionKey(value string) string { return cases.Fold().String(norm.NFC.String(value)) }
 
 func Relative(name string) error {
 	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") || path.Clean(name) != name {
@@ -20,6 +24,9 @@ func Relative(name string) error {
 		}
 		if strings.HasPrefix(strings.ToLower(part), ".filebridge3-") {
 			return fmt.Errorf("path uses FileBridge's reserved recovery prefix")
+		}
+		if strings.HasSuffix(strings.ToLower(part), ".~fsync-old") || strings.HasSuffix(strings.ToLower(part), ".~fsync-dl") {
+			return fmt.Errorf("path uses a reserved legacy recovery-file suffix")
 		}
 		for _, r := range part {
 			if unicode.IsControl(r) || strings.ContainsRune(`<>:"|?*`, r) {

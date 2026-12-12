@@ -10,6 +10,23 @@ Use `Authorization: Bearer <management-or-scoped-token>` for every API request. 
 
 Other failures use `ApiError`: `validation` (400, optional field-path map), `revision_conflict` (409), `not_found` (404), `stale_proposal` (409), `needs_login` (409), `unavailable` (503). Show the supplied message; never display raw stacks or guess a successful result after a lost response. Reuse request IDs on retries.
 
+The outer Host gate accepts only the configured canonical HTTPS origin's Host and literal loopback/localhost. Keep that Host through a reverse proxy. After twenty failed bearer attempts from one direct peer in a minute, authentication returns 429 until that minute expires; forwarded addresses are ignored, so proxy users share a bucket. SSE overflow produces a `resync` change without identifiers; refetch all visible authorized state.
+
+## MCP
+
+`/mcp` implements stateless Streamable HTTP through the official Go MCP SDK. Supply a scoped bearer credential on every HTTP request. The management token is refused. A new request receives its current principal; neither SDK sessions nor a token switch preserve earlier authority. Discovery exposes tools only for granted scopes; each call also uses the same engine authorization as REST.
+
+| Scope | Tools |
+| --- | --- |
+| jobs:read | list_jobs, get_job |
+| jobs:propose | preview_job_update |
+| proposals:read | list_pending_proposals, get_preview_actions |
+| jobs:run | apply_job_update, run_job, cancel_run |
+| runs:read | get_run_status, list_runs |
+| accounts:read | list_accounts |
+
+Preview/run inputs include `jobId`, `expectedRevision` and a stable `requestId`. Proposal/run lookups use `id`. Preview overrides are `sourceUrl`, `issueMonth` and `relativeDestination`; existing owner policy and human approval rules still apply. No approval or security-management tool exists. Failures return `isError:true` with a structured `{error:{code,message,fields?}}`; source capabilities and secrets are redacted. Preview work has a two-minute deadline, one active preview per job and two per installation, with at most ten outstanding unexpired proposals per job.
+
 ## Endpoints (relative to /api/v1)
 
 | Method/path | Input | Output |
@@ -51,6 +68,8 @@ Other failures use `ApiError`: `validation` (400, optional field-path map), `rev
 `Issue.blocking` means a proposal-wide refusal: the server refuses approval/apply when any such issue remains. A conflict affecting only specific items removes those items and their subtrees from executable actions; unrelated items can still run. Per-item errors have `blocking:false`, are shown in the preview, and make the final run `failed` with verified successes retained. They never count as unchanged. Roots may include `available:false` and an actionable `reason`; both the UI and server refuse unavailable roots for new or edited jobs. Inbox also includes `recoveries` (possibly absent on an older slice) for conflicts whose files were preserved and require review. A separate recovery action contract will be added with the tested filesystem resolver; do not invent a destructive dismissal or silently discard a backup. Run state filters may contain comma-separated state names (`running,queued`). Web `Account.id` is the site's rule ID. Blank Google client secret preserves the saved value only when the client ID is unchanged. Web maxItems defaults to 4; 0 fetches no items. Non-admin source URLs hide the path as well as query/userinfo because a Drive folder ID may itself grant access.
 
 OAuth callback is `/api/v1/oauth/google/callback`. It validates a single-use expiring state tied to the initiating credential and a ten-minute HttpOnly, Secure, SameSite=Lax browser correlation cookie scoped to that callback path. This cookie authenticates no API request. The callback exchanges the code server-side, verifies Drive access and account identity, stores encrypted tokens, then redirects to `/accounts?connected=google`. Switching Google identity requires disconnecting the existing account first. It does not expose tokens or accept an unbound pasted callback. Disconnect voids pending sign-in states. Token exchange and refresh have a 60-second deadline; valid cached tokens do not rewrite the database per file.
+
+Callback failures redirect to `/accounts?googleError=<static-code>` with no raw provider message. Signed-out tabs show outcome guidance before requiring sign-in; signed-in Accounts also shows the result. Current disconnect removes local tokens and pending sign-ins; remote Google grant revocation is still pending implementation.
 
 ## UI behavior
 

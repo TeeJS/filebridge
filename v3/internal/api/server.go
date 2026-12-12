@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -136,7 +137,9 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
-		return e.RunJob(r.Context(), p, r.PathValue("id"), input)
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		return e.RunJob(ctx, p, r.PathValue("id"), input)
 	})
 	route("GET /api/v1/runs", func(p auth.Principal, r *http.Request) (any, error) {
 		offset, limit := paging(r)
@@ -193,14 +196,20 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	route("POST /api/v1/notifications/test", unavailable("Notification delivery is not configured in this build yet."))
 	secured.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, store.ErrNotFound) })
 	public.Handle("/api/", s.authenticate(secured))
+	public.Handle("/mcp", s.authenticate(s.mcpHandler()))
 	public.HandleFunc("/", s.ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowedHost(r) {
+			writeError(w, auth.ErrForbidden)
+			return
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("Cache-Control", "no-store")
 		defer func() {
-			if recover() != nil {
+			if panicValue := recover(); panicValue != nil {
+				slog.Error("request_panic", "route", r.Pattern, "panic_type", fmt.Sprintf("%T", panicValue))
 				writeError(w, errors.New("request failed"))
 			}
 		}()
@@ -262,7 +271,7 @@ func (s *Server) endpoint(fn handler) http.HandlerFunc {
 		p := r.Context().Value(principalKey{}).(auth.Principal)
 		value, err := fn(p, r)
 		if err != nil {
-			writeError(w, err)
+			writeError(w, err, r.Pattern)
 			return
 		}
 		writeJSON(w, 200, value)
@@ -270,6 +279,10 @@ func (s *Server) endpoint(fn handler) http.HandlerFunc {
 }
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.limited(r.RemoteAddr) {
+			writeJSON(w, 429, map[string]any{"error": map[string]string{"code": "rate_limited", "message": "Too many invalid sign-ins. Wait one minute before retrying."}})
+			return
+		}
 		if r.Method != "GET" && r.Method != "HEAD" {
 			if !s.sameOrigin(r) {
 				writeError(w, auth.ErrForbidden)
@@ -277,6 +290,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			}
 		}
 		if len(r.Header.Get("Authorization")) > 1024 {
+			s.failed(r.RemoteAddr)
 			writeError(w, auth.ErrUnauthorized)
 			return
 		}
@@ -302,7 +316,7 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 		return false
 	}
 	expected := s.Engine.Options.PublicURL
-	if expected == "" {
+	if expected == "" || loopbackHost(r.Host) {
 		scheme := "http"
 		if r.TLS != nil {
 			scheme = "https"
@@ -311,6 +325,40 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	}
 	canonical, err := url.Parse(expected)
 	return err == nil && strings.EqualFold(u.Scheme, canonical.Scheme) && strings.EqualFold(u.Host, canonical.Host)
+}
+func loopbackHost(authority string) bool {
+	host := authority
+	if parsed, _, err := net.SplitHostPort(authority); err == nil {
+		host = parsed
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+func (s *Server) allowedHost(r *http.Request) bool {
+	if loopbackHost(r.Host) {
+		return true
+	}
+	if s.Engine.Options.PublicURL == "" {
+		return false
+	}
+	canonical, err := url.Parse(s.Engine.Options.PublicURL)
+	return err == nil && strings.EqualFold(r.Host, canonical.Host)
+}
+func remoteHost(remote string) string {
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		return host
+	}
+	return remote
+}
+func (s *Server) limited(remote string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.failures[remoteHost(remote)]
+	return entry.Count >= 20 && time.Since(entry.Start) < time.Minute
 }
 func (s *Server) failed(remote string) bool {
 	s.mu.Lock()
@@ -338,17 +386,27 @@ func (s *Server) failed(remote string) bool {
 }
 func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("error") != "" {
-		writeError(w, invalid("Google sign-in was cancelled or declined. Start a new request in Accounts."))
+		http.Redirect(w, r, "/accounts?googleError=cancelled", http.StatusSeeOther)
 		return
 	}
 	cookie, err := r.Cookie(oauthCookie)
 	if err != nil {
-		writeError(w, invalid("Return in the browser that started Google sign-in."))
+		http.Redirect(w, r, "/accounts?googleError=browser_mismatch", http.StatusSeeOther)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Path: callbackPath, Value: "", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	if err = s.Engine.CompleteGoogle(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"), cookie.Value); err != nil {
-		writeError(w, err)
+		code := "failed"
+		var service *engine.Error
+		if errors.As(err, &service) {
+			if service.Code == "needs_login" {
+				code = "access_missing"
+			}
+			if service.Code == "oauth_account_changed" {
+				code = "account_changed"
+			}
+		}
+		http.Redirect(w, r, "/accounts?googleError="+code, http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/accounts?connected=google", http.StatusSeeOther)
@@ -427,6 +485,10 @@ func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := fs.Stat(s.UI, name)
 	if err != nil || info.IsDir() {
+		if path.Ext(name) != "" {
+			writeError(w, store.ErrNotFound)
+			return
+		}
 		name = "index.html"
 	}
 	if strings.Contains(name, "assets/") {
@@ -439,7 +501,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(value)
 }
-func writeError(w http.ResponseWriter, err error) {
+func writeError(w http.ResponseWriter, err error, route ...string) {
 	status, code, message := 500, "internal", "The request could not be completed. Check the engine status and retry."
 	var fields map[string]string
 	var service *engine.Error
@@ -472,6 +534,9 @@ func writeError(w http.ResponseWriter, err error) {
 	value.Error.Code = code
 	value.Error.Message = message
 	value.Error.Fields = fields
+	if status >= 500 && len(route) > 0 {
+		slog.Error("request_failed", "route", route[0], "status", status, "code", code, "error_type", fmt.Sprintf("%T", err))
+	}
 	writeJSON(w, status, value)
 }
 func statusFor(code string) int {

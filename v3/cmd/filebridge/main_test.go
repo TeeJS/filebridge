@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,5 +44,19 @@ func TestParseSeparatesStateAndKeyAndRefusesLegacy(t *testing.T) {
 	}
 	if _, err := parse("serve", []string{"--data-dir", state, "--key-file", filepath.Join(base, "key"), "--time-zone", "Local"}); err == nil {
 		t.Fatal("machine-dependent timezone accepted")
+	}
+}
+
+func TestDeploymentRootsJSONIsStrictAndPortable(t *testing.T) {
+	path := t.TempDir()
+	raw, _ := json.Marshal([]map[string]string{{"id": "pilot", "label": "Pilot models", "path": path}})
+	roots, err := configuredRoots(nil, string(raw))
+	if err != nil || len(roots) != 1 || roots[0].Path != path {
+		t.Fatalf("roots JSON: %+v %v", roots, err)
+	}
+	for _, bad := range []string{`[{"id":"../escape","path":"/tmp"}]`, `[{"id":"pilot","path":"relative"}]`, `[{"id":"pilot","path":"/tmp","available":true}]`} {
+		if _, err = configuredRoots(nil, bad); err == nil {
+			t.Fatalf("unsafe roots JSON accepted: %s", bad)
+		}
 	}
 }

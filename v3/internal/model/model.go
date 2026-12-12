@@ -18,6 +18,16 @@ import (
 
 const Version = "3.0.0-dev"
 
+var rootIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+
+func ValidRootID(value string) bool { return rootIDPattern.MatchString(value) }
+func LoadTimeZone(value string) (*time.Location, error) {
+	if value == "" || value == "Local" || len(value) > 100 {
+		return nil, errors.New("choose an explicit IANA time zone")
+	}
+	return time.LoadLocation(value)
+}
+
 type Page[T any] struct {
 	Items  []T `json:"items"`
 	Total  int `json:"total"`
@@ -349,7 +359,7 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	if u != nil && !HostAllowed(u.Hostname(), j.AllowedHosts) {
 		fields["sourceUrl"] = "The source hostname is outside this job's allowed hosts."
 	}
-	if _, err := time.LoadLocation(j.Schedule.TimeZone); err != nil {
+	if _, err := LoadTimeZone(j.Schedule.TimeZone); err != nil {
 		fields["schedule.timeZone"] = "Choose an IANA time zone, such as America/Denver."
 	}
 	if j.Schedule.MissedPolicy != "once" && j.Schedule.MissedPolicy != "skip" {
@@ -415,7 +425,7 @@ func Cron(schedule Schedule) (cron.Schedule, error) {
 	if strings.ContainsAny(schedule.Cron, "@=\r\n") {
 		return nil, errors.New("use five cron fields and the separate time zone")
 	}
-	zone, err := time.LoadLocation(schedule.TimeZone)
+	zone, err := LoadTimeZone(schedule.TimeZone)
 	if err != nil {
 		return nil, err
 	}

@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,6 +40,7 @@ func env(name, fallback string) string {
 
 type options struct {
 	data, key, admin, listen, public, zone string
+	rootsJSON                              string
 	roots                                  rootFlags
 }
 
@@ -52,6 +55,7 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&value.public, "public-url", env("FILEBRIDGE_PUBLIC_URL", ""), "Canonical HTTPS URL through the reverse proxy")
 	flags.StringVar(&value.zone, "time-zone", env("FILEBRIDGE_TIME_ZONE", "America/Denver"), "IANA time zone")
 	flags.Var(&value.roots, "root", "Configured existing destination: id=absolute-path (repeatable)")
+	flags.StringVar(&value.rootsJSON, "roots-json", env("FILEBRIDGE_ROOTS_JSON", ""), "Deployment roots as a JSON array of id/label/path objects")
 	if err := flags.Parse(args); err != nil {
 		return value, err
 	}
@@ -89,10 +93,7 @@ func parse(command string, args []string) (options, error) {
 			return value, errors.New("legacy installation data found; initialization and serve are refused")
 		}
 	}
-	if value.zone == "Local" {
-		return value, errors.New("choose an explicit IANA time zone")
-	}
-	if _, err := time.LoadLocation(value.zone); err != nil {
+	if _, err := model.LoadTimeZone(value.zone); err != nil {
 		return value, errors.New("invalid IANA time zone")
 	}
 	if value.public != "" {
@@ -108,14 +109,44 @@ func inside(parent, child string) bool {
 	relative, err := filepath.Rel(parent, child)
 	return err == nil && (relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))))
 }
-func configuredRoots(values rootFlags) ([]model.Root, error) {
+func configuredRoots(values rootFlags, rawJSON string) ([]model.Root, error) {
 	out := []model.Root{}
+	if rawJSON != "" {
+		if len(rawJSON) > 64<<10 {
+			return nil, errors.New("roots JSON exceeds 64 KiB")
+		}
+		var configured []struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+			Path  string `json:"path"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(rawJSON))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&configured); err != nil {
+			return nil, errors.New("roots JSON must contain id/label/path objects")
+		}
+		var extra any
+		if err := decoder.Decode(&extra); err != io.EOF {
+			return nil, errors.New("send one roots JSON array")
+		}
+		for _, root := range configured {
+			out = append(out, model.Root{ID: root.ID, Label: root.Label, Path: root.Path})
+		}
+	}
 	for _, value := range values {
 		parts := strings.SplitN(value, "=", 2)
 		if len(parts) != 2 || parts[0] == "" || parts[1] == "" || !filepath.IsAbs(parts[1]) {
 			return nil, errors.New("use --root id=absolute-path for each existing destination")
 		}
 		out = append(out, model.Root{ID: parts[0], Label: parts[0], Path: parts[1]})
+	}
+	if len(out) > 128 {
+		return nil, errors.New("configure at most 128 destination roots")
+	}
+	for _, root := range out {
+		if !model.ValidRootID(root.ID) || !filepath.IsAbs(root.Path) {
+			return nil, errors.New("each root needs a valid lower-case ID and an absolute path")
+		}
 	}
 	return out, nil
 }
@@ -162,7 +193,7 @@ func serve(ctx context.Context, value options) error {
 	if len(token) < 32 {
 		return errors.New("management token must contain at least 32 characters")
 	}
-	roots, err := configuredRoots(value.roots)
+	roots, err := configuredRoots(value.roots, value.rootsJSON)
 	if err != nil {
 		return err
 	}
@@ -183,6 +214,9 @@ func serve(ctx context.Context, value options) error {
 		key[i] = 0
 	}
 	e, err := engine.New(ctx, state, engine.Options{ManagementToken: token, DataDirectory: value.data, TimeZone: value.zone, PublicURL: value.public, Roots: roots, SecretFiles: []string{value.key, value.admin}})
+	for i := range tokenBytes {
+		tokenBytes[i] = 0
+	}
 	if err != nil {
 		return err
 	}
