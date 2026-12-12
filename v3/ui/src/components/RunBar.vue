@@ -63,6 +63,7 @@ async function cancel(): Promise<void> {
     <RouterLink
       class="name"
       :to="{ name: 'run', params: { id: run.id } }"
+      :title="run.jobName"
     >{{ run.jobName }}</RouterLink>
     <span
       class="what"

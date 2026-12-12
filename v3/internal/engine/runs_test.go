@@ -274,6 +274,78 @@ func TestCancellationInterruptsStreamingAndCleansPartial(t *testing.T) {
 		}
 	}
 }
+
+type progressSource struct {
+	*fakeSource
+	second  drive.File
+	blocked chan struct{}
+}
+
+func (s *progressSource) Children(context.Context, string, string) ([]drive.File, error) {
+	return []drive.File{s.file, s.second}, nil
+}
+
+func (s *progressSource) Open(ctx context.Context, file drive.File) (io.ReadCloser, error) {
+	if file.ID != s.second.ID {
+		return s.fakeSource.Open(ctx, file)
+	}
+	close(s.blocked)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestProgressNamesCurrentFileBeforeSourceOpensAndCountsOnlyPublishedBytes(t *testing.T) {
+	e, p, job, first := setupRun(t, true)
+	source := &progressSource{
+		fakeSource: first,
+		second:     drive.File{ID: "two", Name: "next.stl", MIME: "application/octet-stream", Size: "3"},
+		blocked:    make(chan struct{}),
+	}
+	e.Options.DriveSource = source
+	ctx := context.Background()
+	run, err := e.RunJob(ctx, p, job.ID, RunRequest{ExpectedRevision: job.Revision, RequestID: "current-file-progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-source.blocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second source did not open")
+	}
+	active, err := e.GetRun(ctx, p, run.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := active.Progress
+	if active.State != "running" || progress == nil || progress.RelativePath != "models/next.stl" || progress.Phase != "downloading" {
+		t.Fatalf("current file was not announced before the blocked open: %+v", active)
+	}
+	if progress.FilesDone != 1 || progress.BytesDone != 3 || progress.FilesTotal == nil || *progress.FilesTotal != 2 || progress.BytesTotal == nil || *progress.BytesTotal != 6 {
+		t.Fatalf("unpublished bytes changed progress: %+v", progress)
+	}
+	if active.Files != 1 || active.Bytes != 3 || len(active.Outcomes.Items) != 1 || active.Outcomes.Items[0].RelativePath != "models/model.stl" {
+		t.Fatalf("unfinished file appeared as completed: %+v", active)
+	}
+	root, _, _ := e.Root("pilot")
+	if _, err = root.Stat("models/next.stl"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("blocked source published a destination: %v", err)
+	}
+	if _, err = e.CancelRun(ctx, p, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	finished := waitRun(t, e, p, run.ID)
+	if finished.State != "cancelled" || finished.Files != 1 || finished.Bytes != 3 || len(finished.Outcomes.Items) != 1 {
+		t.Fatalf("cancellation changed verified results: %+v", finished)
+	}
+	value, err := root.ReadFile("models/model.stl")
+	if err != nil || string(value) != first.content {
+		t.Fatalf("cancellation lost the completed file: %q %v", value, err)
+	}
+}
+
 func TestStartupReconcilesCommittedFileWithoutReDownload(t *testing.T) {
 	e, p, job, source := setupRun(t, true)
 	ctx := context.Background()

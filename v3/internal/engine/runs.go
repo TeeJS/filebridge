@@ -554,7 +554,22 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 			if current.CancelRequested {
 				return context.Canceled
 			}
-			return e.dispatchAllowed(ctx, tx, current)
+			if err = e.dispatchAllowed(ctx, tx, current); err != nil {
+				return err
+			}
+			// Announce the next file before opening its source. Counters still
+			// describe only verified, published files recorded by recordOutcome.
+			if current.View.Progress != nil {
+				current.View.Progress.RelativePath = copy.RelativePath
+			}
+			next, err := store.Encode("run", id, current)
+			if err != nil {
+				return err
+			}
+			next.JobID = latest.JobID
+			next.State = latest.State
+			_, err = tx.Put(ctx, next, latest.Version)
+			return err
 		}); err != nil {
 			if errors.Is(err, context.Canceled) {
 				cancel()
@@ -569,6 +584,7 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 			e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "failed", Message: safeMessage(err)})
 			break
 		}
+		e.Events.Publish(events.Change{Kind: "run", ID: id, JobID: run.View.JobID})
 		body, openErr := source.Open(ctx, copy.File)
 		var result transfer.Result
 		if openErr == nil {

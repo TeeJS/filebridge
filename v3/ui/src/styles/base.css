@@ -161,7 +161,7 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
   display: flex; align-items: center; gap: 1.25rem; margin: 0 0.75rem 0.75rem; padding: 0.8rem 1.1rem;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
 }
-.runbar .name { flex: none; }
+.runbar .name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .runbar .what { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 22rem; }
 .runbar .amount { color: var(--muted); white-space: nowrap; }
 .meter { flex: 1; min-width: 4rem; height: 0.6rem; background: var(--surface2); border-radius: 999px; overflow: hidden; }

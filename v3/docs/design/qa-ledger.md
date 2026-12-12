@@ -54,3 +54,21 @@ Checked the rebuilt Settings panel in IAB on 2026-12-12 using the existing dispo
 The private literal address was refused without saving. An initial generic validation message referred to fields the view did not highlight; it was replaced and rechecked as direct public-HTTPS guidance. Saving a disposable localhost address cleared the input and displayed only the saved-address status, enabled Test and exposed Disable. Test returned a fixed delivery error because the public-address client refuses localhost before connecting. Disable returned to the empty state; a later sign-in confirmed no address remained saved and Test was disabled. No public webhook or provider was contacted, and no job action occurred.
 
 Reload cleared authentication and the QA engine was stopped. Actual receiver acceptance, retry deduplication, replacement/disable serialization and queue limits are covered by injected-transport Go fixtures; this UI check does not claim delivery to a real service.
+
+## Approval, active progress and cancellation
+
+Checked Jobs, Inbox, run detail and History in IAB on 2026-12-12 at 1280×720 and a measured 390×844 viewport. Compared the Jobs reference and the latest desktop/mobile screenshots at native size with view_image. The runner created a new unique ignored state/destination for each pass, explicitly labelled `QA fixture · approval and cancellation` and `Disposable fixture only`. An injected source supplied three files without OAuth or network calls; the first completed and the second waited for Cancel. The fixture has no Google account, so its separate `Sign-in required` job status is expected.
+
+| Point | Observed result |
+| --- | --- |
+| Shell and typography | The dark 270px desktop rail, folder mark, blue selected Jobs row and large heading retain the reference hierarchy. Five compact icon tabs fit the measured 390px viewport. |
+| Approval attention | One pending proposal produces the amber Jobs banner and Inbox count. Review exposes exact source/destination, expiry, three file actions, zero replacements/deletions and adjacent Approve and run / Reject controls. |
+| Live state | Approve and run opens the real running detail. Jobs clears the resolved approval attention and pins a RunBar showing one verified file, 1.6 KB of 4.0 MB and the second file currently downloading. |
+| Progress correction | The first pass exposed the previous completed filename during the next download. The engine now commits the current path in its existing authority check before source.Open; published-file/byte counters remain unchanged until verification and publication. A blocked-source Go regression verifies this and cancellation retention. |
+| Responsive correction | The first pass exposed an overhanging RunBar job name. The title now shrinks and ellipsizes with a full-name tooltip. At 390px, document scrollWidth is 390; the card spans x=12–378 and the title x=30.59–359.41, inside its padding. Current path is also ellipsized with a full tooltip; counts and Cancel stay readable. |
+| Cancellation and history | Cancel removes the active bar. History and detail report Cancelled, exactly one downloaded 1.6 KB file and the kept-verified-files explanation. The unfinished second file and unattempted third file never appear as completed. |
+| Authentication and cleanup | Reload returns to token sign-in. Temporary viewport overrides were reset, both QA tabs closed and each fixture server stopped. |
+
+Above-the-fold copy differs from the reference only through actual fixture name, storage label, manual schedule, absent Google account and current approval/run state. No illustrative subscriptions, fake progress, new product claim or extra navigation was inserted. Existing copy-only footer and primary action labels are retained. The existing Windows directory-flush warning remains visible in cancelled detail; it accurately describes the local filesystem durability limitation.
+
+This slice was faithfully verified against the accepted visual direction with no remaining material visual mismatch in the checked states. UI lint/typecheck/build and full engine/API race suites pass. Real Google/Patreon authentication/downloads and deployed filesystem/container behavior remain separate release gates; this fixture establishes UI workflow and current-file semantics only.
