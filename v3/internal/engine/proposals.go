@@ -27,6 +27,7 @@ type proposalRecord struct {
 	ActorID, InputHash string
 	RunDate            time.Time
 	Scheduled          bool
+	RuleID, RuleHash   string
 	// PlanFiles and PlanErrors are the plan's copy and error counts.
 	PlanFiles, PlanErrors int
 	// PlanDropped is set once the plan was removed because it can no longer be applied.
@@ -133,30 +134,40 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	if zone, err := time.LoadLocation(draft.Schedule.TimeZone); err == nil {
 		runDate = now.In(zone)
 	}
-	if draft.Provider != "drive" {
-		return model.Proposal{}, fail("unavailable", "The browser provider is not available in this build yet.")
+	var planned drive.Plan
+	var web *webPlan
+	if draft.Provider == "drive" {
+		folderID, parseErr := model.DriveFolderID(draft.SourceURL)
+		if parseErr != nil {
+			return model.Proposal{}, parseErr
+		}
+		sourceURL, _ := url.Parse(draft.SourceURL)
+		planned, err = drive.PlanDrive(ctx, e.driveSource(), root, draft, folderID, sourceURL.Query().Get("resourcekey"), runDate)
+	} else {
+		planned, web, err = e.previewWeb(ctx, jobID, draft, runDate)
 	}
-	folderID, err := model.DriveFolderID(draft.SourceURL)
-	if err != nil {
-		return model.Proposal{}, err
-	}
-	sourceURL, _ := url.Parse(draft.SourceURL)
-	planned, err := drive.PlanDrive(ctx, e.driveSource(), root, draft, folderID, sourceURL.Query().Get("resourcekey"), runDate)
 	if err != nil {
 		return model.Proposal{}, err
 	}
 	id := model.ID()
-	preview := model.Preview{ID: id, JobID: jobID, Revision: job.View.Revision, CreatedAt: now, Counts: planned.Counts(), Actions: page(planned.Actions, 0, 50), Issues: planned.Issues()}
+	counts := planned.Counts()
+	if web != nil && len(web.Items) > 0 {
+		counts.Files, counts.Bytes = nil, nil
+	}
+	preview := model.Preview{ID: id, JobID: jobID, Revision: job.View.Revision, CreatedAt: now, Counts: counts, Actions: page(planned.Actions, 0, 50), Issues: planned.Issues()}
 	view := model.Proposal{ID: id, JobID: jobID, ExpectedRevision: job.View.Revision, Proposer: p.Name, CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), Status: "pending", SourceURL: draft.SourceURL, PreviousSourceURL: job.View.SourceURL, IssueMonth: draft.IssueMonth, ResolvedDestination: planned.Destination, RequestID: input.RequestID, Preview: preview}
 	if p.Role == "system" {
 		view.ExpiresAt = now.Add(7 * 24 * time.Hour)
 	}
 	saved := proposalRecord{View: view, Job: draft, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate, Scheduled: p.Role == "system", PlanFiles: len(planned.Copies), PlanErrors: len(planned.Errors), Overrides: !sameDraft(draft, job.View.JobDraft)}
+	if web != nil {
+		saved.RuleID, saved.RuleHash = web.Rule.ID, web.RuleHash
+	}
 	record, err := store.Encode("proposal", view.ID, saved)
 	if err != nil {
 		return model.Proposal{}, err
 	}
-	stored, err := planRecord(view.ID, jobID, planned)
+	stored, err := planRecord(view.ID, jobID, planned, web)
 	if err != nil {
 		return model.Proposal{}, err
 	}
@@ -186,6 +197,9 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 			if err = e.scheduleAllowedTx(ctx, tx, jobID, input.ExpectedRevision, true); err != nil {
 				return err
 			}
+		}
+		if err = ruleCurrent(ctx, tx, saved.RuleID, saved.RuleHash); err != nil {
+			return err
 		}
 		// A retried request must get its original answer, not a "too many" refusal.
 		if _, err = tx.ByRequest(ctx, "proposal", key); err == nil {
@@ -375,5 +389,5 @@ func proposalCurrent(ctx context.Context, tx *store.Tx, saved proposalRecord) er
 	if r.State == "deleted" || job.View.Revision != saved.View.ExpectedRevision {
 		return fail("stale_proposal", "The job changed after this preview; create a new one.")
 	}
-	return nil
+	return ruleCurrent(ctx, tx, saved.RuleID, saved.RuleHash)
 }

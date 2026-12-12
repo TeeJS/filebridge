@@ -23,20 +23,28 @@ const expiredPreview = "The preview expired; create a new one."
 type recordGetter interface {
 	Get(context.Context, string, string) (store.Record, error)
 }
+type executionPlan struct {
+	drive.Plan
+	Web *webPlan `json:"web,omitempty"`
+}
 
-func planRecord(id, jobID string, plan drive.Plan) (store.Record, error) {
-	r, err := store.Encode(planKind, id, plan)
+func planRecord(id, jobID string, plan drive.Plan, web ...*webPlan) (store.Record, error) {
+	value := executionPlan{Plan: plan}
+	if len(web) > 0 {
+		value.Web = web[0]
+	}
+	r, err := store.Encode(planKind, id, value)
 	r.JobID = jobID
 	r.State = "stored"
 	return r, err
 }
 
-func loadPlan(ctx context.Context, from recordGetter, id string) (drive.Plan, error) {
+func loadPlan(ctx context.Context, from recordGetter, id string) (executionPlan, error) {
 	r, err := from.Get(ctx, planKind, id)
 	if err != nil {
-		return drive.Plan{}, err
+		return executionPlan{}, err
 	}
-	return store.Decode[drive.Plan](r)
+	return store.Decode[executionPlan](r)
 }
 
 // dropPlan removes a plan that can no longer be applied. A missing plan is not an error.

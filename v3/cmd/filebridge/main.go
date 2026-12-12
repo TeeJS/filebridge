@@ -20,6 +20,7 @@ import (
 
 	"github.com/TeeJS/filebridge/v3/internal/api"
 	"github.com/TeeJS/filebridge/v3/internal/auth"
+	"github.com/TeeJS/filebridge/v3/internal/browserworker"
 	"github.com/TeeJS/filebridge/v3/internal/engine"
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/secrets"
@@ -41,6 +42,7 @@ func env(name, fallback string) string {
 type options struct {
 	data, key, admin, listen, public, zone string
 	rootsJSON                              string
+	workerURL, workerToken, workerSpool    string
 	roots                                  rootFlags
 }
 
@@ -56,6 +58,9 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&value.zone, "time-zone", env("FILEBRIDGE_TIME_ZONE", "America/Denver"), "IANA time zone")
 	flags.Var(&value.roots, "root", "Configured existing destination: id=absolute-path (repeatable)")
 	flags.StringVar(&value.rootsJSON, "roots-json", env("FILEBRIDGE_ROOTS_JSON", ""), "Deployment roots as a JSON array of id/label/path objects")
+	flags.StringVar(&value.workerURL, "worker-url", env("FILEBRIDGE_WORKER_URL", ""), "Private browser worker origin")
+	flags.StringVar(&value.workerToken, "worker-token-file", env("FILEBRIDGE_WORKER_TOKEN_FILE", ""), "Private worker bearer file")
+	flags.StringVar(&value.workerSpool, "worker-spool", env("FILEBRIDGE_WORKER_SPOOL", ""), "Existing read-only worker spool mount")
 	if err := flags.Parse(args); err != nil {
 		return value, err
 	}
@@ -213,7 +218,37 @@ func serve(ctx context.Context, value options) error {
 	for i := range key {
 		key[i] = 0
 	}
-	e, err := engine.New(ctx, state, engine.Options{ManagementToken: token, DataDirectory: value.data, TimeZone: value.zone, PublicURL: value.public, Roots: roots, SecretFiles: []string{value.key, value.admin}})
+	var worker *browserworker.Client
+	if value.workerURL != "" || value.workerToken != "" || value.workerSpool != "" {
+		if value.workerURL == "" || value.workerToken == "" || value.workerSpool == "" {
+			return errors.New("worker URL, token file and spool must be configured together")
+		}
+		value.workerToken, err = filepath.Abs(value.workerToken)
+		if err != nil {
+			return err
+		}
+		value.workerSpool, err = filepath.Abs(value.workerSpool)
+		if err != nil {
+			return err
+		}
+		workerToken, err := secrets.Read(value.workerToken, 512)
+		if err != nil {
+			return errors.New("the private worker token file could not be read")
+		}
+		worker, err = browserworker.New(browserworker.Options{BaseURL: value.workerURL, Token: strings.TrimSpace(string(workerToken)), SpoolDir: value.workerSpool})
+		for i := range workerToken {
+			workerToken[i] = 0
+		}
+		if err != nil {
+			return errors.New("the private worker origin/token/spool configuration is invalid")
+		}
+		defer worker.Close()
+	}
+	secretFiles := []string{value.key, value.admin}
+	if value.workerToken != "" {
+		secretFiles = append(secretFiles, value.workerToken)
+	}
+	e, err := engine.New(ctx, state, engine.Options{ManagementToken: token, DataDirectory: value.data, TimeZone: value.zone, PublicURL: value.public, Roots: roots, SecretFiles: secretFiles, Worker: worker, WorkerSpool: value.workerSpool})
 	for i := range tokenBytes {
 		tokenBytes[i] = 0
 	}

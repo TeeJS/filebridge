@@ -389,6 +389,10 @@ func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Accoun
 	if err := e.requireList(ctx, p, "accounts:read", ""); err != nil {
 		return nil, err
 	}
+	allowed, err := e.permittedSources(ctx, p, "accounts:read")
+	if err != nil {
+		return nil, err
+	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "account", Limit: 10000})
 	if err != nil {
 		return nil, err
@@ -396,6 +400,9 @@ func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Accoun
 	out := []model.Account{}
 	hasGoogle := false
 	for _, r := range rows.Items {
+		if p.Role != "admin" && !allowed[r.ID] {
+			continue
+		}
 		var view model.Account
 		if r.ID == "google" {
 			value, err := store.Decode[googleAccount](r)
@@ -413,7 +420,7 @@ func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Accoun
 		}
 		out = append(out, view)
 	}
-	if !hasGoogle {
+	if !hasGoogle && (p.Role == "admin" || allowed["google"]) {
 		out = append(out, model.Account{ID: "google", Provider: "drive", Label: "Google Drive", State: "disconnected"})
 	}
 	return out, nil

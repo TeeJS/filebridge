@@ -27,6 +27,8 @@ type runRecord struct {
 	DestinationRootID      string
 	PlanErrors, FilesTotal int
 	BytesTotal             *int64
+	UnknownTotals          bool
+	RuleID, RuleHash       string
 }
 
 // maxConsecutiveFailures stops a run whose files keep failing, for example on a full disk.
@@ -164,6 +166,7 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		}
 		result = model.Run{ID: model.ID(), JobID: jobID, JobName: job.View.Name, Revision: job.View.Revision, State: "queued", Trigger: trigger, ProposalID: id, CreatedAt: time.Now().UTC(), Warnings: []string{}}
 		run := runRecord{View: result, Principal: runPrincipal, AuthorizationExpiresAt: saved.View.ExpiresAt, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
+		run.RuleID, run.RuleHash, run.UnknownTotals = saved.RuleID, saved.RuleHash, saved.View.Preview.Counts.Files == nil
 		if maxQueueAge := time.Now().Add(30 * time.Minute); run.AuthorizationExpiresAt.After(maxQueueAge) {
 			run.AuthorizationExpiresAt = maxQueueAge
 		}
@@ -483,7 +486,10 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 		run.View.State = "running"
 		run.View.StartedAt = &now
 		total := run.FilesTotal
-		run.View.Progress = &model.Progress{Phase: "downloading", FilesTotal: &total, BytesTotal: run.BytesTotal}
+		run.View.Progress = &model.Progress{Phase: "downloading", BytesTotal: run.BytesTotal}
+		if !run.UnknownTotals {
+			run.View.Progress.FilesTotal = &total
+		}
 		next, err := store.Encode("run", id, run)
 		if err != nil {
 			return err
@@ -517,6 +523,9 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 	_, writer, err := e.Root(run.DestinationRootID)
 	if err != nil {
 		return e.finish(closing, id, "failed", safeMessage(err)) != nil
+	}
+	if plan.Web != nil {
+		return e.executeWeb(ctx, parent, run, *plan.Web, writer)
 	}
 	failures := run.PlanErrors
 	consecutive := 0
@@ -643,7 +652,7 @@ func (e *Engine) dispatchAllowed(ctx context.Context, tx *store.Tx, run runRecor
 	if run.View.State == "queued" && !time.Now().Before(run.AuthorizationExpiresAt) {
 		return fail("stale_proposal", "The queued preview authorization expired.")
 	}
-	return nil
+	return ruleCurrent(ctx, tx, run.RuleID, run.RuleHash)
 }
 
 // recordOutcome stores one file's result and adjusts the run's counters by the

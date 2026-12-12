@@ -1,0 +1,389 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/TeeJS/filebridge/v3/internal/auth"
+	"github.com/TeeJS/filebridge/v3/internal/browserworker"
+	"github.com/TeeJS/filebridge/v3/internal/drive"
+	"github.com/TeeJS/filebridge/v3/internal/events"
+	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/pathguard"
+	"github.com/TeeJS/filebridge/v3/internal/store"
+)
+
+type ruleRecord struct {
+	View       model.SiteRule
+	Definition browserworker.Rule
+	Hash       string
+}
+type webItem struct {
+	ID, Name, Collection, Folder, IssueDate string
+}
+type webPlan struct {
+	Rule                                  browserworker.Rule
+	RuleHash, Scope, Destination, Profile string
+	Draft                                 model.JobDraft
+	RunDate, IssueDate                    string
+	Items                                 []webItem
+}
+type webSeen struct {
+	ItemID, IssuePeriod, RuleHash string
+	RunID                         string
+	Files                         []model.FileOutcome
+	CompletedAt                   time.Time
+}
+
+var ruleID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,39}$`)
+
+func (e *Engine) workerHealth(ctx context.Context) (browserworker.Health, error) {
+	if e.Options.Worker == nil {
+		return browserworker.Health{}, fail("unavailable", "Configure the private browser worker and its spool before using web jobs.")
+	}
+	e.workerMu.Lock()
+	defer e.workerMu.Unlock()
+	if time.Now().Before(e.workerHealthUntil) {
+		return e.workerHealthValue, e.workerHealthError
+	}
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	e.workerHealthValue, e.workerHealthError = e.Options.Worker.Health(bounded)
+	e.workerHealthUntil = time.Now().Add(5 * time.Second)
+	if ctx.Err() != nil {
+		e.workerHealthUntil = time.Time{}
+	}
+	return e.workerHealthValue, e.workerHealthError
+}
+func (e *Engine) SaveRule(ctx context.Context, p auth.Principal, id string, definition json.RawMessage) (model.SiteRule, error) {
+	if err := e.admin(ctx, p); err != nil {
+		return model.SiteRule{}, err
+	}
+	if !ruleID.MatchString(id) || id == "google" {
+		return model.SiteRule{}, validation(map[string]string{"definition.id": "Use a unique lower-case site rule ID of 2 to 40 characters."})
+	}
+	var rule browserworker.Rule
+	decoder := json.NewDecoder(bytes.NewReader(definition))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&rule) != nil || decoder.Decode(new(any)) != io.EOF || rule.ID != id {
+		return model.SiteRule{}, validation(map[string]string{"definition": "Use one documented declarative rule object with the matching ID."})
+	}
+	if e.Options.Worker == nil {
+		return model.SiteRule{}, fail("unavailable", "The browser worker is not configured.")
+	}
+	checked, err := e.Options.Worker.ValidateRule(ctx, rule)
+	if err != nil {
+		return model.SiteRule{}, workerFailure(err)
+	}
+	if !checked.Valid {
+		fields := map[string]string{}
+		for _, issue := range checked.Issues {
+			fields["definition."+issue.Path] = "The browser worker rejected this rule field."
+		}
+		return model.SiteRule{}, validation(fields)
+	}
+	view := model.SiteRule{ID: id, Name: rule.Name, Hosts: uniqueHosts(rule.Hosts, rule.Auth.Hosts, rule.DownloadHosts), Valid: true}
+	err = e.State.Update(ctx, func(tx *store.Tx) error {
+		current, err := e.Auth.RevalidateTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if current.Role != "admin" {
+			return auth.ErrForbidden
+		}
+		old, err := tx.Get(ctx, "rule", id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		next, err := store.Encode("rule", id, ruleRecord{View: view, Definition: rule, Hash: inputHash(rule)})
+		if err != nil {
+			return err
+		}
+		next.State = "valid"
+		if _, err = tx.Put(ctx, next, old.Version); err != nil {
+			return err
+		}
+		if _, err = tx.Get(ctx, "account", id); errors.Is(err, store.ErrNotFound) {
+			account, err := store.Encode("account", id, struct{ View model.Account }{model.Account{ID: id, Provider: "web", Label: rule.Name, State: "disconnected"}})
+			if err != nil {
+				return err
+			}
+			account.State = "disconnected"
+			_, err = tx.Put(ctx, account, 0)
+			return err
+		}
+		return err
+	})
+	if err == nil {
+		e.Events.Publish(events.Change{Kind: "settings"})
+	}
+	return view, err
+}
+func (e *Engine) webRule(ctx context.Context, id string) (ruleRecord, error) {
+	row, err := e.State.Get(ctx, "rule", id)
+	if err != nil {
+		return ruleRecord{}, err
+	}
+	value, err := store.Decode[ruleRecord](row)
+	if err != nil {
+		return value, err
+	}
+	if row.State != "valid" || !value.View.Valid || value.Hash == "" || value.Hash != inputHash(value.Definition) {
+		return value, fail("unavailable", "The site rule is invalid; review it in Settings.")
+	}
+	return value, nil
+}
+func ruleCurrent(ctx context.Context, tx *store.Tx, id, hash string) error {
+	if id == "" {
+		return nil
+	}
+	row, err := tx.Get(ctx, "rule", id)
+	if err != nil {
+		return err
+	}
+	value, err := store.Decode[ruleRecord](row)
+	if err != nil {
+		return err
+	}
+	if row.State != "valid" || value.Hash != hash || value.Hash != inputHash(value.Definition) {
+		return fail("stale_proposal", "The site rule changed; create a fresh preview.")
+	}
+	return nil
+}
+func uniqueHosts(groups ...[]string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, group := range groups {
+		for _, host := range group {
+			host = strings.ToLower(host)
+			if !seen[host] {
+				out = append(out, host)
+				seen[host] = true
+			}
+		}
+	}
+	return out
+}
+func permittedHosts(rule browserworker.Rule, draft model.JobDraft) browserworker.AllowedHosts {
+	filter := func(hosts []string) []string {
+		out := []string{}
+		for _, host := range uniqueHosts(hosts) {
+			if model.HostAllowed(host, draft.AllowedHosts) {
+				out = append(out, host)
+			}
+		}
+		return out
+	}
+	return browserworker.AllowedHosts{Navigate: filter(uniqueHosts(rule.Hosts, rule.Auth.Hosts)), Download: filter(rule.DownloadHosts)}
+}
+func webScope(jobID string, draft model.JobDraft, rule browserworker.Rule) string {
+	// Retain old ledgers. Only an owner change to source/path/filter/explicit
+	// period creates a distinct context; fixing a selector preserves seen items.
+	siteName := ""
+	if strings.Contains(rule.PathPattern, "{site}") {
+		siteName = rule.Name
+	}
+	return model.RequestKey(jobID, inputHash(struct {
+		Source, Root, Path, Period, Rule, Pattern, SiteName string
+		Include, Exclude                                    []string
+	}{Source: draft.SourceURL, Root: draft.DestinationRootID, Path: draft.RelativeDestination, Period: draft.IssueMonth, Rule: rule.ID, Pattern: rule.PathPattern, SiteName: siteName, Include: draft.Include, Exclude: draft.Exclude}))
+}
+func (e *Engine) webTask(plan webPlan, kind string, ids, seen []string) browserworker.Task {
+	return browserworker.Task{Protocol: 1, TaskID: model.ID(), Kind: kind, Profile: plan.Profile, StartURL: plan.Draft.SourceURL, Rule: plan.Rule, AllowedHosts: permittedHosts(plan.Rule, plan.Draft), SeenItemIDs: seen, ItemIDs: ids, MaxItems: plan.Draft.Web.MaxItems, RunDate: plan.RunDate, IssueDate: plan.IssueDate, Limits: browserworker.Limits{DownloadStartMs: 120000, ItemMaxMs: 6 * 60 * 60 * 1000, MaxFileBytes: 1 << 40, ItemDelayMs: 1500}}
+}
+func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDraft, runDate time.Time) (drive.Plan, *webPlan, error) {
+	common := drive.Plan{Actions: []model.PreviewAction{}, Copies: []drive.Copy{}, Errors: []drive.Note{}, Skips: []drive.Note{}}
+	rule, err := e.webRule(ctx, draft.Web.RuleID)
+	if err != nil {
+		return common, nil, err
+	}
+	allowed := permittedHosts(rule.Definition, draft)
+	u, _ := url.Parse(draft.SourceURL)
+	if !model.HostAllowed(u.Hostname(), rule.Definition.Hosts) || len(allowed.Download) == 0 {
+		return common, nil, validation(map[string]string{"allowedHosts": "Allow the source and required download hosts from the chosen site rule."})
+	}
+	common.Destination, err = draft.ResolveDestination(runDate)
+	if err != nil {
+		return common, nil, err
+	}
+	plan := &webPlan{Rule: rule.Definition, RuleHash: rule.Hash, Scope: webScope(jobID, draft, rule.Definition), Destination: common.Destination, Profile: "p-" + model.RequestKey(e.InstanceID, rule.View.ID)[:32], Draft: draft, RunDate: runDate.Format("2006-01-02"), Items: []webItem{}}
+	if draft.IssueMonth != "" {
+		plan.IssueDate = draft.IssueMonth + "-01"
+	}
+	if draft.Web.MaxItems == 0 {
+		return common, plan, nil
+	}
+	health, err := e.workerHealth(ctx)
+	if err != nil {
+		return common, nil, workerFailure(err)
+	}
+	if !health.BrowserAvailable {
+		return common, nil, fail("unavailable", "Chromium is not available in the browser worker.")
+	}
+	rows, err := e.State.Scan(ctx, store.Query{Kind: "web_seen", JobID: plan.Scope, Limit: 10000})
+	if err != nil {
+		return common, nil, err
+	}
+	if rows.Total > len(rows.Items) {
+		return common, nil, fail("unavailable", "The retained seen index exceeds this worker protocol limit; no entries were removed.")
+	}
+	seen := []string{}
+	for _, row := range rows.Items {
+		entry, err := store.Decode[webSeen](row)
+		if err != nil {
+			return common, nil, err
+		}
+		seen = append(seen, entry.ItemID)
+	}
+	seenJSON, _ := json.Marshal(seen)
+	if len(seenJSON) > 512<<10 {
+		return common, nil, fail("unavailable", "The retained seen index exceeds this worker request limit; no entries were removed.")
+	}
+	task := e.webTask(*plan, browserworker.KindPreview, nil, seen)
+	defer e.cleanupWebTask(task.TaskID)
+	end, err := e.Options.Worker.RunTask(ctx, task, func(event browserworker.Event) error {
+		switch event.Type {
+		case browserworker.EventItem:
+			folder, err := resolvedWebFolder(*plan, event)
+			if err != nil {
+				return err
+			}
+			plan.Items = append(plan.Items, webItem{ID: event.ItemID, Name: event.Name, Collection: event.Collection, Folder: folder, IssueDate: event.IssueDate})
+		case browserworker.EventItemDone:
+			if !event.OK {
+				common.Errors = append(common.Errors, drive.Note{Code: "web_item", Message: "A listed item could not be previewed."})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return common, nil, workerFailure(err)
+	}
+	if !end.OK {
+		if end.ErrorKind == browserworker.EndNeedsLogin {
+			e.webAccount(ctx, rule.View.ID, rule.View.Name, "needs_login")
+			return common, nil, fail("needs_login", "Sign in to this site from Accounts.")
+		}
+		return common, nil, fail("unavailable", "The browser worker could not complete this preview; no files were downloaded.")
+	}
+	// Group conflicts before authorizing either item, including ancestor folders.
+	bad := map[int]bool{}
+	type prefixGroup struct {
+		text     string
+		indices  []int
+		conflict bool
+	}
+	prefixes := map[string]prefixGroup{}
+	for i, item := range plan.Items {
+		parts := strings.Split(item.Folder, "/")
+		for n := range parts {
+			prefix := strings.Join(parts[:n+1], "/")
+			key := pathguard.CollisionKey(prefix)
+			group, ok := prefixes[key]
+			if !ok {
+				group.text = prefix
+			}
+			group.conflict = group.conflict || group.text != prefix
+			group.indices = append(group.indices, i)
+			prefixes[key] = group
+		}
+	}
+	for _, group := range prefixes {
+		if group.conflict {
+			for _, i := range group.indices {
+				bad[i] = true
+			}
+		}
+	}
+	for i, a := range plan.Items {
+		for j := i + 1; j < len(plan.Items); j++ {
+			b := plan.Items[j]
+			ak, bk := pathguard.CollisionKey(a.Folder), pathguard.CollisionKey(b.Folder)
+			if ak == bk || strings.HasPrefix(ak, bk+"/") || strings.HasPrefix(bk, ak+"/") {
+				bad[i], bad[j] = true, true
+			}
+		}
+	}
+	items := []webItem{}
+	for i, item := range plan.Items {
+		if bad[i] {
+			common.Errors = append(common.Errors, drive.Note{Path: item.Folder, Code: "name_conflict", Message: "Two source items map to overlapping portable folders; both were excluded."})
+			continue
+		}
+		items = append(items, item)
+		common.Actions = append(common.Actions, model.PreviewAction{RelativePath: path.Join(common.Destination, item.Folder), Action: "download", Reason: "Previewed item; filenames and byte totals become known after staging. Differing existing files are preserved."})
+	}
+	plan.Items = items
+	if err = e.webAccount(ctx, rule.View.ID, rule.View.Name, "connected"); err != nil {
+		return common, nil, err
+	}
+	return common, plan, nil
+}
+func workerFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	var service *Error
+	if errors.As(err, &service) {
+		return err
+	}
+	if browserworker.KindOf(err) == browserworker.KindBusy {
+		return previewBusy("The site's browser profile is busy with a sign-in or another task; retry shortly.")
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fail("unavailable", "The private browser worker could not complete the request. Check its status and retry.")
+}
+func (e *Engine) cleanupWebTask(id string) {
+	if e.Options.Worker == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = e.Options.Worker.DeleteTask(ctx, id)
+}
+func (e *Engine) webAccount(ctx context.Context, id, name, state string) error {
+	changed := false
+	err := e.State.Update(ctx, func(tx *store.Tx) error {
+		row, err := tx.Get(ctx, "account", id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		var account struct{ View model.Account }
+		if err == nil {
+			account, err = store.Decode[struct{ View model.Account }](row)
+			if err != nil {
+				return err
+			}
+			if account.View.State == state {
+				return nil
+			}
+		}
+		now := time.Now().UTC()
+		account.View = model.Account{ID: id, Provider: "web", Label: name, State: state, LastCheckedAt: &now}
+		if state == "needs_login" {
+			account.View.Message = "Sign in again from Accounts."
+		}
+		next, err := store.Encode("account", id, account)
+		if err != nil {
+			return err
+		}
+		next.State = state
+		_, err = tx.Put(ctx, next, row.Version)
+		changed = err == nil
+		return err
+	})
+	if err == nil && changed {
+		e.Events.Publish(events.Change{Kind: "account", ID: id})
+	}
+	return err
+}

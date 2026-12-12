@@ -234,6 +234,20 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 func checkExistingName(root *os.Root, target string) error {
 	return nameChecker(root)(target)
 }
+
+// CheckExistingName refuses portable case/Unicode aliases at any destination component.
+func CheckExistingName(root *os.Root, target string) error {
+	if err := pathguard.Relative(target); err != nil {
+		return err
+	}
+	return nameChecker(root)(target)
+}
+
+// FileSelected uses the same include/exclude rules for both source providers.
+func FileSelected(include, exclude []string, name, relative string) bool {
+	inc, exc := compileGlobs(include), compileGlobs(exclude)
+	return (len(inc) == 0 || matches(inc, name, relative)) && !matches(exc, name, relative)
+}
 func nameChecker(root *os.Root) func(string) error {
 	cache := map[string]map[string]string{}
 	return func(target string) error {

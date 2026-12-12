@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
+	"github.com/TeeJS/filebridge/v3/internal/browserworker"
 	"github.com/TeeJS/filebridge/v3/internal/drive"
 	"github.com/TeeJS/filebridge/v3/internal/events"
 	"github.com/TeeJS/filebridge/v3/internal/model"
@@ -39,6 +40,8 @@ type Options struct {
 	SecretFiles                                                    []string
 	GoogleHTTP                                                     *http.Client
 	DriveSource                                                    drive.Source
+	Worker                                                         *browserworker.Client
+	WorkerSpool                                                    string
 }
 type settings struct {
 	InstanceID, TimeZone string
@@ -59,20 +62,24 @@ type rootHandle struct {
 }
 
 type Engine struct {
-	State      *store.Store
-	Auth       *auth.Manager
-	Events     events.Bus
-	InstanceID string
-	Options    Options
-	mu         sync.Mutex
-	oauthMu    sync.Mutex
-	scheduleMu sync.Mutex
-	wake       chan struct{}
-	stop       context.CancelFunc
-	wg         sync.WaitGroup
-	cancels    map[string]context.CancelFunc
-	previewing map[string]string
-	roots      map[string]*rootHandle
+	State             *store.Store
+	Auth              *auth.Manager
+	Events            events.Bus
+	InstanceID        string
+	Options           Options
+	mu                sync.Mutex
+	oauthMu           sync.Mutex
+	scheduleMu        sync.Mutex
+	workerMu          sync.Mutex
+	workerHealthUntil time.Time
+	workerHealthValue browserworker.Health
+	workerHealthError error
+	wake              chan struct{}
+	stop              context.CancelFunc
+	wg                sync.WaitGroup
+	cancels           map[string]context.CancelFunc
+	previewing        map[string]string
+	roots             map[string]*rootHandle
 }
 
 func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, resultErr error) {
@@ -134,6 +141,16 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 		return nil, err
 	}
 	e.Options.ManagementToken = ""
+	if options.Worker != nil && options.WorkerSpool != "" {
+		if overlaps(canonicalPath(options.WorkerSpool), canonicalPath(options.DataDirectory)) {
+			return nil, errors.New("worker spool must be separate from engine state")
+		}
+		for _, secret := range options.SecretFiles {
+			if overlaps(canonicalPath(options.WorkerSpool), canonicalPath(secret)) {
+				return nil, errors.New("worker spool must not contain engine secrets")
+			}
+		}
+	}
 	for _, root := range options.Roots {
 		if !model.ValidRootID(root.ID) || e.roots[root.ID] != nil {
 			return nil, errors.New("destination root IDs must be unique lower-case names (1-40 letters/digits/hyphens, starting with a letter)")
@@ -146,6 +163,9 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 			return nil, err
 		}
 		root.Path = absolute
+		if options.WorkerSpool != "" && overlaps(canonicalPath(absolute), canonicalPath(options.WorkerSpool)) {
+			return nil, errors.New("worker spool and destinations must be separate")
+		}
 		if overlaps(canonicalPath(absolute), canonicalPath(options.DataDirectory)) {
 			return nil, errors.New("destination roots must not contain or sit inside the engine state directory")
 		}
@@ -290,7 +310,8 @@ func (e *Engine) Config(ctx context.Context, p auth.Principal) (model.Config, er
 		scopes = []string{}
 		roots = []model.Root{}
 	}
-	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: false, WebhookConfigured: saved.WebhookURL != "", Google: google, Scopes: scopes}, nil
+	health, healthErr := e.workerHealth(ctx)
+	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: healthErr == nil && health.BrowserAvailable, WebhookConfigured: saved.WebhookURL != "", Google: google, Scopes: scopes}, nil
 }
 
 type ConfigPatch struct {

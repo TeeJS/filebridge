@@ -56,17 +56,55 @@ func (e *Engine) Rules(ctx context.Context, p auth.Principal) ([]model.SiteRule,
 	if err := e.requireList(ctx, p, "jobs:read", ""); err != nil {
 		return nil, err
 	}
+	allowed, err := e.permittedSources(ctx, p, "jobs:read")
+	if err != nil {
+		return nil, err
+	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "rule", Limit: 10000})
 	if err != nil {
 		return nil, err
 	}
 	out := []model.SiteRule{}
 	for _, row := range rows.Items {
+		if p.Role != "admin" && !allowed[row.ID] {
+			continue
+		}
 		value, err := store.Decode[struct{ View model.SiteRule }](row)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, value.View)
+	}
+	return out, nil
+}
+
+// Source status follows the credential's job restriction, including when it has
+// accounts:read without jobs:read. Unused provider configuration remains owner-only.
+func (e *Engine) permittedSources(ctx context.Context, p auth.Principal, scope string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if p.Role == "admin" {
+		return out, nil
+	}
+	rows, err := e.State.Scan(ctx, store.Query{Kind: "job", ExcludeStates: []string{"deleted"}, Limit: 100000})
+	if err != nil {
+		return nil, err
+	}
+	if rows.Total > len(rows.Items) {
+		return nil, fail("unavailable", "Job index exceeds this installation's supported limit.")
+	}
+	for _, row := range rows.Items {
+		if !p.Can(scope, row.ID) {
+			continue
+		}
+		job, err := store.Decode[jobRecord](row)
+		if err != nil {
+			return nil, err
+		}
+		if job.View.Provider == "drive" {
+			out["google"] = true
+		} else if job.View.Web != nil {
+			out[job.View.Web.RuleID] = true
+		}
 	}
 	return out, nil
 }
@@ -118,6 +156,20 @@ func (e *Engine) latestRun(ctx context.Context, job model.Job) (model.Job, error
 				return job, err
 			}
 			job.NeedsLogin = account.View.State != "connected" || account.Token == nil
+		}
+	}
+	if job.Provider == "web" && job.Web != nil {
+		row, err := e.State.Get(ctx, "account", job.Web.RuleID)
+		if errors.Is(err, store.ErrNotFound) {
+			job.NeedsLogin = true
+		} else if err != nil {
+			return job, err
+		} else {
+			account, err := store.Decode[struct{ View model.Account }](row)
+			if err != nil {
+				return job, err
+			}
+			job.NeedsLogin = account.View.State != "connected"
 		}
 	}
 	return job, nil

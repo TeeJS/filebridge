@@ -1,0 +1,255 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"time"
+
+	"github.com/TeeJS/filebridge/v3/internal/browserworker"
+	"github.com/TeeJS/filebridge/v3/internal/drive"
+	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/pathguard"
+	"github.com/TeeJS/filebridge/v3/internal/store"
+	"github.com/TeeJS/filebridge/v3/internal/transfer"
+)
+
+func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan webPlan, writer *transfer.Writer) bool {
+	closing := context.WithoutCancel(parent)
+	if len(plan.Items) == 0 {
+		state, message := "succeeded", ""
+		if run.PlanErrors > 0 {
+			state, message = "failed", "Source item conflicts were excluded; no files were written."
+		}
+		return e.finish(closing, run.View.ID, state, message) != nil
+	}
+	if e.Options.Worker == nil {
+		return e.finish(closing, run.View.ID, "failed", "The browser worker is not configured.") != nil
+	}
+	ids := []string{}
+	authorized := map[string]webItem{}
+	for _, item := range plan.Items {
+		ids = append(ids, item.ID)
+		authorized[item.ID] = item
+	}
+	task := e.webTask(plan, browserworker.KindCrawl, ids, []string{})
+	task.MaxItems = len(ids)
+	defer e.cleanupWebTask(task.TaskID)
+	var active webItem
+	staged := []browserworker.Event{}
+	failures := run.PlanErrors
+	completed := map[string]bool{}
+	end, streamErr := e.Options.Worker.RunTask(ctx, task, func(event browserworker.Event) error {
+		switch event.Type {
+		case browserworker.EventItemStart:
+			item, ok := authorized[event.ItemID]
+			if !ok {
+				return fail("stale_proposal", "The worker returned an item outside this preview.")
+			}
+			folder, err := resolvedWebFolder(plan, event)
+			if err != nil {
+				return err
+			}
+			if folder != item.Folder || event.Name != item.Name || event.Collection != item.Collection || event.IssueDate != item.IssueDate {
+				return fail("stale_proposal", "A source item changed after preview; create a fresh preview.")
+			}
+			active = item
+			staged = []browserworker.Event{}
+		case browserworker.EventFileStaged:
+			staged = append(staged, event)
+		case browserworker.EventItemDone:
+			item, ok := authorized[event.ItemID]
+			if !ok {
+				return fail("stale_proposal", "The worker returned an item outside this preview.")
+			}
+			completed[item.ID] = true
+			if !event.OK {
+				failures++
+				return e.recordOutcome(closing, run.View.ID, model.FileOutcome{RelativePath: path.Join(plan.Destination, item.Folder), State: "failed", Message: "This source item could not be downloaded completely; it remains unseen."})
+			}
+			if active.ID != item.ID {
+				return fail("unavailable", "The worker completed an item without its authorized start.")
+			}
+			if err := e.publishWebItem(ctx, run, plan, item, task.TaskID, staged, writer); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				failures++
+				if saveErr := e.recordOutcome(closing, run.View.ID, model.FileOutcome{RelativePath: path.Join(plan.Destination, item.Folder), State: "failed", Message: safeMessage(err)}); saveErr != nil {
+					return saveErr
+				}
+				// Changed authority, a failed journal or unsafe path stops this stream.
+				return err
+			}
+		}
+		return nil
+	})
+	state, message := "succeeded", ""
+	if failures > 0 || len(completed) != len(plan.Items) {
+		state, message = "failed", fmt.Sprintf("%d item errors/conflicts or missing completions; verified successful files were kept.", failures+len(plan.Items)-len(completed))
+	}
+	if streamErr != nil || !end.OK {
+		state, message = "failed", "The browser task did not finish; verified successful items were kept and incomplete items remain unseen."
+	}
+	if end.ErrorKind == browserworker.EndNeedsLogin {
+		state, message = "needs_login", "Sign in again from Accounts; incomplete items remain unseen."
+		if err := e.webAccount(closing, plan.Rule.ID, plan.Rule.Name, "needs_login"); err != nil {
+			message = "Could not save account status; sign in again from Accounts."
+		}
+	}
+	if ctx.Err() != nil {
+		state = "cancelled"
+		if parent.Err() != nil {
+			state, message = "interrupted", "Engine stopped; completed verified items were kept."
+		}
+	}
+	return e.finish(closing, run.View.ID, state, message) != nil
+}
+
+func (e *Engine) publishWebItem(ctx context.Context, run runRecord, plan webPlan, item webItem, taskID string, staged []browserworker.Event, writer *transfer.Writer) error {
+	root, _, err := e.Root(run.DestinationRootID)
+	if err != nil {
+		return err
+	}
+	// Validate every staged file and every target before the first destination
+	// write for this item. No filename was known at preview, so differing existing
+	// files are conflicts; this path never authorizes an overwrite.
+	targets := make([]string, len(staged))
+	same := make([]bool, len(staged))
+	selected := make([]bool, len(staged))
+	for i, file := range staged {
+		if _, err = e.Options.Worker.VerifyArtifact(ctx, taskID, file); err != nil {
+			return workerFailure(err)
+		}
+		if !model.HostAllowed(file.FinalURLHost, taskDownloadHosts(plan)) {
+			return fail("unavailable", "A staged file came from a download host outside this job's policy.")
+		}
+		targets[i] = path.Join(plan.Destination, item.Folder, file.Filename)
+		if pathguard.Relative(targets[i]) != nil {
+			return fail("unavailable", "A source file has an unsafe destination path.")
+		}
+		selected[i] = drive.FileSelected(plan.Draft.Include, plan.Draft.Exclude, file.Filename, path.Join(item.Folder, file.Filename))
+		if !selected[i] {
+			continue
+		}
+		if err = drive.CheckExistingName(root, targets[i]); err != nil {
+			return fail("unavailable", "A destination name differs only by case or Unicode normalization; resolve it before retrying.")
+		}
+		info, err := transfer.InspectInfo(root, targets[i])
+		if err != nil {
+			return fail("unavailable", "A destination or recovery file needs review; existing bytes were kept.")
+		}
+		if info != nil {
+			before, err := transfer.InspectContext(ctx, root, targets[i])
+			if err != nil {
+				return err
+			}
+			if !before.Exists || before.SHA256 != file.SHA256 || info.Size() != file.Bytes {
+				return fail("unavailable", "A differing destination file already exists; it was preserved and this item remains unseen.")
+			}
+			same[i] = true
+		}
+	}
+	outcomes := []model.FileOutcome{}
+	for i, file := range staged {
+		if !selected[i] {
+			continue
+		}
+		if err = e.checkWebDispatch(ctx, run); err != nil {
+			return err
+		}
+		if _, _, err = e.Root(run.DestinationRootID); err != nil {
+			return err
+		}
+		if err = drive.CheckExistingName(root, targets[i]); err != nil {
+			return fail("unavailable", "A portable destination name conflict appeared; existing files were preserved.")
+		}
+		message := ""
+		if same[i] {
+			message = "Verified an existing identical file; no replacement was needed."
+		} else {
+			result, err := e.writeWebArtifact(ctx, writer, run, targets[i], taskID, file)
+			if err != nil {
+				return err
+			}
+			if len(result.Warnings) > 0 {
+				if err = e.addWarnings(ctx, run.View.ID, result.Warnings); err != nil {
+					return err
+				}
+			}
+		}
+		outcome := model.FileOutcome{RelativePath: targets[i], State: "downloaded", Bytes: file.Bytes, SHA256: file.SHA256, Message: message}
+		if err = e.recordOutcome(ctx, run.View.ID, outcome); err != nil {
+			return err
+		}
+		outcomes = append(outcomes, outcome)
+	}
+	period := item.IssueDate
+	if period == "" {
+		period = plan.IssueDate
+	}
+	if period == "" {
+		period = plan.RunDate
+	}
+	period = period[:7]
+	return e.State.Update(ctx, func(tx *store.Tx) error {
+		latest, err := tx.Get(ctx, "run", run.View.ID)
+		if err != nil {
+			return err
+		}
+		current, err := store.Decode[runRecord](latest)
+		if err != nil {
+			return err
+		}
+		if err = e.dispatchAllowed(ctx, tx, current); err != nil {
+			return err
+		}
+		id := model.RequestKey(plan.Scope, item.ID)
+		old, err := tx.Get(ctx, "web_seen", id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		next, err := store.Encode("web_seen", id, webSeen{ItemID: item.ID, IssuePeriod: period, RuleHash: plan.RuleHash, RunID: run.View.ID, Files: outcomes, CompletedAt: time.Now().UTC()})
+		if err != nil {
+			return err
+		}
+		next.JobID, next.State = plan.Scope, "complete"
+		_, err = tx.Put(ctx, next, old.Version)
+		return err
+	})
+}
+func taskDownloadHosts(plan webPlan) []string { return permittedHosts(plan.Rule, plan.Draft).Download }
+func (e *Engine) checkWebDispatch(ctx context.Context, run runRecord) error {
+	return e.State.Update(ctx, func(tx *store.Tx) error {
+		row, err := tx.Get(ctx, "run", run.View.ID)
+		if err != nil {
+			return err
+		}
+		current, err := store.Decode[runRecord](row)
+		if err != nil {
+			return err
+		}
+		return e.dispatchAllowed(ctx, tx, current)
+	})
+}
+func (e *Engine) writeWebArtifact(ctx context.Context, writer *transfer.Writer, run runRecord, target, taskID string, file browserworker.Event) (transfer.Result, error) {
+	copyCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reader, pipe := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Options.Worker.CopyArtifact(copyCtx, taskID, file, pipe)
+		pipe.CloseWithError(err)
+		done <- err
+	}()
+	result, err := writer.Write(copyCtx, transfer.Spec{RunID: run.View.ID, RootID: run.DestinationRootID, RelativePath: target, ExpectedBytes: &file.Bytes, ExpectedSHA256: file.SHA256, Destination: transfer.Destination{}}, reader)
+	reader.CloseWithError(err)
+	cancel()
+	copyErr := <-done
+	if err == nil {
+		err = copyErr
+	}
+	return result, err
+}

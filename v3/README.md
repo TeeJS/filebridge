@@ -2,7 +2,7 @@
 
 The independent Go engine and embedded Vue UI run from this directory. This is an integration build, not a replacement for the running 2.0.1 installation. Do not point it at legacy state, browser profiles or live destinations during development.
 
-Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE, scoped MCP tools and durable scheduler dispatch. The separate Playwright worker and its Go client pass fixture tests; engine integration, real subscription proof, deployment packaging and migration are still in progress.
+Implemented: management/scoped bearer access, jobs and revisions, Drive OAuth with offline refresh and browser-bound PKCE state, read-only Drive planning, exact preview approval, durable queued runs, verified staging/publication, cancellation, restart reconciliation, history, Inbox, authenticated SSE, scoped MCP tools and durable scheduler dispatch. The browser worker now integrates with engine rules, immutable item previews, verified publication and a durable seen ledger. Interactive login proxy, real subscription proof, deployment validation and migration are still in progress.
 
 ## Build and run locally on Windows
 
@@ -38,6 +38,12 @@ Agents cannot approve proposals or change roots, credentials, filters, deletion 
 ## Schedules
 
 Schedules start only with the explicit engine runtime. Enabled jobs owned by this installation use durable occurrence claims and an internal job-bound identity that survives management-token rotation and is never accepted as a bearer. Approval jobs create a preview in Inbox; configured autonomous jobs queue the exact preview. Existing work or a current pending preview prevents overlapping scheduled requests. Pause stops new scheduled planning/queueing; already queued/running work retains its authorization. See [scheduler behavior](docs/scheduler.md) for missed runs and daylight-saving changes.
+
+## Browser worker
+
+Configure all three operator settings together: `--worker-url` / `FILEBRIDGE_WORKER_URL`, `--worker-token-file` / `FILEBRIDGE_WORKER_TOKEN_FILE`, and `--worker-spool` / `FILEBRIDGE_WORKER_SPOOL`. The worker origin is private; the token is a protected file, and the spool is an existing read-only mount in the engine. Keep the spool separate from state, secrets and destinations. The worker receives only its own token, profiles and writable spool. Engine keys/database/destinations are never mounted into it.
+
+Save declarative site rules in Settings, then allow the source and required download hosts on each job. Profiles are derived from the installation and rule IDs. Web previews authorize exact items and folders with file counts/bytes unknown until staging. Existing different bytes are preserved as conflicts; identical verified bytes support retry. See [web provider](docs/web-provider.md) for ledger and publication boundaries. Interactive sign-in is still unavailable at the engine route in this slice.
 
 ## Google Drive setup
 

@@ -180,7 +180,15 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		definition, err := e.RuleDefinition(r.Context(), p, r.PathValue("id"))
 		return map[string]any{"definition": definition}, err
 	})
-	route("PUT /api/v1/rules/{id}", unavailable("Configure the browser worker before saving a site rule."))
+	route("PUT /api/v1/rules/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		var input struct {
+			Definition json.RawMessage `json:"definition"`
+		}
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveRule(r.Context(), p, r.PathValue("id"), input.Definition)
+	})
 	route("POST /api/v1/accounts/web/{id}/login", unavailable("Interactive browser sign-in is not available in this build yet."))
 	route("GET /api/v1/credentials", func(p auth.Principal, r *http.Request) (any, error) { return e.Credentials(r.Context(), p) })
 	route("POST /api/v1/credentials", func(p auth.Principal, r *http.Request) (any, error) {
