@@ -97,8 +97,10 @@ export async function request<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  const usedToken = token
   const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders() }
-  const init: RequestInit = { method, headers, cache: 'no-store', credentials: 'omit' }
+  // same-origin lets a front proxy (Authelia) receive its own cookie; the API itself trusts only the bearer token.
+  const init: RequestInit = { method, headers, cache: 'no-store', credentials: 'same-origin' }
   if (signal) init.signal = signal
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
@@ -125,7 +127,8 @@ export async function request<T>(
   }
 
   if (!response.ok) {
-    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler()
+    // A late 401 for an earlier token must not end a newer sign-in.
+    if (response.status === 401 && unauthorizedHandler && usedToken === token) unauthorizedHandler()
     if (isApiError(payload)) {
       throw new ApiFailure(response.status, payload.error.code, payload.error.message, payload.error.fields ?? {})
     }
