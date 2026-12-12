@@ -56,7 +56,7 @@ const form = reactive<FormState>({
   include: '',
   exclude: '',
   ruleId: '',
-  maxItems: 50,
+  maxItems: 4,
 })
 
 const original = ref<Job | null>(null)
@@ -90,7 +90,7 @@ function fill(job: Job): void {
   form.include = job.include.join('\n')
   form.exclude = job.exclude.join('\n')
   form.ruleId = job.web?.ruleId ?? ''
-  form.maxItems = job.web?.maxItems ?? 50
+  form.maxItems = job.web?.maxItems ?? 4
 }
 
 function buildDraft(): JobDraft {
@@ -302,11 +302,13 @@ onMounted(async () => {
             id="job-max"
             v-model.number="form.maxItems"
             type="number"
-            min="1"
+            min="0"
+            max="1000"
             step="1"
             :disabled="readOnly"
             style="max-width: 10rem"
           >
+          <span class="hint">The newest items not yet downloaded, up to this many. 0 downloads nothing.</span>
           <span
             v-if="fields['web.maxItems']"
             class="error"
@@ -363,10 +365,11 @@ onMounted(async () => {
               id="job-dest"
               v-model="form.relativeDestination"
               type="text"
+              required
               spellcheck="false"
               :disabled="readOnly"
             >
-            <span class="hint">Use forward slashes, for example Models/Jawa Brothers.</span>
+            <span class="hint">Required. Use forward slashes, for example Models/Jawa Brothers/{yyyy}-{mm}. {yyyy}, {mm} and {dd} are filled from the issue month, or the run date when there is none.</span>
             <span
               v-if="fields.relativeDestination"
               class="error"
