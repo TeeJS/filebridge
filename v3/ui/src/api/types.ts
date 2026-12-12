@@ -54,6 +54,8 @@ export interface Preview {
   issues: Issue[]
 }
 export interface Proposal {
+  decidedBy?: string
+  decidedAt?: string
   id: string
   jobId: string
   expectedRevision: number

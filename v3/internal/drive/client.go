@@ -66,10 +66,12 @@ type Error struct {
 func (e *Error) Error() string { return e.Message }
 
 type Client struct {
-	HTTP    *http.Client
-	Token   func(context.Context) (string, error)
-	BaseURL string
-	Sleep   func(context.Context, time.Duration) error
+	HTTP         *http.Client
+	Token        func(context.Context) (string, error)
+	BaseURL      string
+	Sleep        func(context.Context, time.Duration) error
+	ForceToken   func(context.Context) (string, error)
+	StallTimeout time.Duration
 }
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
@@ -95,11 +97,17 @@ func (c *Client) getResource(ctx context.Context, id, resourceID, key string, qu
 		target += "/" + url.PathEscape(id)
 	}
 	target += "?" + query.Encode()
+	forceToken, didForce := false, false
 	for attempt := 0; attempt < 5; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		token, err := c.Token(ctx)
+		getToken := c.Token
+		if forceToken && c.ForceToken != nil {
+			getToken = c.ForceToken
+			forceToken = false
+		}
+		token, err := getToken(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -126,6 +134,11 @@ func (c *Client) getResource(ctx context.Context, id, resourceID, key string, qu
 		}
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 		response.Body.Close()
+		if response.StatusCode == 401 && !didForce && c.ForceToken != nil {
+			forceToken = true
+			didForce = true
+			continue
+		}
 		retry := response.StatusCode == 429 || response.StatusCode >= 500
 		var payload struct {
 			Error struct {
@@ -144,8 +157,17 @@ func (c *Client) getResource(ctx context.Context, id, resourceID, key string, qu
 		}
 		if retry && attempt < 4 {
 			delay := time.Second * time.Duration(1<<attempt)
-			if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 && seconds <= 30 {
+			requested := response.Header.Get("Retry-After")
+			if seconds, err := strconv.Atoi(requested); err == nil && seconds > 0 {
+				if seconds > 30 {
+					return nil, &Error{Code: "unavailable", Message: "Google Drive requested a longer retry delay. Retry the job later.", Status: response.StatusCode}
+				}
 				delay = time.Duration(seconds) * time.Second
+			} else if date, err := http.ParseTime(requested); err == nil && time.Until(date) > 0 {
+				delay = time.Until(date)
+			}
+			if delay > 30*time.Second {
+				return nil, &Error{Code: "unavailable", Message: "Google Drive requested a longer retry delay. Retry the job later.", Status: response.StatusCode}
 			}
 			sleep := c.Sleep
 			if sleep == nil {
@@ -248,9 +270,13 @@ func (c *Client) Open(ctx context.Context, file File) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "text/html") {
+	if file.MIME != "text/html" && strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "text/html") {
 		r.Body.Close()
 		return nil, fmt.Errorf("Drive returned an HTML page instead of file bytes")
 	}
-	return r.Body, nil
+	timeout := c.StallTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	return watchIdle(r.Body, timeout), nil
 }

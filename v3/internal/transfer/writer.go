@@ -98,18 +98,59 @@ func (w *Writer) move(old, next string) error {
 // Inspect fails on unreadable paths, symlinks or nonregular files. It never
 // interprets an access error as a missing destination.
 func Inspect(root *os.Root, name string) (Destination, error) {
+	return InspectContext(context.Background(), root, name)
+}
+
+func InspectContext(ctx context.Context, root *os.Root, name string) (Destination, error) {
 	if err := pathguard.Relative(name); err != nil {
 		return Destination{}, err
 	}
 	if err := noLinks(root, name); err != nil {
 		return Destination{}, err
 	}
-	return inspectFile(root, name)
+	return inspectFileContext(ctx, root, name)
+}
+
+// InspectInfo performs the same safety checks without hashing unchanged files.
+// A missing file returns nil; access failures and legacy recovery artifacts fail.
+func InspectInfo(root *os.Root, name string) (os.FileInfo, error) {
+	if err := pathguard.Relative(name); err != nil {
+		return nil, err
+	}
+	if err := noLinks(root, name); err != nil {
+		return nil, err
+	}
+	for _, suffix := range []string{".~fsync-old", ".~fsync-dl"} {
+		if _, err := root.Lstat(name + suffix); err == nil {
+			return nil, errors.New("legacy recovery file exists; reconcile it before this run")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	file, err := root.Open(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("destination is not a readable regular file")
+	}
+	return info, nil
 }
 
 // inspectFile also serves derived private staging/backup names, which are not
 // accepted from jobs. Its callers must validate or derive the relative name.
 func inspectFile(root *os.Root, name string) (Destination, error) {
+	return inspectFileContext(context.Background(), root, name)
+}
+func inspectFileContext(ctx context.Context, root *os.Root, name string) (Destination, error) {
 	f, err := root.Open(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return Destination{}, nil
@@ -123,7 +164,7 @@ func inspectFile(root *os.Root, name string) (Destination, error) {
 		return Destination{}, fmt.Errorf("destination is not a readable regular file")
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, &contextReader{ctx: ctx, source: f}); err != nil {
 		return Destination{}, err
 	}
 	return Destination{Exists: true, SHA256: hex.EncodeToString(h.Sum(nil))}, nil

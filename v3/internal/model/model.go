@@ -107,21 +107,23 @@ type Preview struct {
 	Issues    []Issue             `json:"issues"`
 }
 type Proposal struct {
-	ID                  string    `json:"id"`
-	JobID               string    `json:"jobId"`
-	ExpectedRevision    int64     `json:"expectedRevision"`
-	Proposer            string    `json:"proposer"`
-	CreatedAt           time.Time `json:"createdAt"`
-	ExpiresAt           time.Time `json:"expiresAt"`
-	Status              string    `json:"status"`
-	StaleReason         string    `json:"staleReason,omitempty"`
-	SourceURL           string    `json:"sourceUrl"`
-	PreviousSourceURL   string    `json:"previousSourceUrl"`
-	IssueMonth          string    `json:"issueMonth,omitempty"`
-	ResolvedDestination string    `json:"resolvedDestination"`
-	RequestID           string    `json:"requestId"`
-	Preview             Preview   `json:"preview"`
-	RunID               string    `json:"runId,omitempty"`
+	DecidedBy           string     `json:"decidedBy,omitempty"`
+	DecidedAt           *time.Time `json:"decidedAt,omitempty"`
+	ID                  string     `json:"id"`
+	JobID               string     `json:"jobId"`
+	ExpectedRevision    int64      `json:"expectedRevision"`
+	Proposer            string     `json:"proposer"`
+	CreatedAt           time.Time  `json:"createdAt"`
+	ExpiresAt           time.Time  `json:"expiresAt"`
+	Status              string     `json:"status"`
+	StaleReason         string     `json:"staleReason,omitempty"`
+	SourceURL           string     `json:"sourceUrl"`
+	PreviousSourceURL   string     `json:"previousSourceUrl"`
+	IssueMonth          string     `json:"issueMonth,omitempty"`
+	ResolvedDestination string     `json:"resolvedDestination"`
+	RequestID           string     `json:"requestId"`
+	Preview             Preview    `json:"preview"`
+	RunID               string     `json:"runId,omitempty"`
 }
 type PreviewRequest struct {
 	ExpectedRevision    int64   `json:"expectedRevision"`
@@ -279,7 +281,7 @@ func (j *JobDraft) Defaults(zone string) {
 		j.Schedule.MissedPolicy = "once"
 	}
 	if j.Compare.Mode == "" {
-		j.Compare = Compare{Mode: "changed", Time: true, Size: true, Content: j.Provider == "drive"}
+		j.Compare = Compare{Mode: "changed", Time: true, Size: true}
 	}
 	if j.AllowedHosts == nil {
 		j.AllowedHosts = []string{}

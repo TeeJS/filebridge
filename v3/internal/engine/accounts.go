@@ -344,6 +344,12 @@ func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Accoun
 // GoogleAccessToken serializes refresh and persists the latest refresh token before
 // returning it. Provider errors never carry OAuth response bodies into the API.
 func (e *Engine) GoogleAccessToken(ctx context.Context) (string, error) {
+	return e.googleAccessToken(ctx, false)
+}
+func (e *Engine) ForceGoogleAccessToken(ctx context.Context) (string, error) {
+	return e.googleAccessToken(ctx, true)
+}
+func (e *Engine) googleAccessToken(ctx context.Context, force bool) (string, error) {
 	e.oauthMu.Lock()
 	defer e.oauthMu.Unlock()
 	r, err := e.State.Get(ctx, "account", "google")
@@ -364,8 +370,11 @@ func (e *Engine) GoogleAccessToken(ctx context.Context) (string, error) {
 	if saved.ClientID != v.ClientID {
 		return "", fail("needs_login", "The Google OAuth client changed; reconnect Google Drive.")
 	}
-	if saved.Token.Valid() {
+	if saved.Token.Valid() && !force {
 		return saved.Token.AccessToken, nil
+	}
+	if force {
+		saved.Token.Expiry = time.Now().Add(-time.Minute)
 	}
 	bounded, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()

@@ -77,6 +77,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 		return p, err
 	}
 	include, exclude := compileGlobs(job.Include), compileGlobs(job.Exclude)
+	checkName := nameChecker(root)
 	total := 0
 	var walk func(File, string, map[string]bool, int) error
 	walk = func(folder File, relative string, branch map[string]bool, depth int) error {
@@ -105,6 +106,9 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 		groups := map[string][]File{}
 		names := map[string]string{}
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if unique[entry.ID] {
 				continue
 			}
@@ -123,7 +127,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				p.Skips = append(p.Skips, Note{Path: rel, Code: "native", Message: "Google-native document export is not enabled."})
 				continue
 			}
-			if entry.MIME == FolderMIME && matches(exclude, name, rel) {
+			if matches(exclude, name, rel) || (entry.MIME != FolderMIME && len(include) > 0 && !matches(include, name, rel)) {
 				p.Filtered++
 				continue
 			}
@@ -143,6 +147,9 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			group := groups[key]
 			if len(group) > 1 {
 				ids := []string{}
@@ -163,11 +170,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				}
 				continue
 			}
-			if matches(exclude, name, rel) || (len(include) > 0 && !matches(include, name, rel)) {
-				p.Filtered++
-				continue
-			}
-			if err = checkExistingName(root, target); err != nil {
+			if err = checkName(target); err != nil {
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "conflict", Message: err.Error()})
 				continue
 			}
@@ -176,18 +179,29 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "invalid-metadata", Message: sizeErr.Error()})
 				continue
 			}
-			before, inspectErr := transfer.Inspect(root, target)
+			if entry.Capabilities != nil && !entry.Capabilities.CanDownload {
+				p.Errors = append(p.Errors, Note{Path: rel, Code: "cannot-download", Message: "Google Drive does not permit downloading this item."})
+				continue
+			}
+			if size == nil && entry.MD5 == "" && entry.SHA256 == "" {
+				p.Errors = append(p.Errors, Note{Path: rel, Code: "invalid-metadata", Message: "Drive supplied no size or checksum to verify this file."})
+				continue
+			}
+			info, inspectErr := transfer.InspectInfo(root, target)
 			if inspectErr != nil {
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "destination", Message: "Destination cannot be safely inspected: " + inspectErr.Error()})
 				continue
 			}
 			reason := "new file"
-			if before.Exists {
+			if info != nil {
 				if job.Compare.Mode == "all" {
 					reason = "all files"
 				} else {
-					reason, err = diffReason(root, target, entry, job.Compare)
+					reason, err = diffReason(ctx, root, target, info, entry, job.Compare)
 					if err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
 						p.Errors = append(p.Errors, Note{Path: rel, Code: "no-checksum", Message: err.Error()})
 						continue
 					}
@@ -200,6 +214,17 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 			} else if job.Compare.Mode == "all" {
 				reason = "all files"
 			}
+			before := transfer.Destination{}
+			if info != nil {
+				before, err = transfer.InspectContext(ctx, root, target)
+				if err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					p.Errors = append(p.Errors, Note{Path: rel, Code: "destination", Message: "Destination could not be fingerprinted safely."})
+					continue
+				}
+			}
 			p.Copies = append(p.Copies, Copy{RelativePath: target, File: entry, Destination: before, Reason: reason})
 			p.Actions = append(p.Actions, model.PreviewAction{RelativePath: target, Action: "download", Reason: reason, Bytes: size, Overwrites: before.Exists})
 		}
@@ -209,35 +234,52 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 	return p, err
 }
 func checkExistingName(root *os.Root, target string) error {
-	parts := strings.Split(target, "/")
-	parent := "."
-	for _, segment := range parts {
-		directory, err := root.Open(parent)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		entries, err := directory.ReadDir(-1)
-		directory.Close()
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			if Fold(entry.Name()) == Fold(segment) && entry.Name() != segment {
+	return nameChecker(root)(target)
+}
+func nameChecker(root *os.Root) func(string) error {
+	cache := map[string]map[string]string{}
+	return func(target string) error {
+		parts := strings.Split(target, "/")
+		parent := "."
+		for _, segment := range parts {
+			names, known := cache[parent]
+			if !known {
+				directory, err := root.Open(parent)
+				if errors.Is(err, os.ErrNotExist) {
+					cache[parent] = nil
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				entries, err := directory.ReadDir(-1)
+				directory.Close()
+				if err != nil {
+					return err
+				}
+				names = map[string]string{}
+				for _, entry := range entries {
+					key := Fold(entry.Name())
+					if previous, exists := names[key]; exists && previous != entry.Name() {
+						names[key] = "\x00"
+					} else {
+						names[key] = entry.Name()
+					}
+				}
+				cache[parent] = names
+			}
+			if names == nil {
+				return nil
+			}
+			if existing, ok := names[Fold(segment)]; ok && existing != segment {
 				return errors.New("An existing destination name differs only by case or Unicode normalization. Resolve it before updating this path.")
 			}
+			parent = path.Join(parent, segment)
 		}
-		parent = path.Join(parent, segment)
+		return nil
 	}
-	return nil
 }
-func diffReason(root *os.Root, target string, remote File, compare model.Compare) (string, error) {
-	info, err := root.Stat(target)
-	if err != nil {
-		return "", err
-	}
+func diffReason(ctx context.Context, root *os.Root, target string, info os.FileInfo, remote File, compare model.Compare) (string, error) {
 	modified := remote.ModifiedAt()
 	if compare.Time && !modified.IsZero() {
 		delta := modified.Sub(info.ModTime())
@@ -265,7 +307,7 @@ func diffReason(root *os.Root, target string, remote File, compare model.Compare
 			return "", err
 		}
 		hash := md5.New()
-		_, err = io.Copy(hash, file)
+		_, err = io.Copy(hash, &contextReader{ctx: ctx, source: file})
 		file.Close()
 		if err != nil {
 			return "", err
@@ -275,6 +317,18 @@ func diffReason(root *os.Root, target string, remote File, compare model.Compare
 		}
 	}
 	return "", nil
+}
+
+type contextReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r *contextReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(buffer)
 }
 
 func compileGlobs(patterns []string) []*regexp.Regexp {

@@ -31,6 +31,7 @@ type runRecord struct {
 
 // maxConsecutiveFailures stops a run whose files keep failing, for example on a full disk.
 const maxConsecutiveFailures = 3
+
 type RunRequest struct {
 	ExpectedRevision int64  `json:"expectedRevision"`
 	RequestID        string `json:"requestId"`
@@ -49,8 +50,10 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 	if err = e.require(ctx, p, "jobs:run", jobID); err != nil {
 		return model.Run{}, err
 	}
-	if _, _, err = e.Root(saved.Job.DestinationRootID); err != nil {
-		return model.Run{}, err
+	if saved.View.Status != "applied" {
+		if _, _, err = e.Root(saved.Job.DestinationRootID); err != nil {
+			return model.Run{}, err
+		}
 	}
 	var result model.Run
 	jobChanged := false
@@ -424,6 +427,7 @@ func (e *Engine) loop(ctx context.Context) {
 		}
 	}
 }
+
 // execute runs one queued run to a final state. It returns true only when the run
 // could not be claimed or closed because of a store failure, so the caller backs off.
 func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
@@ -607,6 +611,7 @@ func (e *Engine) dispatchAllowed(ctx context.Context, tx *store.Tx, run runRecor
 	}
 	return nil
 }
+
 // recordOutcome stores one file's result and adjusts the run's counters by the
 // difference from that file's previous result, so recording the same file twice
 // (as startup reconciliation may) never counts it twice and nothing is rescanned.

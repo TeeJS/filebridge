@@ -353,3 +353,56 @@ func TestEmptyServiceContractUsesArraysAndProviderEnums(t *testing.T) {
 		t.Fatalf("root/provider contract mismatch: %+v %+v", config.Roots, accounts)
 	}
 }
+
+func TestAutonomousOverrideRequiresApprovalAndPlainRunPreservesRevision(t *testing.T) {
+	e, owner, job, _ := setupRun(t, true)
+	ctx := context.Background()
+	_, token, err := e.Auth.Create(ctx, "Agent", []string{"jobs:run", "jobs:propose", "proposals:read"}, []string{job.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := e.Auth.Authenticate(ctx, "Bearer "+token)
+	changed := "https://drive.google.com/drive/folders/next_month123"
+	proposal, err := e.Preview(ctx, agent, job.ID, model.PreviewRequest{ExpectedRevision: 1, RequestID: "autonomous-change-01", SourceURL: &changed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.ApplyProposal(ctx, agent, proposal.ID); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("autonomous override bypassed approval: %v", err)
+	}
+	decided, err := e.DecideProposal(ctx, owner, proposal.ID, true)
+	if err != nil || decided.DecidedBy != "Owner" || decided.DecidedAt == nil {
+		t.Fatalf("approval audit missing: %+v %v", decided, err)
+	}
+	ordinary, err := e.Preview(ctx, owner, job.ID, model.PreviewRequest{ExpectedRevision: 1, RequestID: "ordinary-unchanged-01"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.DecideProposal(ctx, owner, ordinary.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.ApplyProposal(ctx, owner, ordinary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := e.GetJob(ctx, owner, job.ID)
+	if err != nil || current.Revision != 1 || run.Revision != 1 {
+		t.Fatal("run invalidated an unchanged job editor")
+	}
+	planBefore, err := e.State.Get(ctx, planKind, ordinary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.recordOutcome(ctx, run.ID, model.FileOutcome{RelativePath: "models/model.stl", State: "downloaded", Bytes: 3, SHA256: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.recordOutcome(ctx, run.ID, model.FileOutcome{RelativePath: "models/model.stl", State: "downloaded", Bytes: 3, SHA256: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := e.State.Get(ctx, "run", run.ID)
+	saved, _ := store.Decode[runRecord](row)
+	planAfter, _ := e.State.Get(ctx, planKind, ordinary.ID)
+	if saved.View.Files != 1 || saved.View.Bytes != 3 || len(row.Payload) > 16384 || planAfter.Version != planBefore.Version {
+		t.Fatal("file bookkeeping duplicated totals or rewrote the immutable plan")
+	}
+}

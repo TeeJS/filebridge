@@ -48,7 +48,7 @@ func (e *Engine) driveSource() drive.Source {
 	if e.Options.DriveSource != nil {
 		return e.Options.DriveSource
 	}
-	return &drive.Client{HTTP: netguard.NewClient(netguard.Policy{Hosts: []string{"www.googleapis.com", "drive.usercontent.google.com"}, ServiceSuffixes: []string{"googleusercontent.com"}}), Token: e.GoogleAccessToken}
+	return &drive.Client{HTTP: netguard.NewClient(netguard.Policy{Hosts: []string{"www.googleapis.com", "drive.usercontent.google.com"}, ServiceSuffixes: []string{"googleusercontent.com"}}), Token: e.GoogleAccessToken, ForceToken: e.ForceGoogleAccessToken}
 }
 
 func (e *Engine) Preview(ctx context.Context, p auth.Principal, jobID string, input model.PreviewRequest) (model.Proposal, error) {
@@ -310,6 +310,7 @@ func (e *Engine) DecideProposal(ctx context.Context, p auth.Principal, id string
 		}
 		decided := time.Now().UTC()
 		saved.DecidedBy, saved.DeciderID, saved.DecidedAt = p.Name, p.CredentialID, &decided
+		saved.View.DecidedBy, saved.View.DecidedAt = p.Name, &decided
 		next, err := store.Encode("proposal", id, saved)
 		if err != nil {
 			return err

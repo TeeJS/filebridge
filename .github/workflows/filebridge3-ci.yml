@@ -56,6 +56,19 @@ jobs:
         working-directory: v3/worker
       - run: npx playwright install --with-deps chromium
         working-directory: v3/worker
+      - name: Permit Chromium user namespaces on this ephemeral runner
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          profile_file="$RUNNER_TEMP/filebridge-chromium.apparmor"
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n' > "$profile_file"
+          profile_index=0
+          while IFS= read -r browser_binary; do
+            profile_index=$((profile_index + 1))
+            printf 'profile filebridge-ci-%s "%s" flags=(unconfined) {\n  userns,\n}\n' "$profile_index" "$browser_binary" >> "$profile_file"
+          done < <(find "$HOME/.cache/ms-playwright" -type f \( -name chrome -o -name chrome-headless-shell \))
+          test "$profile_index" -gt 0
+          sudo apparmor_parser -r "$profile_file"
       - run: npm test
         working-directory: v3/worker
         env:

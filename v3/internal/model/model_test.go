@@ -19,8 +19,8 @@ func TestUnavailableRootsAndCapabilityRedaction(t *testing.T) {
 	if strings.Contains(redacted, "secret") {
 		t.Fatalf("capability leaked: %s", redacted)
 	}
-	if !job.Compare.Content {
-		t.Fatal("new Drive job omitted content comparison by default")
+	if job.Compare.Content || !job.Compare.Time || !job.Compare.Size {
+		t.Fatal("new Drive job should use time/size without rehashing unchanged files")
 	}
 }
 

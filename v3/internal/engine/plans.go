@@ -51,8 +51,8 @@ func dropPlan(ctx context.Context, tx *store.Tx, id string) error {
 	return tx.Delete(ctx, planKind, id, r.Version)
 }
 
-// sameDraft compares two job drafts by their stored form, so nil and empty lists
-// that serialize alike are not treated as a change.
+// sameDraft compares stored job forms. Defaults normalizes optional lists before
+// storage; a plain run therefore preserves the configuration revision.
 func sameDraft(a, b model.JobDraft) bool {
 	return inputHash(a) == inputHash(b)
 }
