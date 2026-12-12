@@ -51,7 +51,7 @@ const form = reactive<FormState>({
   cron: '0 3 * * *',
   timeZone: '',
   missedPolicy: 'once',
-  compare: { mode: 'changed', time: true, size: true, content: true, newerOnly: false },
+  compare: { mode: 'changed', time: true, size: true, content: false, newerOnly: false },
   subfolderFromSource: false,
   include: '',
   exclude: '',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { errorMessage, newRequestId } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Job, LoginSession } from '../api/types'
@@ -26,6 +26,56 @@ function closeMenu(event: Event): void {
   const target = event.target
   if (target instanceof Element) target.closest('details')?.removeAttribute('open')
 }
+
+function closeAllMenus(except?: Element): void {
+  for (const menu of document.querySelectorAll('details.menu[open]')) {
+    if (menu !== except) menu.removeAttribute('open')
+  }
+}
+
+function onOutsidePress(event: Event): void {
+  const target = event.target
+  closeAllMenus(target instanceof Element ? (target.closest('details.menu') ?? undefined) : undefined)
+}
+
+function onViewportChange(): void {
+  closeAllMenus()
+}
+
+/**
+ * The table scrolls sideways, which would clip a menu positioned inside it. When a row
+ * menu opens, pin its panel to the viewport next to its button instead, above the button
+ * if there is no room below.
+ */
+function placeMenu(event: Event): void {
+  const menu = event.target
+  if (!(menu instanceof HTMLDetailsElement) || !menu.open) return
+  closeAllMenus(menu)
+  const button = menu.querySelector('summary')
+  const panel = menu.querySelector<HTMLElement>(':scope > div')
+  if (!button || !panel) return
+  const at = button.getBoundingClientRect()
+  const gap = 4
+  panel.style.position = 'fixed'
+  panel.style.right = `${Math.max(8, window.innerWidth - at.right)}px`
+  panel.style.left = 'auto'
+  const height = panel.offsetHeight
+  const below = at.bottom + gap
+  const fitsBelow = below + height <= window.innerHeight - 8
+  panel.style.top = `${fitsBelow ? below : Math.max(8, at.top - gap - height)}px`
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onOutsidePress)
+  window.addEventListener('resize', onViewportChange)
+  // Capture, so scrolling inside the page content or the table also closes the menu.
+  window.addEventListener('scroll', onViewportChange, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onOutsidePress)
+  window.removeEventListener('resize', onViewportChange)
+  window.removeEventListener('scroll', onViewportChange, true)
+})
 
 async function act(job: Job, work: () => Promise<unknown>): Promise<void> {
   busyId.value = job.id
@@ -197,13 +247,20 @@ async function confirmDelete(): Promise<void> {
                   >
                     Run
                   </button>
-                  <details class="menu">
+                  <details
+                    class="menu"
+                    @toggle="placeMenu"
+                  >
                     <summary :aria-label="'More actions for ' + job.name">
                       •••
                     </summary>
                     <div>
-                      <RouterLink :to="{ name: 'job-edit', params: { id: job.id } }">Edit</RouterLink>
-                      <RouterLink :to="{ name: 'history', query: { job: job.id } }">Run history</RouterLink>
+                      <RouterLink :to="{ name: 'job-edit', params: { id: job.id } }">
+                        Edit
+                      </RouterLink>
+                      <RouterLink :to="{ name: 'history', query: { job: job.id } }">
+                        Run history
+                      </RouterLink>
                       <button
                         type="button"
                         :disabled="job.sourceUrlRedacted"

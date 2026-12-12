@@ -22,7 +22,20 @@ watch(
   >
     <aside class="rail">
       <div class="brand">
-        FileBridge <span>3.0</span>
+        <svg
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <path
+            d="M2.5 6.5A2.5 2.5 0 0 1 5 4h4.2l2.2 2.4H19A2.5 2.5 0 0 1 21.5 8.9V10H2.5z"
+            fill="#2f6bff"
+          />
+          <path
+            d="M2.5 9.5h19l-1.3 8.4A2.5 2.5 0 0 1 17.7 20H6.3a2.5 2.5 0 0 1-2.5-2.1z"
+            fill="#5b8cff"
+          />
+        </svg>
+        <span class="brand-name">FileBridge <span>3.0</span></span>
       </div>
       <nav
         class="nav"
