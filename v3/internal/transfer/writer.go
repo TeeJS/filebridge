@@ -1,0 +1,344 @@
+// Package transfer owns the boundary between provider bytes and destination files.
+// A journal must durably save each transition before Put returns. The executor
+// never writes through an unrooted path and never copies over an existing file.
+package transfer
+
+import (
+	"context"
+	"crypto/md5" // Provider checksums are an integrity signal, not authentication.
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/TeeJS/filebridge/v3/internal/pathguard"
+)
+
+type Intent struct {
+	ID           string    `json:"id"`
+	RunID        string    `json:"runId"`
+	RootID       string    `json:"rootId"`
+	RelativePath string    `json:"relativePath"`
+	State        string    `json:"state"`
+	Outcome      string    `json:"outcome,omitempty"`
+	SHA256       string    `json:"sha256,omitempty"`
+	Bytes        int64     `json:"bytes"`
+	Fault        string    `json:"fault,omitempty"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+func (i Intent) stage() string {
+	return path.Join(path.Dir(i.RelativePath), ".filebridge3-"+i.ID+".part")
+}
+func (i Intent) backup() string {
+	return path.Join(path.Dir(i.RelativePath), ".filebridge3-"+i.ID+".backup")
+}
+
+type Journal interface {
+	Put(context.Context, Intent) error
+	Pending(context.Context) ([]Intent, error)
+}
+
+// Destination is captured when the run is planned. SHA256 is required for an
+// existing destination; a metadata-only check cannot detect same-size edits.
+type Destination struct {
+	Exists bool   `json:"exists"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+type Spec struct {
+	RunID, RootID, RelativePath string
+	ExpectedBytes               *int64
+	ExpectedMD5                 string
+	ExpectedSHA256              string
+	Destination                 Destination
+	ModifiedAt                  time.Time
+}
+
+type Result struct {
+	IntentID string   `json:"intentId"`
+	Bytes    int64    `json:"bytes"`
+	SHA256   string   `json:"sha256"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+type Writer struct {
+	Root    *os.Root
+	Journal Journal
+}
+
+// Inspect fails on unreadable paths, symlinks or nonregular files. It never
+// interprets an access error as a missing destination.
+func Inspect(root *os.Root, name string) (Destination, error) {
+	if err := pathguard.Relative(name); err != nil {
+		return Destination{}, err
+	}
+	if err := noLinks(root, name); err != nil {
+		return Destination{}, err
+	}
+	f, err := root.Open(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return Destination{}, nil
+	}
+	if err != nil {
+		return Destination{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return Destination{}, fmt.Errorf("destination is not a readable regular file")
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return Destination{}, err
+	}
+	return Destination{Exists: true, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+func noLinks(root *os.Root, name string) error {
+	parts := strings.Split(name, "/")
+	for n := range parts {
+		info, err := root.Lstat(strings.Join(parts[:n+1], "/"))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (n < len(parts)-1 && !info.IsDir()) {
+			return fmt.Errorf("destination path contains a link or non-directory component")
+		}
+	}
+	return nil
+}
+
+func (w Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Result, err error) {
+	if w.Root == nil || w.Journal == nil || source == nil || spec.RunID == "" || spec.RootID == "" {
+		return out, errors.New("writer requires a root, durable journal, source and run identity")
+	}
+	if err := pathguard.Relative(spec.RelativePath); err != nil {
+		return out, err
+	}
+	if spec.ExpectedBytes != nil && *spec.ExpectedBytes < 0 {
+		return out, errors.New("expected size cannot be negative")
+	}
+	if spec.Destination.Exists && !validDigest(spec.Destination.SHA256, 32) {
+		return out, errors.New("existing destination needs a SHA-256 fingerprint")
+	}
+	if (spec.ExpectedMD5 != "" && !validDigest(spec.ExpectedMD5, 16)) || (spec.ExpectedSHA256 != "" && !validDigest(spec.ExpectedSHA256, 32)) {
+		return out, errors.New("invalid expected checksum")
+	}
+	if err := noLinks(w.Root, spec.RelativePath); err != nil {
+		return out, err
+	}
+	for _, suffix := range []string{".~fsync-old", ".~fsync-dl"} {
+		if _, err := w.Root.Lstat(spec.RelativePath + suffix); err == nil {
+			return out, errors.New("legacy recovery file exists; reconcile it before this run")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return out, err
+		}
+	}
+	if err := w.Root.MkdirAll(path.Dir(spec.RelativePath), 0750); err != nil {
+		return out, err
+	}
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return out, err
+	}
+	i := Intent{ID: hex.EncodeToString(token[:]), RunID: spec.RunID, RootID: spec.RootID, RelativePath: spec.RelativePath, State: "writing"}
+	out.IntentID = i.ID
+	if err := w.save(ctx, &i); err != nil {
+		return out, fmt.Errorf("record write intent: %w", err)
+	}
+	// Failed writes remain known to recovery. Do not discard a backup just to
+	// make cleanup look successful. Recovery runs with a fresh context.
+	defer func() {
+		if err != nil {
+			i.Fault = err.Error()
+			_ = w.save(context.WithoutCancel(ctx), &i)
+		}
+	}()
+	f, err := w.Root.OpenFile(i.stage(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return out, err
+	}
+	h, m := sha256.New(), md5.New()
+	reader := io.Reader(&contextReader{ctx: ctx, source: source})
+	if spec.ExpectedBytes != nil {
+		reader = io.LimitReader(reader, *spec.ExpectedBytes+1)
+	}
+	i.Bytes, err = io.Copy(io.MultiWriter(f, h, m), reader)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return out, fmt.Errorf("stage download: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	stagedDigest := hex.EncodeToString(h.Sum(nil))
+	if (spec.ExpectedBytes != nil && i.Bytes != *spec.ExpectedBytes) || (spec.ExpectedMD5 != "" && !strings.EqualFold(spec.ExpectedMD5, hex.EncodeToString(m.Sum(nil)))) || (spec.ExpectedSHA256 != "" && !strings.EqualFold(spec.ExpectedSHA256, stagedDigest)) {
+		return out, errors.New("download size or checksum did not match the source")
+	}
+	i.SHA256 = stagedDigest
+	i.State = "verified"
+	if err := w.save(ctx, &i); err != nil {
+		return out, err
+	}
+	dest, err := Inspect(w.Root, i.RelativePath)
+	if err != nil {
+		return out, err
+	}
+	if dest.Exists != spec.Destination.Exists || (dest.Exists && !strings.EqualFold(dest.SHA256, spec.Destination.SHA256)) {
+		return out, errors.New("destination changed since preview; preview again")
+	}
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	i.State = "replacing"
+	if err := w.save(ctx, &i); err != nil {
+		return out, err
+	}
+	if dest.Exists {
+		if err := w.Root.Rename(i.RelativePath, i.backup()); err != nil {
+			return out, fmt.Errorf("preserve prior destination: %w", err)
+		}
+	}
+	if err := w.Root.Rename(i.stage(), i.RelativePath); err != nil {
+		// Only restore into a missing path; never delete something another
+		// program has put there while the replacement was in progress.
+		if dest.Exists {
+			if _, statErr := w.Root.Lstat(i.RelativePath); errors.Is(statErr, os.ErrNotExist) {
+				_ = w.Root.Rename(i.backup(), i.RelativePath)
+			}
+		}
+		return out, fmt.Errorf("commit replacement; recovery may be required: %w", err)
+	}
+	if !spec.ModifiedAt.IsZero() {
+		if err := setTimes(w.Root, i.RelativePath, time.Now(), spec.ModifiedAt); err != nil {
+			out.Warnings = append(out.Warnings, "download committed, but source timestamp could not be set")
+		}
+	}
+	if err := syncParent(w.Root, i.RelativePath); err != nil {
+		out.Warnings = append(out.Warnings, "filesystem does not support directory flush; power-loss durability is limited")
+	}
+	i.State = "committed"
+	i.Outcome = "committed"
+	if err := w.save(context.WithoutCancel(ctx), &i); err != nil {
+		return out, fmt.Errorf("file committed; journal recovery required: %w", err)
+	}
+	if err := w.cleanup(context.WithoutCancel(ctx), &i); err != nil {
+		out.Warnings = append(out.Warnings, "download committed; recovery-file cleanup is pending")
+	}
+	out.Bytes, out.SHA256 = i.Bytes, i.SHA256
+	return out, nil
+}
+
+func (w Writer) save(ctx context.Context, i *Intent) error {
+	i.UpdatedAt = time.Now().UTC()
+	return w.Journal.Put(ctx, *i)
+}
+
+func (w Writer) cleanup(ctx context.Context, i *Intent) error {
+	for _, name := range []string{i.stage(), i.backup()} {
+		if err := w.Root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	i.State = "cleaned"
+	return w.save(ctx, i)
+}
+
+// Recover reconciles only journal-owned files under this configured root.
+// Conflicting final files are preserved along with their backups for human review.
+func (w Writer) Recover(ctx context.Context, rootID string) []error {
+	intents, err := w.Journal.Pending(ctx)
+	if err != nil {
+		return []error{err}
+	}
+	var failures []error
+	for _, i := range intents {
+		if i.RootID != rootID {
+			continue
+		}
+		if err := w.recoverOne(ctx, &i); err != nil {
+			failures = append(failures, fmt.Errorf("intent %s: %w", i.ID, err))
+		}
+	}
+	return failures
+}
+
+func (w Writer) recoverOne(ctx context.Context, i *Intent) error {
+	if !validDigest(i.ID, 16) || i.ID != strings.ToLower(i.ID) || pathguard.Relative(i.RelativePath) != nil {
+		return errors.New("invalid recovery record")
+	}
+	current, err := Inspect(w.Root, i.RelativePath)
+	if err != nil {
+		return err
+	}
+	if validDigest(i.SHA256, 32) && current.Exists && strings.EqualFold(i.SHA256, current.SHA256) {
+		i.State = "committed"
+		i.Outcome = "committed"
+		if err := w.save(ctx, i); err != nil {
+			return err
+		}
+		return w.cleanup(ctx, i)
+	}
+	if i.State == "committed" || i.Outcome == "committed" {
+		return errors.New("committed destination is missing or changed; recovery requires review")
+	}
+	backup, err := w.Root.Lstat(i.backup())
+	if err == nil {
+		if !backup.Mode().IsRegular() || current.Exists {
+			return errors.New("recovery conflicts with current destination; both files preserved")
+		}
+		if err := w.Root.Rename(i.backup(), i.RelativePath); err != nil {
+			return fmt.Errorf("restore previous file: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	i.State = "interrupted"
+	i.Outcome = "interrupted"
+	if err := w.save(ctx, i); err != nil {
+		return err
+	}
+	return w.cleanup(ctx, i)
+}
+
+func validDigest(value string, bytes int) bool {
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == bytes
+}
+
+func syncParent(root *os.Root, relative string) error {
+	f, err := root.Open(path.Dir(relative))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+type contextReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r *contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(p)
+}
