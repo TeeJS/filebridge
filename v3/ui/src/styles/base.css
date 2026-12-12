@@ -175,7 +175,10 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 .dialog { background: var(--surface); border: 1px solid var(--field-line); border-radius: var(--radius); padding: 1.4rem; max-width: 30rem; width: 100%; }
 .dialog .actions { justify-content: flex-end; margin-top: 1.25rem; }
 .signin { min-height: 100%; display: grid; place-items: center; padding: 1.5rem; }
-.signin form { width: 100%; max-width: 26rem; display: grid; gap: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.75rem; }
+.signin form, .signin-panel { width: 100%; max-width: 26rem; display: grid; gap: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.75rem; }
+.signin-panel h1 { font-size: 1.6rem; }
+.signin-panel .notice, .signin-panel p { margin: 0; }
+.signin-panel button { justify-self: start; }
 
 .pager { display: flex; align-items: center; gap: 0.75rem; color: var(--muted); margin-bottom: 1rem; }
 .token-once { display: block; padding: 0.7rem; background: var(--bg); border: 1px solid var(--field-line); border-radius: 6px; overflow-wrap: anywhere; user-select: all; }

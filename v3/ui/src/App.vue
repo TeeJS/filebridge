@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { watch } from 'vue'
+import { ref, watch } from 'vue'
 import RunBar from './components/RunBar.vue'
+import { googleResult } from './lib/googleResult'
 import { data, inboxCount, startData, stopData } from './stores/data'
 import { session, signOut } from './stores/session'
+import GoogleResultView from './views/GoogleResultView.vue'
 import SignInView from './views/SignInView.vue'
+
+// A Google sign-in returns to a new tab that has no access token. Tell the person what
+// happened there instead of asking them to sign in first.
+const googleCallback = ref(googleResult(window.location.pathname, window.location.search))
 
 watch(
   () => session.status,
@@ -15,7 +21,12 @@ watch(
 </script>
 
 <template>
-  <SignInView v-if="session.status !== 'signed_in'" />
+  <GoogleResultView
+    v-if="session.status === 'signed_out' && googleCallback"
+    :result="googleCallback"
+    @dismiss="googleCallback = null"
+  />
+  <SignInView v-else-if="session.status !== 'signed_in'" />
   <div
     v-else
     class="shell"

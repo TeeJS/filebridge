@@ -6,6 +6,7 @@ import { api } from '../api/endpoints'
 import type { Account } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { formatDateTime } from '../lib/format'
+import { googleFailure } from '../lib/googleResult'
 import type { Tone } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
@@ -14,7 +15,9 @@ const route = useRoute()
 
 const accounts = ref<Account[] | null>(null)
 const error = ref('')
-const notice = ref(route.query.connected === 'google' ? 'Google Drive is connected.' : '')
+/** The outcome of a Google sign-in that returned to this tab; cleared by the next action. */
+const googleError = ref(googleFailure(route.query.googleError) ?? '')
+const notice = ref(googleError.value === '' && route.query.connected === 'google' ? 'Google Drive is connected.' : '')
 const busy = ref(false)
 const confirmDisconnect = ref(false)
 /** A sign-in page the engine has prepared; shown as a link so the browser does not block it. */
@@ -65,6 +68,7 @@ async function run(work: () => Promise<void>): Promise<void> {
   busy.value = true
   error.value = ''
   notice.value = ''
+  googleError.value = ''
   try {
     await work()
   } catch (err) {
@@ -139,6 +143,13 @@ onMounted(() => {
       role="status"
     >
       {{ notice }}
+    </div>
+    <div
+      v-if="googleError"
+      class="notice bad"
+      role="alert"
+    >
+      {{ googleError }}
     </div>
     <div
       v-if="error"
