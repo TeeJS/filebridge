@@ -16,12 +16,15 @@ go test ./internal/... ./cmd/filebridge
 go build -o bin/filebridge3.exe ./cmd/filebridge
 New-Item -ItemType Directory -Force .local/destination
 ./bin/filebridge3.exe init --data-dir .local/state --key-file .local/secrets/state.key
+./bin/filebridge3.exe root-enroll --data-dir .local/state --key-file .local/secrets/state.key --root "pilot=$((Get-Location).Path)\.local\destination" --confirm-root pilot
 ./bin/filebridge3.exe serve --data-dir .local/state --key-file .local/secrets/state.key --root "pilot=$((Get-Location).Path)\.local\destination"
 ```
 
 Open `http://127.0.0.1:17331`. Read the management token from `.local/state/admin.token` and enter it on the sign-in screen. FileBridge does not print it. The UI retains it only in memory; reload signs out. `.local` and `bin` are ignored by Git. `init` refuses existing state or secrets; `serve` never creates a replacement key. The encryption key must stay outside the state directory and every destination root. On Windows generated secret files have a protected owner/SYSTEM DACL; on Unix they use mode 0600. Existing destination directories are opened, never created as a substitute for a missing mount.
 
 Environment equivalents are `FILEBRIDGE_DATA_DIR`, `FILEBRIDGE_KEY_FILE`, `FILEBRIDGE_ADMIN_TOKEN_FILE`, `FILEBRIDGE_LISTEN`, `FILEBRIDGE_PUBLIC_URL` and `FILEBRIDGE_TIME_ZONE`. Repeat `--root id=absolute-path` for independent non-overlapping destinations, or pass `--roots-json` / `FILEBRIDGE_ROOTS_JSON` as an array of `{id,label,path}` objects. Root IDs start with a lower-case letter and contain at most 40 lower-case letters, digits or hyphens. Schedules use explicit IANA time zones. The same state directory has one engine owner; separate machines/installs have distinct job sets.
+
+Every root also needs offline owner enrollment. `serve` never creates or repairs its reserved marker; an empty mountpoint cannot acquire an old destination's authority on restart. Proposals, writes and journal recovery bind to the verified enrollment. Replacement invalidates old queue/approval snapshots and preserves unknown recovery files. See [destination enrollment](docs/destination-enrollment.md); never enroll a live or legacy destination during development.
 
 Non-loopback binding requires the canonical HTTPS reverse-proxy origin through `--public-url`. The proxy must preserve that exact Host and provide HTTPS to clients. Restrict the engine port to the proxy host or a private container network; the Host gate does not encrypt the proxy-to-engine connection. Only the configured canonical Host is accepted remotely. Literal loopback/localhost also requires a loopback peer address. No unauthenticated API is provided beyond health and the browser-bound OAuth callback. Twenty failed bearer attempts from the direct peer address in one minute temporarily block that peer; forwarded-address headers are not trusted, so users behind one proxy share this limit.
 

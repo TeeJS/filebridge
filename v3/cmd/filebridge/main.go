@@ -43,6 +43,7 @@ func env(name, fallback string) string {
 type options struct {
 	data, key, admin, listen, public, zone string
 	rootsJSON                              string
+	confirmRoot                            string
 	workerURL, workerToken, workerSpool    string
 	webMaxFileBytes                        int64
 	roots                                  rootFlags
@@ -61,6 +62,7 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&value.zone, "time-zone", env("FILEBRIDGE_TIME_ZONE", "America/Denver"), "IANA time zone")
 	flags.Var(&value.roots, "root", "Configured existing destination: id=absolute-path (repeatable)")
 	flags.StringVar(&value.rootsJSON, "roots-json", env("FILEBRIDGE_ROOTS_JSON", ""), "Deployment roots as a JSON array of id/label/path objects")
+	flags.StringVar(&value.confirmRoot, "confirm-root", "", "Root ID deliberately selected for offline enrollment")
 	flags.StringVar(&value.workerURL, "worker-url", env("FILEBRIDGE_WORKER_URL", ""), "Private browser worker origin")
 	flags.StringVar(&value.workerToken, "worker-token-file", env("FILEBRIDGE_WORKER_TOKEN_FILE", ""), "Private worker bearer file")
 	flags.StringVar(&value.workerSpool, "worker-spool", env("FILEBRIDGE_WORKER_SPOOL", ""), "Existing read-only worker spool mount")
@@ -294,14 +296,14 @@ func serve(ctx context.Context, value options) error {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: filebridge init|serve --data-dir PATH --key-file PATH [--root id=PATH]")
+		return errors.New("usage: filebridge init|serve|root-enroll|root-reenroll --data-dir PATH --key-file PATH [--root id=PATH]")
 	}
 	if args[0] == "version" {
 		fmt.Fprintln(os.Stdout, model.Version)
 		return nil
 	}
-	if args[0] != "init" && args[0] != "serve" {
-		return errors.New("choose init, serve or version")
+	if args[0] != "init" && args[0] != "serve" && args[0] != "root-enroll" && args[0] != "root-reenroll" {
+		return errors.New("choose init, serve, root-enroll, root-reenroll or version")
 	}
 	value, err := parse(args[0], args[1:])
 	if err != nil {
@@ -309,6 +311,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if args[0] == "init" {
 		return initialize(ctx, value)
+	}
+	if args[0] == "root-enroll" || args[0] == "root-reenroll" {
+		return enrollDestination(ctx, value, args[0] == "root-reenroll")
 	}
 	return serve(ctx, value)
 }

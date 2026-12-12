@@ -23,6 +23,9 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func testEngine(t *testing.T) (*Engine, auth.Principal) {
+	return testEngineEnrollment(t, true)
+}
+func testEngineEnrollment(t *testing.T, enroll bool) (*Engine, auth.Principal) {
 	t.Helper()
 	ctx := context.Background()
 	base := t.TempDir()
@@ -47,6 +50,11 @@ func testEngine(t *testing.T) (*Engine, auth.Principal) {
 	p, err := e.Auth.Authenticate(ctx, "Bearer "+token)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if enroll {
+		if _, err = e.EnrollRoot(ctx, p, "pilot", "pilot", false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return e, p
 }

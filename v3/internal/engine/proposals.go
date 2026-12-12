@@ -16,6 +16,7 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/netguard"
 	"github.com/TeeJS/filebridge/v3/internal/store"
+	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
 
 // proposalRecord is the small, mutable row. The plan itself is a separate immutable
@@ -28,6 +29,7 @@ type proposalRecord struct {
 	RunDate            time.Time
 	Scheduled          bool
 	RuleID, RuleHash   string
+	RootBinding        transfer.RootBinding
 	// PlanFiles and PlanErrors are the plan's copy and error counts.
 	PlanFiles, PlanErrors int
 	// PlanDropped is set once the plan was removed because it can no longer be applied.
@@ -128,7 +130,7 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	if fields := draft.Validate(e.rootViews()); len(fields) > 0 {
 		return model.Proposal{}, validation(fields)
 	}
-	root, _, err := e.Root(draft.DestinationRootID)
+	root, _, binding, err := e.rootWithBinding(draft.DestinationRootID, nil)
 	if err != nil {
 		return model.Proposal{}, err
 	}
@@ -155,6 +157,9 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	if err != nil {
 		return model.Proposal{}, err
 	}
+	if _, _, _, err = e.rootWithBinding(draft.DestinationRootID, &binding); err != nil {
+		return model.Proposal{}, err
+	}
 	id := model.ID()
 	counts := planned.Counts()
 	if web != nil && len(web.Items) > 0 {
@@ -166,6 +171,7 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		view.ExpiresAt = now.Add(7 * 24 * time.Hour)
 	}
 	saved := proposalRecord{View: view, Job: draft, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate, Scheduled: p.Role == "system", PlanFiles: len(planned.Copies), PlanErrors: len(planned.Errors), Overrides: !sameDraft(draft, job.View.JobDraft)}
+	saved.RootBinding = binding
 	if web != nil {
 		saved.RuleID, saved.RuleHash = web.Rule.ID, web.RuleHash
 	}
@@ -205,6 +211,9 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 			}
 		}
 		if err = ruleCurrent(ctx, tx, saved.RuleID, saved.RuleHash); err != nil {
+			return err
+		}
+		if err = rootCurrent(ctx, tx, e.InstanceID, saved.Job.DestinationRootID, saved.RootBinding); err != nil {
 			return err
 		}
 		// A retried request must get its original answer, not a "too many" refusal.
@@ -344,7 +353,7 @@ func (e *Engine) DecideProposal(ctx context.Context, p auth.Principal, id string
 			}
 			saved.PlanDropped = true
 		} else {
-			if err = proposalCurrent(ctx, tx, saved); err != nil {
+			if err = e.proposalCurrent(ctx, tx, saved); err != nil {
 				return err
 			}
 			if saved.View.Status != "pending" && saved.View.Status != "approved" {
@@ -380,7 +389,7 @@ func (e *Engine) DecideProposal(ctx context.Context, p auth.Principal, id string
 	}
 	return view, err
 }
-func proposalCurrent(ctx context.Context, tx *store.Tx, saved proposalRecord) error {
+func (e *Engine) proposalCurrent(ctx context.Context, tx *store.Tx, saved proposalRecord) error {
 	if !time.Now().Before(saved.View.ExpiresAt) {
 		return fail("stale_proposal", "This preview expired; create a new one.")
 	}
@@ -394,6 +403,12 @@ func proposalCurrent(ctx context.Context, tx *store.Tx, saved proposalRecord) er
 	}
 	if r.State == "deleted" || job.View.Revision != saved.View.ExpectedRevision {
 		return fail("stale_proposal", "The job changed after this preview; create a new one.")
+	}
+	if _, _, _, err = e.rootWithBinding(saved.Job.DestinationRootID, &saved.RootBinding); err != nil {
+		return err
+	}
+	if err = rootCurrent(ctx, tx, e.InstanceID, saved.Job.DestinationRootID, saved.RootBinding); err != nil {
+		return err
 	}
 	return ruleCurrent(ctx, tx, saved.RuleID, saved.RuleHash)
 }

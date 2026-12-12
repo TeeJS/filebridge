@@ -84,11 +84,11 @@ Rules that matter:
   its mount-point directory is still there, Docker starts normally and the engine sees
   an empty directory on the wrong disk. The same happens when Docker restarts the
   container by itself after a reboot, before the share is back.
-- **This draft does not yet protect against that.** The engine notices a destination
-  that changes while it runs, but not one that was already wrong when it started. A
-  check that each destination is the folder the owner approved is being designed. Until
-  it exists, do not point 3.0 at a real destination whose mount point can exist without
-  its share.
+- **Every destination requires offline owner enrollment.** The engine checks its
+  reserved marker against an encrypted binding on startup and before publication.
+  A blank mountpoint cannot acquire a missing marker during serve. The implementation
+  passes disposable Windows fixtures; the actual host mount/restart proof remains a
+  gate before using real destinations. See [destination enrollment](../docs/destination-enrollment.md).
 - A share that is mounted after the container started is not seen by the container.
   Restart the engine after mounting it.
 - **Back up the key and tokens separately from the state directory**, and keep their
@@ -152,9 +152,14 @@ FileBridge, not for a development PC.
    `docker compose --env-file filebridge.env -f compose.yaml -f compose.init.yaml run --rm --no-deps engine init`
    This writes `state.key` and `admin.token` into the engine secrets directory and
    creates the database. It prints no secret and refuses to run a second time.
-8. Start:
+8. Verify each intended mount, then enroll every configured root while the engine is
+   stopped. For the example root:
+   `docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml run --rm --no-deps engine root-enroll --confirm-root example`
+   This reads existing secrets and creates the reserved marker only inside the selected
+   destination. It starts neither service. Never use an unverified or legacy root.
+9. Start:
    `docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml up -d`
-9. Open the public HTTPS address and sign in with the contents of `admin.token`.
+10. Open the public HTTPS address and sign in with the contents of `admin.token`.
 
 `compose.init.yaml` needs Docker Compose 2.24 or later (`!reset`). `create_host_path`
 needs Compose 2.x with the long volume syntax, which this file uses throughout.
@@ -198,11 +203,10 @@ host-wide setting.
 - Engine and worker run as the same UID:GID. Staged files are mode 0640 and task
   directories 0750, so the engine can read what the worker staged. Running the two
   under different users would need a shared group and is not supported by this file.
-- Health checks are not defined. The engine image has no HTTP client, and every route
-  of both services needs a bearer token, the engine's `GET /api/v1/health` included.
-  A probe would need a token of its own; that was not worth adding. A reverse proxy
-  cannot use the health route without a token either: let it check that the port
-  accepts connections.
+- Container health checks are not defined. The engine image has no HTTP client.
+  A reverse proxy may use the public `GET /api/v1/health` with the canonical Host;
+  it returns only status/version and proves liveness, not destination/provider readiness.
+  Worker health requires its private bearer and stays on the private network.
 
 ## Updating and stopping
 
@@ -229,8 +233,8 @@ is used for real work there.
 4. **Mount proof on the host**, three cases. (a) Source path missing: `up` fails and
    nothing is created. (b) Share unmounted with its mount-point directory still
    present: the engine must report the root as unavailable and write nothing, after
-   `up` and again after Docker restarts the container by itself. **This case is
-   expected to fail until destination verification is built**; it blocks real use.
+   `up` and again after Docker restarts the container by itself. Disposable fixtures
+   pass this case; the real host result is still required.
    (c) Share mounted: the engine reports the root as available and writes with the
    expected owner and permissions.
 5. **Isolation proof**: from the worker, the state directory, key, management token and

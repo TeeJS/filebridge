@@ -122,7 +122,7 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 }
 
 func (e *Engine) publishWebItem(ctx context.Context, run runRecord, plan webPlan, item webItem, taskID string, staged []browserworker.Event, writer *transfer.Writer) error {
-	root, _, err := e.Root(run.DestinationRootID)
+	root, _, _, err := e.rootWithBinding(run.DestinationRootID, &run.RootBinding)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (e *Engine) publishWebItem(ctx context.Context, run runRecord, plan webPlan
 		if err = e.checkWebDispatch(ctx, run); err != nil {
 			return err
 		}
-		if _, _, err = e.Root(run.DestinationRootID); err != nil {
+		if _, _, _, err = e.rootWithBinding(run.DestinationRootID, &run.RootBinding); err != nil {
 			return err
 		}
 		if err = drive.CheckExistingName(root, targets[i]); err != nil {
@@ -266,10 +266,11 @@ func (e *Engine) writeWebArtifact(ctx context.Context, writer *transfer.Writer, 
 		pipe.CloseWithError(err)
 		done <- err
 	}()
-	result, err := writer.Write(copyCtx, transfer.Spec{RunID: run.View.ID, RootID: run.DestinationRootID, RelativePath: target, ExpectedBytes: &file.Bytes, ExpectedSHA256: file.SHA256, Destination: transfer.Destination{}}, reader)
+	result, err := writer.Write(copyCtx, transfer.Spec{RunID: run.View.ID, RootID: run.DestinationRootID, RelativePath: target, ExpectedBytes: &file.Bytes, ExpectedSHA256: file.SHA256, Destination: transfer.Destination{}, RootBinding: run.RootBinding, BeforePublish: func(check context.Context) error { return e.checkPublication(check, run) }}, reader)
 	reader.CloseWithError(err)
 	cancel()
 	copyErr := <-done
+	e.recoverPublicationRefusal(ctx, run, writer, err)
 	if err == nil {
 		err = copyErr
 	}

@@ -29,6 +29,7 @@ type runRecord struct {
 	BytesTotal             *int64
 	UnknownTotals          bool
 	RuleID, RuleHash       string
+	RootBinding            transfer.RootBinding
 }
 
 // maxConsecutiveFailures stops a run whose files keep failing, for example on a full disk.
@@ -56,7 +57,7 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		return model.Run{}, err
 	}
 	if saved.View.Status != "applied" {
-		if _, _, err = e.Root(saved.Job.DestinationRootID); err != nil {
+		if _, _, _, err = e.rootWithBinding(saved.Job.DestinationRootID, &saved.RootBinding); err != nil {
 			return model.Run{}, err
 		}
 	}
@@ -88,7 +89,7 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 			result = run.View
 			return err
 		}
-		if err = proposalCurrent(ctx, tx, saved); err != nil {
+		if err = e.proposalCurrent(ctx, tx, saved); err != nil {
 			return err
 		}
 		if saved.Scheduled && current.Role != "admin" && current.Role != "system" {
@@ -167,6 +168,7 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		result = model.Run{ID: model.ID(), JobID: jobID, JobName: job.View.Name, Revision: job.View.Revision, State: "queued", Trigger: trigger, ProposalID: id, CreatedAt: time.Now().UTC(), Warnings: []string{}}
 		run := runRecord{View: result, Principal: runPrincipal, AuthorizationExpiresAt: saved.View.ExpiresAt, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
 		run.RuleID, run.RuleHash, run.UnknownTotals = saved.RuleID, saved.RuleHash, saved.View.Preview.Counts.Files == nil
+		run.RootBinding = saved.RootBinding
 		if maxQueueAge := time.Now().Add(30 * time.Minute); run.AuthorizationExpiresAt.After(maxQueueAge) {
 			run.AuthorizationExpiresAt = maxQueueAge
 		}
@@ -395,6 +397,10 @@ func (e *Engine) signal() {
 // an interrupted transfer; it reconciles already committed bytes and stops it.
 func (e *Engine) Start(ctx context.Context) error {
 	e.mu.Lock()
+	if e.closed || e.enrolling {
+		e.mu.Unlock()
+		return errors.New("engine is closed or destination enrollment is in progress")
+	}
 	if e.stop != nil {
 		e.mu.Unlock()
 		return errors.New("engine runtime already started")
@@ -520,7 +526,7 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 		return e.finish(closing, id, "failed", "The approved plan for this run could not be read; create a fresh preview.") != nil
 	}
 	source := e.driveSource()
-	_, writer, err := e.Root(run.DestinationRootID)
+	_, writer, _, err := e.rootWithBinding(run.DestinationRootID, &run.RootBinding)
 	if err != nil {
 		return e.finish(closing, id, "failed", safeMessage(err)) != nil
 	}
@@ -557,7 +563,7 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 			e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "failed", Message: safeMessage(err)})
 			break
 		}
-		if _, _, err = e.Root(run.DestinationRootID); err != nil {
+		if _, _, _, err = e.rootWithBinding(run.DestinationRootID, &run.RootBinding); err != nil {
 			failures++
 			e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "failed", Message: safeMessage(err)})
 			break
@@ -566,8 +572,9 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 		var result transfer.Result
 		if openErr == nil {
 			size, _ := copy.File.ByteSize()
-			result, openErr = writer.Write(ctx, transfer.Spec{RunID: id, RootID: run.DestinationRootID, RelativePath: copy.RelativePath, ExpectedBytes: size, ExpectedMD5: copy.File.MD5, ExpectedSHA256: copy.File.SHA256, Destination: copy.Destination, ModifiedAt: copy.File.ModifiedAt()}, body)
+			result, openErr = writer.Write(ctx, transfer.Spec{RunID: id, RootID: run.DestinationRootID, RelativePath: copy.RelativePath, ExpectedBytes: size, ExpectedMD5: copy.File.MD5, ExpectedSHA256: copy.File.SHA256, Destination: copy.Destination, ModifiedAt: copy.File.ModifiedAt(), RootBinding: run.RootBinding, BeforePublish: func(check context.Context) error { return e.checkPublication(check, run) }}, body)
 			body.Close()
+			e.recoverPublicationRefusal(ctx, run, writer, openErr)
 		}
 		if openErr != nil {
 			if ctx.Err() != nil {
@@ -651,6 +658,9 @@ func (e *Engine) dispatchAllowed(ctx context.Context, tx *store.Tx, run runRecor
 	}
 	if run.View.State == "queued" && !time.Now().Before(run.AuthorizationExpiresAt) {
 		return fail("stale_proposal", "The queued preview authorization expired.")
+	}
+	if err = rootCurrent(ctx, tx, e.InstanceID, run.DestinationRootID, run.RootBinding); err != nil {
+		return err
 	}
 	return ruleCurrent(ctx, tx, run.RuleID, run.RuleHash)
 }
@@ -777,8 +787,10 @@ func (e *Engine) recoverRuns(ctx context.Context) error {
 		}
 		for _, err := range writer.Recover(ctx, id) {
 			if err != nil {
+				e.mu.Lock()
 				e.roots[id].view.Available = false
 				e.roots[id].view.Reason = "Recovery files need review before this destination can run."
+				e.mu.Unlock()
 				e.Events.Publish(events.Change{Kind: "recovery"})
 			}
 		}

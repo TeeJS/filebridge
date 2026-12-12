@@ -57,33 +57,38 @@ type jobRecord struct {
 	Legacy         map[string]any `json:"legacy,omitempty"`
 }
 type rootHandle struct {
-	view   model.Root
-	root   *os.Root
-	writer *transfer.Writer
+	view    model.Root
+	root    *os.Root
+	writer  *transfer.Writer
+	binding transfer.RootBinding
+	marker  []byte
 }
 
 type Engine struct {
-	State             *store.Store
-	Auth              *auth.Manager
-	Events            events.Bus
-	InstanceID        string
-	Options           Options
-	mu                sync.Mutex
-	oauthMu           sync.Mutex
-	scheduleMu        sync.Mutex
-	workerMu          sync.Mutex
-	webLoginMu        sync.Mutex
-	loginCancels      map[string]map[string]context.CancelFunc
-	closed            bool
-	workerHealthUntil time.Time
-	workerHealthValue browserworker.Health
-	workerHealthError error
-	wake              chan struct{}
-	stop              context.CancelFunc
-	wg                sync.WaitGroup
-	cancels           map[string]context.CancelFunc
-	previewing        map[string]string
-	roots             map[string]*rootHandle
+	State               *store.Store
+	Auth                *auth.Manager
+	Events              events.Bus
+	InstanceID          string
+	Options             Options
+	mu                  sync.Mutex
+	oauthMu             sync.Mutex
+	scheduleMu          sync.Mutex
+	workerMu            sync.Mutex
+	webLoginMu          sync.Mutex
+	loginCancels        map[string]map[string]context.CancelFunc
+	closed              bool
+	rootEnrollmentFault func(string) error
+	rootEnrollmentMu    sync.Mutex
+	enrolling           bool
+	workerHealthUntil   time.Time
+	workerHealthValue   browserworker.Health
+	workerHealthError   error
+	wake                chan struct{}
+	stop                context.CancelFunc
+	wg                  sync.WaitGroup
+	cancels             map[string]context.CancelFunc
+	previewing          map[string]string
+	roots               map[string]*rootHandle
 }
 
 func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, resultErr error) {
@@ -195,8 +200,7 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 		if err != nil {
 			handle.view.Reason = "Destination root is not mounted or accessible."
 		} else {
-			handle.view.Available = true
-			handle.writer = &transfer.Writer{Root: handle.root, Journal: state}
+			e.initializeRootBinding(ctx, root.ID, handle)
 		}
 		if handle.view.Label == "" {
 			handle.view.Label = root.ID
@@ -232,6 +236,8 @@ func overlaps(a, b string) bool {
 }
 func (e *Engine) Close() error {
 	e.Stop()
+	e.rootEnrollmentMu.Lock()
+	defer e.rootEnrollmentMu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var first error
@@ -603,23 +609,8 @@ func (e *Engine) Recoveries(ctx context.Context, p auth.Principal) ([]model.Reco
 	return out, nil
 }
 func (e *Engine) Root(id string) (*os.Root, *transfer.Writer, error) {
-	e.mu.Lock()
-	root := e.roots[id]
-	if root == nil || root.root == nil || !root.view.Available {
-		e.mu.Unlock()
-		return nil, nil, fail("unavailable", "Destination root is not mounted, accessible or cleared for recovery.")
-	}
-	handle, writer := root.root, root.writer
-	e.mu.Unlock()
-	held, err := handle.Stat(".")
-	if err != nil {
-		return nil, nil, fail("unavailable", "Destination root cannot be checked.")
-	}
-	current, err := os.Stat(root.view.Path)
-	if err != nil || !os.SameFile(held, current) {
-		return nil, nil, fail("unavailable", "Destination root changed or was unmounted; restart after checking the mount.")
-	}
-	return handle, writer, nil
+	root, writer, _, err := e.rootWithBinding(id, nil)
+	return root, writer, err
 }
 func (e *Engine) beginPreview(jobID string, p auth.Principal) (func(), error) {
 	e.mu.Lock()

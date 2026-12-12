@@ -23,8 +23,11 @@ changes yet.
 Destination verification is also a release blocker: create_host_path:false detects a
 missing path, while an unmounted share can leave a directory in its place. Runtime
 held-handle checks detect root replacement after startup, but the current draft still
-needs an explicitly enrolled destination identity for startup and automatic restart.
-No implicit marker creation or real-root enrollment was performed.
+needed an explicitly enrolled destination identity for startup and automatic restart.
+The subsequent local enrollment implementation passes crash/restart, stale authority,
+publication, recovery and independent CLI fixtures, including empty mountpoint refusal.
+Actual Docker/Unraid proof remains pending. No implicit marker creation or real-root
+enrollment was performed.
 
 Reference behavior was checked against [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/),
 [Compose container attributes](https://docs.docker.com/reference/compose-file/container-spec/)

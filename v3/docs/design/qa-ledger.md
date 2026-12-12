@@ -31,3 +31,18 @@ Rechecked the reference and the latest Accounts render in IAB on 2026-12-12. The
 | Responsive limitation | viewport.set returned successfully but actual innerWidth and document width stayed 1280px. No new mobile-layout claim is made for this slice; the earlier 390px navigation/menu evidence remains separate. |
 
 Copy differences: the reference Jobs table is replaced by Accounts panels and the explicit `QA sign-in fixture` label. The fixture explains that no provider is contacted. Waiting guidance and the ephemeral browser-only expiry explain the next action. Public Google return copy now asks the owner to check Accounts; a query parameter alone never claims a verified connection. The fixture and engine processes were stopped, the temporary viewport override reset and the UI signed out after QA.
+
+## Destination enrollment state
+
+Checked Settings in IAB on 2026-12-12 against the same visual reference. The only enrolled destination was the ignored disposable `.local/destination` under the development checkout. The engine was stopped before the offline command and restarted afterward. No real destination, provider or installed 2.0.1 state was used.
+
+| Point | Observed result |
+| --- | --- |
+| Navigation and hierarchy | Desktop retains the 270px rail and large Settings heading. The enrolled-state capture also shows the five-tab compact navigation. |
+| Surfaces and spacing | Installation, Storage locations and Schedules retain the dark panels, subtle borders and consistent padding. |
+| Unavailable state | Before enrollment, Storage locations displays the exact red instruction to stop the engine and run root-enroll. |
+| Enrolled state | After explicit offline enrollment and restart, the same fixture path remains visible and the unavailable warning is absent. |
+| Copy and privacy | No enrollment nonce, binding hash or generation is shown. The worker truthfully remains Not running. |
+| Authentication and cleanup | Reload returns to the token sign-in screen. The temporary viewport override was reset and the QA server stopped. |
+
+The enrolled screenshot is narrow and readable, but the viewport API reported inconsistent DOM dimensions during this check. It does not establish a new measured 390px responsive pass; earlier navigation/menu measurements remain the responsive evidence. This verifies owner-facing state only. Real mount failure, Docker/Unraid filesystem behavior and subscription downloads remain deployment gates.

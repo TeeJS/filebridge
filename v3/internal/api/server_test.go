@@ -48,6 +48,9 @@ func testServer(t *testing.T) (*engine.Engine, auth.Principal, *httptest.Server,
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = e.EnrollRoot(ctx, owner, "pilot", "pilot", false); err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(New(e, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>FileBridge</title>")}}))
 	t.Cleanup(server.Close)
 	return e, owner, server, token

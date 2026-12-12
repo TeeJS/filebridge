@@ -301,7 +301,7 @@ func TestStartupReconcilesCommittedFileWithoutReDownload(t *testing.T) {
 	}
 	_, writer, _ := e.Root("pilot")
 	size := int64(3)
-	if _, err = writer.Write(ctx, transfer.Spec{RunID: run.ID, RootID: "pilot", RelativePath: "models/model.stl", ExpectedBytes: &size, ExpectedMD5: source.file.MD5, ModifiedAt: source.file.ModifiedAt()}, strings.NewReader("new")); err != nil {
+	if _, err = writer.Write(ctx, transfer.Spec{RunID: run.ID, RootID: "pilot", RelativePath: "models/model.stl", ExpectedBytes: &size, ExpectedMD5: source.file.MD5, ModifiedAt: source.file.ModifiedAt(), RootBinding: writer.RootBinding}, strings.NewReader("new")); err != nil {
 		t.Fatal(err)
 	}
 	if err = e.Start(ctx); err != nil {
