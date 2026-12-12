@@ -1,0 +1,143 @@
+// A local stand-in for a subscription site, used only by tests in fixture mode.
+// It is not the real provider and proves nothing about it.
+import { createServer } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+export interface FixtureSite {
+  origin: string
+  server: Server
+  /** Paths requested so far, for assertions. */
+  hits: string[]
+  close: () => Promise<void>
+}
+
+interface FileSpec {
+  name: string
+  body: string
+  type?: string
+  status?: number
+  delayMs?: number
+  /** Serve the file from another host name to exercise the download allow-list. */
+  offHost?: boolean
+}
+
+const ITEMS: Record<string, { title: string; files: FileSpec[] }> = {
+  alpha: { title: 'Alpha: Ring/Set', files: [{ name: 'alpha-1.zip', body: 'ALPHA-ONE' }, { name: 'alpha-2.zip', body: 'ALPHA-TWO' }] },
+  beta: { title: 'Beta', files: [{ name: 'beta.zip', body: 'BETA' }] },
+  dup: { title: 'Duplicate names', files: [{ name: 'same.zip', body: 'FIRST' }, { name: 'SAME.zip', body: 'SECOND' }] },
+  html: { title: 'Login page as file', files: [{ name: 'model.zip', body: '<!DOCTYPE html><html><body>Please sign in</body></html>', type: 'text/html' }] },
+  broken: { title: 'Broken', files: [{ name: 'broken.zip', body: 'nope', status: 500 }] },
+  slow: { title: 'Slow', files: [{ name: 'slow.zip', body: 'S'.repeat(64), delayMs: 60_000 }] },
+  big: { title: 'Big', files: [{ name: 'big.bin', body: 'B'.repeat(200_000) }] },
+  offhost: { title: 'Off host', files: [{ name: 'off.zip', body: 'OFF', offHost: true }] },
+}
+
+function page(title: string, body: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`
+}
+
+function signedIn(req: IncomingMessage): boolean {
+  return (req.headers.cookie ?? '').split(';').some((part) => part.trim() === 'session=ok')
+}
+
+function send(res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { 'Content-Type': type, ...headers })
+  res.end(body)
+}
+
+export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Promise<FixtureSite> {
+  const hits: string[] = []
+  let port = 0
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    hits.push(url.pathname)
+
+    if (url.pathname === '/login') {
+      // "?auto=1" stands in for a person completing the sign-in form.
+      if (url.searchParams.get('auto') === '1') {
+        send(res, 302, 'text/plain', '', { 'Set-Cookie': 'session=ok; Path=/; Max-Age=86400; HttpOnly', Location: '/projects' })
+        return
+      }
+      send(res, 200, 'text/html', page('Sign in', '<h1>Sign in</h1>'))
+      return
+    }
+    if (url.pathname === '/logout') {
+      send(res, 302, 'text/plain', '', { 'Set-Cookie': 'session=; Path=/; Max-Age=0', Location: '/login' })
+      return
+    }
+    if (!signedIn(req)) {
+      send(res, 302, 'text/plain', '', { Location: '/login' })
+      return
+    }
+    if (url.pathname === '/projects') {
+      // Items appear after a delay, as on a script-rendered listing.
+      const links = order.map((id) => `<a class="item" href="/projects/${id}">${ITEMS[id]?.title ?? id}</a>`).join('')
+      const script = `<script>setTimeout(function(){document.getElementById('list').innerHTML=${JSON.stringify(links)}},300)</script>`
+      send(res, 200, 'text/html', page('Projects', `<div id="account">member</div><div id="list"></div><a class="item" href="http://localhost:${port}/projects/elsewhere">other origin</a>${script}`))
+      return
+    }
+    if (url.pathname === '/empty') {
+      send(res, 200, 'text/html', page('Projects', '<div id="account">member</div><div id="list"></div>'))
+      return
+    }
+    const item = /^\/projects\/([a-z]+)$/.exec(url.pathname)
+    if (item) {
+      const spec = ITEMS[item[1] ?? '']
+      if (!spec) {
+        send(res, 404, 'text/html', page('Missing', '<div id="account">member</div>'))
+        return
+      }
+      const rows = spec.files
+        .map((file, index) => {
+          const host = file.offHost ? `http://localhost:${port}` : ''
+          return `<div class="file-row"><span>${file.name}</span><a href="${host}/files/${item[1]}/${index}">Download</a></div>`
+        })
+        .join('')
+      // Rows stay hidden until the prepare step is clicked.
+      const script = `<script>document.getElementById('show').addEventListener('click',function(){document.getElementById('files').hidden=false})</script>`
+      send(res, 200, 'text/html', page(spec.title, `<div id="account">member</div><h1 class="title">${spec.title}</h1><button id="show">Show files</button><div id="files" hidden>${rows}</div>${script}`))
+      return
+    }
+    const file = /^\/files\/([a-z]+)\/(\d+)$/.exec(url.pathname)
+    if (file) {
+      const spec = ITEMS[file[1] ?? '']?.files[Number(file[2])]
+      if (!spec) {
+        send(res, 404, 'text/plain', 'missing')
+        return
+      }
+      if (spec.status && spec.status >= 400) {
+        send(res, spec.status, 'text/plain', 'server error')
+        return
+      }
+      res.writeHead(200, {
+        'Content-Type': spec.type ?? 'application/zip',
+        'Content-Disposition': `attachment; filename="${spec.name}"`,
+      })
+      if (spec.delayMs) {
+        // Start the download, then stall, so cancellation and timeouts can be tested.
+        res.write(spec.body.slice(0, 8))
+        const timer = setTimeout(() => res.end(spec.body.slice(8)), spec.delayMs)
+        res.on('close', () => clearTimeout(timer))
+        return
+      }
+      res.end(spec.body)
+      return
+    }
+    send(res, 404, 'text/plain', 'not found')
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  port = (server.address() as AddressInfo).port
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    server,
+    hits,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections()
+        server.close(() => resolve())
+      }),
+  }
+}
