@@ -47,6 +47,8 @@ services:
       FILEBRIDGE_WORKER_URL: http://${FILEBRIDGE_WORKER_IP:-172.31.250.3}:17332
       FILEBRIDGE_WORKER_TOKEN_FILE: /secrets/worker/worker.token
       FILEBRIDGE_WORKER_SPOOL: /spool
+      # Largest single file a web job may download. Keep it well below the spool limit.
+      FILEBRIDGE_WEB_MAX_FILE_BYTES: ${FILEBRIDGE_WEB_MAX_FILE_BYTES:-34359738368}
     volumes:
       # Local state (database). A local disk, never a network or union/FUSE share.
       - type: bind
@@ -112,6 +114,10 @@ services:
       FILEBRIDGE_STAGING_DIR: /spool
       FILEBRIDGE_WORKER_SPOOL_TTL_HOURS: ${FILEBRIDGE_WORKER_SPOOL_TTL_HOURS:-72}
       FILEBRIDGE_WORKER_SPOOL_MAX_BYTES: ${FILEBRIDGE_WORKER_SPOOL_MAX_BYTES:-53687091200}
+      # Free space on the spool's disk that downloads never use, and the room required
+      # before a file is started (0 = the smaller of 64 MiB and an eighth of the limit).
+      FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES: ${FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES:-2147483648}
+      FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES: ${FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES:-0}
       HOME: /tmp
     volumes:
       # Browser sign-in profiles. Only the worker sees these.

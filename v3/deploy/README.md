@@ -55,7 +55,7 @@ Compose refuses to start if any is missing; it never creates one for you.
 | `FILEBRIDGE_SECRETS_DIR/engine` | `state.key`, `admin.token` | 0700 | outside the state directory |
 | `FILEBRIDGE_SECRETS_DIR/worker` | `worker.token` | 0700 | read by both containers |
 | `FILEBRIDGE_PROFILE_DIR` | browser sign-in profiles | 0700 | worker only |
-| `FILEBRIDGE_SPOOL_DIR` | finished downloads awaiting publication | 0700 | local disk, sized for the largest run |
+| `FILEBRIDGE_SPOOL_DIR` | downloads in progress and finished downloads awaiting publication | 0700 | one local file system with hard links; see below |
 
 Rules that matter:
 
@@ -65,12 +65,58 @@ Rules that matter:
 - **State and spool go on a local disk.** On Unraid use the pool path
   (`/mnt/cache/appdata/...`), not `/mnt/user/...`. SQLite on the union file system or a
   network share risks corruption and lock errors.
+- **The spool is one file system that supports hard links** (xfs, btrfs, zfs, ext4).
+  The whole of `FILEBRIDGE_SPOOL_DIR` must be a single mount with nothing mounted
+  inside it: no tmpfs and no second volume for scratch space. Never `/mnt/user`, NFS,
+  SMB, exFAT or FAT. A finished download gets its final name in the spool through a
+  hard link, not a copy, so a file never takes its size twice. Where a hard link is not
+  possible, every web item fails as "transfer-unsupported" and nothing is written.
+- **Nothing else may move or add names to files in the spool while a run is active.**
+  On Unraid keep the share on the pool only, so the mover never moves spool files to
+  the array. Backup or snapshot tools are fine as long as they do not move files or
+  create extra hard links inside the spool; a file with a second name is refused.
 - **Destinations are existing mounts.** List each in `compose.destinations.yaml`. If a
   share is not mounted, the container must fail to start rather than write into an empty
   directory on the wrong disk.
 - **Back up the key and tokens separately from the state directory**, and keep their
   permissions. A state backup without the key cannot be read; a key from another
   installation must never be restored here.
+
+## Spool size
+
+What the spool holds at any moment:
+
+- items that are downloaded but that the engine has not yet published and released,
+- the download in progress,
+- a browser cache allowance for each running task: 256 MiB, or an eighth of the spool
+  limit when that is smaller.
+
+Settings (in `filebridge.env`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `FILEBRIDGE_WORKER_SPOOL_MAX_BYTES` | 50 GiB | size limit for the whole spool |
+| `FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES` | 2 GiB | free space on the spool's disk that downloads never use |
+| `FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES` | 0 | room required before a file is started; 0 = the smaller of 64 MiB and an eighth of the limit |
+| `FILEBRIDGE_WEB_MAX_FILE_BYTES` | 32 GiB | largest single file a web job may download (engine) |
+
+How it behaves:
+
+- **The limit is a guard, not a file-system quota.** The worker looks at the spool
+  every 250 ms while a file downloads and cancels it once the limit or the free-space
+  reserve is reached. Usage can pass the limit by what arrives in one interval; the
+  reserve is there to absorb that. If you need a hard ceiling, give the spool its own
+  dataset or volume with a quota.
+- **When the spool is full the worker waits** for the engine to publish and release
+  earlier items, up to the item's time limit. If no room appears, the run stops as
+  "spool full". Items already published are kept; the rest are fetched on the next run.
+- **Sizing is a recommendation, not a formula.** Keep the spool limit comfortably
+  above the largest file you expect, with room for the cache allowance, for other
+  items waiting to be published and for any task running at the same time. A file
+  larger than `FILEBRIDGE_WEB_MAX_FILE_BYTES` is refused as too large. A file within
+  that cap that does not fit the room left in the spool is not downloaded.
+- **On a shared pool raise the reserve**, for example to 10 GiB, so downloads cannot
+  starve app data or the Docker image.
 
 ## First-time setup
 
@@ -132,6 +178,9 @@ host-wide setting.
 - Engine: `/tmp` is a small `noexec` tmpfs. Secrets and spool are mounted read-only.
 - Worker: `/tmp` tmpfs for Chromium scratch, the X socket and `HOME`; 1 GB `/dev/shm`;
   an init process to reap browser children.
+- Engine and worker run as the same UID:GID. Staged files are mode 0640 and task
+  directories 0750, so the engine can read what the worker staged. Running the two
+  under different users would need a shared group and is not supported by this file.
 - Health checks are not defined. The engine image has no HTTP client and the worker's
   every route needs its bearer token; adding either just for a probe was not worth it.
   The engine's `GET /api/v1/health` is available to the reverse proxy.
@@ -174,3 +223,15 @@ is used for real work there.
    union file system.
 10. **Disposable first run**: a test destination folder and a throwaway job, before any
     real destination or sign-in is configured. 2.0.1 keeps running untouched throughout.
+11. **Hard-link proof on the real spool path**, as the container user: create a file
+    under `<spool>/<test>/scratch/downloads`, link it into `<spool>/<test>/`, confirm
+    a link count of 2, remove the first name, confirm a link count of 1.
+12. **Free-space proof**: the free space the worker reads for `/spool` matches the
+    host's figure for the spool path, not the container's own root.
+13. **Spool-limit proof on the host**: with a small spool limit, download a file that
+    is below the per-file cap but larger than the room left in the spool. The run must
+    end as "spool full", earlier items must still be there, and scratch space must be
+    empty. (A file above the per-file cap correctly ends as "too large" instead and
+    proves nothing about the spool limit.)
+14. **Mover and backup proof**: the Unraid mover and any backup or snapshot job are
+    confirmed never to move spool files or add hard links to them during a run.
