@@ -188,8 +188,8 @@ onMounted(() => {
       </div>
       <div class="field">
         <label for="g-secret">Client secret</label>
-        <input id="g-secret" v-model="google.clientSecret" type="password" required autocomplete="off">
-        <span class="hint">{{ data.config.google.clientSecretSet ? 'A secret is saved. It is never shown; enter it again to change these settings.' : 'No secret is saved yet.' }}</span>
+        <input id="g-secret" v-model="google.clientSecret" type="password" :required="!data.config.google.clientSecretSet" autocomplete="off">
+        <span class="hint">{{ data.config.google.clientSecretSet ? 'A secret is saved and never shown. Leave this empty to keep it; a new client ID needs its secret entered again.' : 'No secret is saved yet.' }}</span>
         <span v-if="googleFields.clientSecret" class="error">{{ googleFields.clientSecret }}</span>
       </div>
       <div class="field">
