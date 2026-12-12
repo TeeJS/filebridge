@@ -1,147 +1,215 @@
 # Unraid Compose deployment
 
-Use [compose.unraid.yaml](compose.unraid.yaml) as the standalone stack and
+Use [compose.unraid.yaml](compose.unraid.yaml) as the stack and
 [filebridge.unraid.env.example](filebridge.unraid.env.example) for its settings.
 This keeps the reviewed engine/worker boundary and adds Unraid `99:100` defaults,
-Docker-tab labels, an existing pilot destination and an absolute source build path.
-It works from a source checkout or a Compose Manager stack directory. These are
-configuration drafts; no image/container or Unraid runtime has been proven yet.
+Docker-tab labels, one pilot destination and an absolute source build path.
+These are configuration drafts; no image, container or Unraid runtime has been
+proven yet. The runtime gates in [README](README.md#pending-gates) still apply.
 
-## Before the first start
+Every command below is labelled **HOST** (the Unraid terminal, as root). None runs
+inside a container.
 
-1. Use Docker Compose **2.24 or later** (the one-shot and proxy overlays use `!reset`).
-   `docker compose version` checks the installed CLI. Compose Manager is optional;
-   use the Compose integration already installed on the server, not another manager.
-2. Put a reviewed checkout of branch `codex/filebridge3-feasibility` on a local pool.
-   `FILEBRIDGE_SOURCE_DIR` must be its absolute `v3` directory. The Dockerfiles are
-   resolved within that context, so moving the stack YAML does not change the build.
-   The example `/mnt/cache/...` assumes a pool named `cache`; replace it with the real
-   pool name. No checkout, pool path, share, proxy network or hostname is auto-detected.
-3. Use a **new 3.0 tree** for state/secrets/profiles/spool. Keep state and spool on the
-   direct local pool path; use a hard-link-capable filesystem for the whole spool.
-   Configure the corresponding share with Primary storage = that pool and Secondary
-   storage = None so mover does not relocate its files. Never mount old 2.0.1 data.
-   Exclude the live spool from appdata backup jobs that stop/move/relink its files;
-   use the application state-backup/state-restore procedure for the database.
-4. Create the state, profiles, spool, `secrets/engine` and `secrets/worker` directories
-   deliberately, owned by `99:100` (or the configured IDs), mode `0700`. Create a
-   protected random worker token as described in [first-time setup](README.md#first-time-setup).
-   Compose refuses missing bind directories rather than creating them.
-5. Create and verify a **separate disposable pilot destination**. Set its host path
-   in `FILEBRIDGE_DESTINATION_DIR`; keep the initial root JSON targeting
-   `/destinations/pilot`. Do not substitute the installed application's real output.
-   The host destination must allow writes by the configured IDs. Missing paths fail;
-   an empty unmounted mountpoint still needs the engine's enrolled-identity check.
-6. Supply the reviewed host-specific Chromium seccomp file. Its path is required.
-   See [Chromium sandbox](README.md#chromium-sandbox). Do not use an unconfined profile,
-   extra capabilities, root or `--no-sandbox` to work around a failed host proof.
-7. Copy the environment example to `filebridge.unraid.env` and fill the paths and
-   public HTTPS hostname. It contains settings only; secrets remain protected files.
-   Check the private subnet is unused on the host before choosing the example range.
+## What goes where
 
-Unraid documents [primary/secondary storage and user-share paths](https://docs.unraid.net/unraid-os/using-unraid-to/manage-storage/shares/).
-Docker documents [absolute build contexts](https://docs.docker.com/reference/compose-file/build/).
-The paths above are explicit deployment choices; a named pool need not be `cache`.
+| Setting | Example | Notes |
+|---|---|---|
+| `FILEBRIDGE_SOURCE_DIR` | `/mnt/cache/appdata/filebridge3-source/v3` | the reviewed checkout's `v3` directory |
+| `FILEBRIDGE_PROJECT_DIR` | `/mnt/cache/appdata/filebridge3/compose` | the one `docker-compose.yml` and `.env` used by the CLI and Compose Manager |
+| `FILEBRIDGE_STATE_DIR` | `/mnt/cache/appdata/filebridge3/state` | database |
+| `FILEBRIDGE_SECRETS_DIR` | `/mnt/cache/appdata/filebridge3/secrets` | `engine/` key and management token, `worker/` worker token |
+| `FILEBRIDGE_PROFILE_DIR` | `/mnt/cache/appdata/filebridge3/profiles` | web-site sign-in profiles |
+| `FILEBRIDGE_SPOOL_DIR` | `/mnt/cache/appdata/filebridge3/spool` | downloads in progress |
+| `FILEBRIDGE_CHROMIUM_SECCOMP` | `/mnt/cache/appdata/filebridge3/chromium-seccomp.json` | copied from the checkout |
+| `FILEBRIDGE_DESTINATION_DIR` | `/mnt/cache/filebridge3-pilot` | new, disposable pilot destination |
+
+All of these are **direct pool or disk paths** (`/mnt/<pool>/...`), never `/mnt/user`.
+State and spool need a local file system; the spool also needs hard links. The
+destination is held by its file identity: on `/mnt/user` (Unraid's user-share layer)
+that identity is not guaranteed to stay the same, and the mover can move the files
+to another disk, so a healthy destination could turn unavailable. A real destination
+on a user share needs its own proof first (README, pending gates).
+
+A top-level folder on a pool is also a user share. For the pilot destination's share,
+and for `appdata` if it is not already set that way, set **Secondary storage to None**
+in the Shares tab so the mover never moves these files.
+
+**Appdata backup.** If an appdata backup job covers this tree, exclude
+`FILEBRIDGE_SECRETS_DIR`, `FILEBRIDGE_PROFILE_DIR` and `FILEBRIDGE_SPOOL_DIR`. Otherwise
+the state key ends up in the same archive as the database it unlocks, and every
+archive carries the logged-in web-site sessions. State itself is backed up with
+`state-backup` (see [Stop and offline recovery](#stop-and-offline-recovery)).
+
+## Prepare the host
+
+1. **Docker Compose 2.24 or later** and **Docker 29.8.2**. The seccomp profile in the
+   checkout was made for exactly that Docker version; the preparation script refuses
+   any other, and a different version needs its own reviewed profile.
+2. **The source.** A reviewed checkout of `codex/filebridge3-feasibility` at the pinned
+   commit, on a local pool, at `FILEBRIDGE_SOURCE_DIR`. The owner's setup packet gives
+   the exact download command for that commit.
+3. **The settings file.** The owner's setup packet writes it with the Megaplex values
+   already filled in. Never put a password, token or key in it.
+4. **Check, then create.** The script reads the settings file as plain `NAME=value`
+   lines and never executes it.
+
+   **HOST**
+
+   ```bash
+   bash /mnt/cache/appdata/filebridge3-source/v3/deploy/prepare-unraid.sh --check /root/filebridge3.env
+   ```
+
+   It checks Docker and Compose, every path (absolute, direct pool, local file system,
+   new, no symbolic links, none inside another, none inside the checkout) and the
+   checkout, prints exactly what it would create, and writes nothing. When it says
+   `Check passed`, run it again to create:
+
+   **HOST**
+
+   ```bash
+   bash /mnt/cache/appdata/filebridge3-source/v3/deploy/prepare-unraid.sh --apply /root/filebridge3.env
+   ```
+
+   It creates the state, secrets, profile and spool directories (`99:100`, `0700`),
+   the worker token (`0600`, never printed), the pilot destination (`99:100`, `0770`,
+   so members of the `users` group can open it over SMB), the seccomp profile, and the
+   project directory holding `docker-compose.yml` and `.env`, plus any missing parent
+   folders (root, `0755`). It refuses to reuse, overwrite or remove anything. Paths are
+   checked for symbolic links before anything is written; do not change them while it
+   runs. If it stops part way, it lists everything it had created, in order, and
+   leaves it in place.
+
+   From here on, `FILEBRIDGE_PROJECT_DIR` is the only copy of the stack. To change a
+   setting later, edit `.env` there (or in Compose Manager, which edits the same file).
 
 ## Pick the reverse-proxy connection
 
 The engine expects the exact HTTPS hostname in `FILEBRIDGE_PUBLIC_URL`. A direct
 `http://SERVER:17331` visit is not its UI entry point. The proxy must preserve that
-Host, support WebSocket upgrade for the private sign-in window and allow streaming
-responses for server events. Keep its HTTP connection to the engine on this host.
+Host, support WebSocket upgrade (the sign-in window uses it) and allow streaming
+responses. The engine sends a heartbeat on its event stream every 20 seconds and asks
+proxies not to buffer it.
 
-- **Proxy on the host:** normal compose publishes only `127.0.0.1:17331`. Route the
-  chosen HTTPS hostname to that address.
-- **Existing proxy container that forwards to the host LAN IP:** retain that setup.
-  Set `FILEBRIDGE_PUBLISH` to the host's explicit LAN IP and a verified available port,
-  and route the HTTPS hostname to the same host IP/port. A proxy container cannot
-  reach a host service through its own `127.0.0.1`. This publishes a LAN endpoint;
-  preserve the existing network access controls. Host validation is not a firewall.
-- **Optional shared proxy network:** add [compose.unraid.proxy.yaml](compose.unraid.proxy.yaml)
-  after the standalone file, and set `FILEBRIDGE_PROXY_NETWORK` to that proxy's
-  existing user-defined bridge network. This clears the engine's host port and
-  attaches only the engine to the proxy network. Route to `http://filebridge3-engine:17331`,
-  retaining the public Host. Neither the worker API nor VNC gets a published port.
+- **Proxy container that forwards to the host's LAN address** (Nginx Proxy Manager,
+  NPM Plus and similar): set `FILEBRIDGE_PUBLISH` to the host's LAN IP and a port
+  checked as free in both `docker ps` and `ss -ltn`, for example `192.0.2.10:17331`
+  (a documentation address; the owner's setup packet has the real one).
+  In the proxy, forward `http` to that address and port, turn **Websockets Support on**,
+  and use the certificate setup the proxy already uses for its other hosts. A proxy
+  container cannot reach the host through its own `127.0.0.1`.
+- **Proxy running on the host itself:** keep `FILEBRIDGE_PUBLISH=127.0.0.1:17331`.
+- **Shared proxy network:** add [compose.unraid.proxy.yaml](compose.unraid.proxy.yaml)
+  and set `FILEBRIDGE_PROXY_NETWORK` to the proxy's existing user-defined bridge
+  network. This removes the engine's host port and attaches only the engine to that
+  network; route to `http://filebridge3-engine:17331`.
 
-Never use `0.0.0.0` as the host bind. Check both Docker port allocations and host
-listeners before selecting a port; this template does not prove the example is free.
-SSE sends a flushed heartbeat every 20 seconds and requests `X-Accel-Buffering: no`;
-the real proxy path and private sign-in WebSocket still need their host check.
-
-The host and containers on the selected proxy network remain trusted. Do not create
-a new broadly shared network to work around an unknown existing proxy configuration.
+Never bind `0.0.0.0`. Host validation is not a firewall: a LAN binding is reachable
+from the LAN, and the engine refuses any request whose Host is not the public name.
+Neither the worker API nor VNC gets a published port in any of these.
 
 ## Build, initialize and enroll
 
-Run from this deployment directory on Unraid. The Bash array keeps the project and
-files consistent. If the proxy is containerized, uncomment the second line and keep
-that same selection only when using the optional shared proxy network. Existing
-LAN-IP/host-port forwarding uses just the standalone file.
+All commands use the project directory and take the checkout path from its `.env`,
+so the CLI and Compose Manager always use the same files.
 
-**HOST — Unraid terminal (Bash), after the prerequisites above:**
+**HOST**
 
 ```bash
-fb=(docker compose --project-name filebridge3 --env-file filebridge.unraid.env -f compose.unraid.yaml)
-# fb+=(-f compose.unraid.proxy.yaml)
-"${fb[@]}" config --quiet
+P=/mnt/cache/appdata/filebridge3/compose
+SRC=$(sed -n 's/^FILEBRIDGE_SOURCE_DIR=//p' "$P/.env")
+fb=(docker compose --project-name filebridge3 --project-directory "$P" --env-file "$P/.env" -f "$P/docker-compose.yml")
+"${fb[@]}" config --quiet && echo "configuration OK"
+```
+
+Only if you use the shared proxy network, add the overlay to the same array before
+the steps below:
+
+**HOST**
+
+```bash
+fb+=(-f "$SRC/deploy/compose.unraid.proxy.yaml")
+```
+
+Then build, initialize once and enroll the pilot destination:
+
+**HOST**
+
+```bash
 "${fb[@]}" build --pull
-"${fb[@]}" -f compose.init.yaml run --rm --no-deps engine init
+"${fb[@]}" -f "$SRC/deploy/compose.init.yaml" run --rm --no-deps engine init
 "${fb[@]}" run --rm --no-deps engine root-enroll --confirm-root pilot
 ```
 
-`init` creates the database, key and management token once and refuses existing
-files. The init overlay temporarily makes only engine secrets writable, removes
-ports and disables its restart/probe. Root enrollment deliberately writes the
-reserved marker only to the verified pilot destination; the normal engine must be
-stopped. Use the [enrollment checks](../docs/destination-enrollment.md) before running it.
+`init` creates the database, the state key and the management token once; it prints
+no secret and refuses to run again. Root enrollment writes the reserved marker into
+the new pilot destination; the engine must not be running. See
+[destination enrollment](../docs/destination-enrollment.md).
 
-The normal file uses `pull_policy: never`: `filebridge3-engine:local` and
-`filebridge3-worker:local` are locally built tags, not published registry images.
-Build explicitly before `up`; repeat build/validation after a moving base tag changes.
-Do not configure an automatic image updater for these tags.
+The stack uses `pull_policy: never`: `filebridge3-engine:local` and
+`filebridge3-worker:local` are built here, not pulled from a registry. Do not point
+an automatic image updater at them. After a rebuild, rerun the checks.
 
-After the disposable-host runtime gates in [README](README.md#pending-gates) pass:
+### First start: disposable only
 
-**HOST — the same Unraid terminal:**
+The runtime gates in [README](README.md#pending-gates) can only be proven with the
+containers running, so the first start is a disposable one: the state and pilot
+folders the script just created, still empty apart from `init` and the enrollment
+marker. No Google or web-site sign-in, no job, no paid source.
+
+**HOST**
 
 ```bash
 "${fb[@]}" up -d --no-build
 "${fb[@]}" ps
 ```
 
-Open the configured public HTTPS address and use the new management token locally.
-Verify worker isolation, sandbox, local disk/free-space behavior, missing/unmounted
-destinations and interactive sign-in before enabling jobs or using paid sources.
+The `fb` array lasts only for that terminal session. In a new session, run the first
+**HOST** block of this section again.
+
+Open the public HTTPS address and sign in with the management token from
+`FILEBRIDGE_SECRETS_DIR/engine/admin.token`. Then work through the runtime gates:
+worker isolation, the sandbox, free-space behaviour, a missing or unmounted
+destination, stop and health, and interactive sign-in on a test site. Only when they
+have passed and are recorded: connect real accounts, create real jobs and download
+from paid sources.
 
 ## Compose Manager
 
-Create a stack named `filebridge3`. Paste the standalone YAML into its Compose editor
-and the filled example into its ENV editor. Because the source path is absolute, the
-stack files can live separately from the checkout. If using a container proxy, add
-the optional proxy overlay as the second normal source file. Use the same project
-name and settings for CLI initialization and the UI; do not create a second stack.
+Compose Manager is optional. If you use it, the `filebridge3` stack must use
+`FILEBRIDGE_PROJECT_DIR` as its folder, so it reads and edits the same
+`docker-compose.yml` and `.env` as the commands above; most plugin versions offer a
+stack-directory setting when adding a stack. If the installed plugin cannot point a
+stack at an existing folder, do not create a Compose Manager stack for FileBridge and
+use the **HOST** commands instead. Never keep a second copy of the YAML or the
+settings.
 
-Keep stack autostart off until the disposable runtime proof passes. Only normal
-compose (plus the optional proxy overlay) belongs in the saved startup configuration.
-Do not save init/backup/restore overlays as normal startup files. Manager UI labels
-open the public HTTPS URL and expose no worker WebUI. Menu names vary by plugin;
-the maintained [Compose Manager documentation](https://github.com/mstrhakr/compose_plugin/blob/main/docs/getting-started.md)
-describes its stack editor.
+Keep stack autostart off until the runtime gates have passed on the disposable start. Only the normal
+file (plus the shared-proxy overlay, if used) belongs in the stack. The init, backup
+and restore overlays are never part of it. The Docker-tab WebUI link opens the
+public HTTPS address; the worker has none.
 
 ## Stop and offline recovery
 
-**HOST — the same Unraid terminal:**
+**HOST**
 
 ```bash
 "${fb[@]}" stop engine
 ```
 
-Keep the original engine stopped for every offline command. Restore uses the separate
-empty target; after successful review, promote it through normal `FILEBRIDGE_STATE_DIR`
-and omit both recovery overlays. Never run original and restored engines together.
-Keep partial failure output for review. The [owner guide](../docs/owner-guide.md) and
-[backup boundaries](../docs/backups.md) give the full review and reauthorization steps.
-The existing `compose.backup.yaml` and `compose.restore.yaml` overlays work with the
-Unraid standalone file and optional proxy overlay; keep them out of normal startup.
-For a full stack stop, in the same HOST terminal use `"${fb[@]}" down`; persistent
-host files remain in place.
+Keep the engine stopped for every offline command. The
+[backup](compose.backup.yaml) and [restore](compose.restore.yaml) overlays work with
+this stack, for that one command only:
+
+- backup and verify: `-f "$SRC/deploy/compose.backup.yaml"`;
+- restore: **both**, in this order:
+  `-f "$SRC/deploy/compose.backup.yaml" -f "$SRC/deploy/compose.restore.yaml"`.
+  The backup overlay supplies the backup mount; the restore overlay replaces `/state`
+  with `FILEBRIDGE_RESTORE_STATE_DIR`.
+
+Restore always writes into that separate, empty state directory; after review, point
+`FILEBRIDGE_STATE_DIR` at it and never run the original and the restored engine
+together. Keep partial output for review. The [owner guide](../docs/owner-guide.md)
+and [backup boundaries](../docs/backups.md) give the full review and
+reauthorization steps.
+
+For a full stop, **HOST** `"${fb[@]}" down`. Files on the host stay where they are.
