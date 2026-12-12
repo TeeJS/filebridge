@@ -9,9 +9,11 @@ const MAX_SEGMENT = 150
 export const PATH_TOKENS = ['site', 'collection', 'item', 'yyyy', 'mm', 'dd'] as const
 export type PathToken = (typeof PATH_TOKENS)[number]
 
-function clip(text: string, limit: number): string {
+function clip(text: string, limit: number, byteLimit = 240): string {
   const points = Array.from(text)
-  return points.length <= limit ? text : points.slice(0, limit).join('')
+  let result = points.slice(0, limit).join('')
+  while (Buffer.byteLength(result, 'utf8') > byteLimit) result = Array.from(result).slice(0, -1).join('')
+  return result
 }
 
 /** Turns arbitrary provider text into one portable path segment. Never returns an empty string. */
@@ -20,8 +22,8 @@ export function sanitizeSegment(input: string): string {
   text = clip(text, MAX_SEGMENT).replace(/[. ]+$/, '')
   if (text === '') return '_'
   const base = (text.split('.')[0] ?? '').trim()
-  if (DEVICE.test(base)) text = `_${text}`
-  if (text.toLowerCase().startsWith(RESERVED_PREFIX)) text = `_${text}`
+  if (DEVICE.test(base) || text.toLowerCase().startsWith(RESERVED_PREFIX)) text = `_${clip(text, MAX_SEGMENT - 1, 239).replace(/[. ]+$/, '')}`
+  if (/\.~fsync-(old|dl)$/i.test(text)) text = clip(text, MAX_SEGMENT - 1, 239) + '_'
   return text
 }
 
@@ -30,8 +32,8 @@ export function sanitizeFilename(input: string): string {
   const cleaned = input.normalize('NFC').replace(FORBIDDEN, ' ').replace(/\s+/g, ' ').trim()
   const dot = cleaned.lastIndexOf('.')
   const extension = dot > 0 && cleaned.length - dot <= 12 ? cleaned.slice(dot) : ''
-  if (extension === '' || Array.from(cleaned).length <= MAX_SEGMENT) return sanitizeSegment(cleaned)
-  const stem = clip(cleaned.slice(0, dot), MAX_SEGMENT - Array.from(extension).length).replace(/[. ]+$/, '')
+  if (extension === '' || (Array.from(cleaned).length <= MAX_SEGMENT && Buffer.byteLength(cleaned, 'utf8') <= 240)) return sanitizeSegment(cleaned)
+  const stem = clip(sanitizeSegment(cleaned.slice(0, dot)), MAX_SEGMENT - Array.from(extension).length, 240 - Buffer.byteLength(extension, 'utf8')).replace(/[. ]+$/, '')
   return sanitizeSegment((stem === '' ? '_' : stem) + extension)
 }
 
