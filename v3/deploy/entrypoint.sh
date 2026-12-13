@@ -24,6 +24,8 @@ own() {
 
 # Engine folders (unset in the worker).
 own "${FILEBRIDGE_DATA_DIR:-}"
+# Backups made with "state-backup --out /config/backups/<name>" go beside the state folder.
+[ -z "${FILEBRIDGE_DATA_DIR:-}" ] || own "$(dirname "$FILEBRIDGE_DATA_DIR")/backups"
 [ -z "${FILEBRIDGE_KEY_FILE:-}" ] || own "$(dirname "$FILEBRIDGE_KEY_FILE")"
 [ -z "${FILEBRIDGE_ADMIN_TOKEN_FILE:-}" ] || own "$(dirname "$FILEBRIDGE_ADMIN_TOKEN_FILE")"
 own "${FILEBRIDGE_WORKER_SPOOL:-}"

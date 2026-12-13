@@ -110,6 +110,7 @@ jobs:
             [ "$(sudo stat -c '%u:%g' "$FILEBRIDGE_APPDATA/$path")" = "99:100" ]
           done
           sudo test -d "$FILEBRIDGE_APPDATA/worker/profiles"
+          [ "$(sudo stat -c '%u:%g' "$FILEBRIDGE_APPDATA/backups")" = "99:100" ]
           sudo test -f "$FILEBRIDGE_DESTINATION/.filebridge3-root"
           docker logs filebridge3-engine 2>&1 | grep -q 'Destination home is ready'
           # The app itself runs as the Unraid user, not root.
