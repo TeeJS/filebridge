@@ -29,6 +29,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates tzdata \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/filebridge /usr/local/bin/filebridge
+# Everything FileBridge keeps lives under one mounted folder, /config.
+ENV FILEBRIDGE_DATA_DIR=/config/state \
+    FILEBRIDGE_KEY_FILE=/config/keys/state.key \
+    FILEBRIDGE_ADMIN_TOKEN_FILE=/config/keys/admin.token \
+    FILEBRIDGE_WORKER_TOKEN_FILE=/config/worker/worker.token \
+    FILEBRIDGE_WORKER_SPOOL=/config/spool \
+    FILEBRIDGE_LISTEN=0.0.0.0:17331
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
 # Starts as root only long enough to prepare the mounted folders, then runs
 # FileBridge as PUID:PGID (default 99:100, Unraid's nobody:users).

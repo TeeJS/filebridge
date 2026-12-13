@@ -550,11 +550,11 @@ func TestStartupRecoveryUsesEnrolledBindingAndPreservesForeignOrLegacyArtifacts(
 func TestNewDestinationsAreEnrolledOnceAndForeignMarkersAreLeftAlone(t *testing.T) {
 	ctx := context.Background()
 	e, p := testEngineEnrollment(t, false)
-	done := e.EnrollNewRoots(ctx, p)
-	if len(done) != 1 || done[0].ID != "pilot" || done[0].Generation != 1 {
+	done, failed := e.EnrollNewRoots(ctx, p)
+	if len(failed) != 0 || len(done) != 1 || done[0].ID != "pilot" || done[0].Generation != 1 {
 		t.Fatalf("new destination was not enrolled: %+v", done)
 	}
-	if again := e.EnrollNewRoots(ctx, p); len(again) != 0 {
+	if again, _ := e.EnrollNewRoots(ctx, p); len(again) != 0 {
 		t.Fatalf("an enrolled destination was enrolled again: %+v", again)
 	}
 	if _, _, _, err := e.rootWithBinding("pilot", nil); err != nil {
@@ -568,7 +568,7 @@ func TestNewDestinationsAreEnrolledOnceAndForeignMarkersAreLeftAlone(t *testing.
 	if err := os.WriteFile(filepath.Join(path, rootMarkerName), []byte("someone else's marker"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if done := other.EnrollNewRoots(ctx, q); len(done) != 0 {
+	if done, failed := other.EnrollNewRoots(ctx, q); len(done) != 0 || len(failed) != 0 {
 		t.Fatalf("a folder with a foreign marker was enrolled: %+v", done)
 	}
 }

@@ -458,7 +458,8 @@ func (e *Engine) EnrollRoot(ctx context.Context, p auth.Principal, id, confirm s
 // enrolled and holds no marker. Any other state (a marker from another install, an
 // enrolled folder whose marker is gone) is left alone for the owner to look at.
 // Like EnrollRoot it runs before the engine starts.
-func (e *Engine) EnrollNewRoots(ctx context.Context, p auth.Principal) []RootEnrollment {
+// A destination that qualified but could not be set up is returned in failed.
+func (e *Engine) EnrollNewRoots(ctx context.Context, p auth.Principal) (done []RootEnrollment, failed map[string]error) {
 	e.mu.Lock()
 	ids := make([]string, 0, len(e.roots))
 	handles := map[string]*os.Root{}
@@ -470,7 +471,7 @@ func (e *Engine) EnrollNewRoots(ctx context.Context, p auth.Principal) []RootEnr
 	}
 	e.mu.Unlock()
 	sort.Strings(ids)
-	var done []RootEnrollment
+	failed = map[string]error{}
 	for _, id := range ids {
 		if _, _, _, err := e.loadRootBinding(ctx, id); !errors.Is(err, store.ErrNotFound) {
 			continue
@@ -480,9 +481,11 @@ func (e *Engine) EnrollNewRoots(ctx context.Context, p auth.Principal) []RootEnr
 		}
 		if result, err := e.EnrollRoot(ctx, p, id, id, false); err == nil {
 			done = append(done, result)
+		} else {
+			failed[id] = err
 		}
 	}
-	return done
+	return done, failed
 }
 
 func modelRootAuditID(id string, generation int64) string {

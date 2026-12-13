@@ -32,6 +32,11 @@ RUN npm ci --omit=dev \
  && rm -rf /var/lib/apt/lists/* /root/.npm \
  && chmod -R a+rX /opt/playwright /app
 COPY --from=build /app/dist/ dist/
+# Sign-in profiles and the shared token under /config; downloads in progress under /spool.
+ENV FILEBRIDGE_WORKER_HOST=0.0.0.0 \
+    FILEBRIDGE_WORKER_TOKEN_FILE=/config/worker.token \
+    FILEBRIDGE_PROFILE_DIR=/config/profiles \
+    FILEBRIDGE_STAGING_DIR=/spool
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
 # Starts as root only long enough to prepare the mounted folders, then runs the
 # worker as PUID:PGID (default 99:100, Unraid's nobody:users).

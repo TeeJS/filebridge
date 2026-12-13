@@ -322,8 +322,12 @@ func serve(ctx context.Context, value options) error {
 	// A destination folder that has never been used is set up here, so a new
 	// install needs no separate command. Anything unusual is left to the owner.
 	if owner, err := e.Auth.Authenticate(ctx, "Bearer "+token); err == nil {
-		for _, enrolled := range e.EnrollNewRoots(ctx, owner) {
-			fmt.Fprintf(os.Stdout, "Destination %s is ready at %s.\n", enrolled.ID, enrolled.Path)
+		enrolled, failed := e.EnrollNewRoots(ctx, owner)
+		for _, root := range enrolled {
+			fmt.Fprintf(os.Stdout, "Destination %s is ready at %s.\n", root.ID, root.Path)
+		}
+		for id, err := range failed {
+			fmt.Fprintf(os.Stdout, "Destination %s could not be set up: %v\n", id, err)
 		}
 	}
 	listener, err := net.Listen("tcp", value.listen)
