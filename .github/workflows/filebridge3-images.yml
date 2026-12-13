@@ -57,4 +57,7 @@ jobs:
           provenance: false
           sbom: false
           tags: ${{ steps.meta.outputs.tags }}
+          # Shown in the web UI and the log, e.g. 3.0.0-rc.2.
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
           labels: ${{ steps.meta.outputs.labels }}

@@ -16,7 +16,8 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-const Version = "3.0.0-dev"
+// Version is replaced at build time for published images (-ldflags -X).
+var Version = "3.0.0-dev"
 
 var rootIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 

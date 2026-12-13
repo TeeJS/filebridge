@@ -22,7 +22,11 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 COPY --from=ui /src/internal/webui/dist internal/webui/dist
 # The SQLite driver is pure Go, so the binary needs no C library.
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/filebridge ./cmd/filebridge
+# The published version (the release tag) is stamped in; a local build says 3.0.0-dev.
+ARG VERSION=3.0.0-dev
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags="-s -w -X github.com/TeeJS/filebridge/v3/internal/model.Version=${VERSION}" \
+    -o /out/filebridge ./cmd/filebridge
 
 FROM debian:stable-slim
 RUN apt-get update \
