@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
@@ -451,6 +452,37 @@ func (e *Engine) EnrollRoot(ctx context.Context, p auth.Principal, id, confirm s
 	root.view.Available, root.view.Reason = true, ""
 	e.mu.Unlock()
 	return RootEnrollment{ID: id, Path: root.view.Path, Generation: value.Generation, Resumed: resumed, DirectoryFlushLimited: limited}, nil
+}
+
+// EnrollNewRoots enrolls every reachable configured destination that has never been
+// enrolled and holds no marker. Any other state (a marker from another install, an
+// enrolled folder whose marker is gone) is left alone for the owner to look at.
+// Like EnrollRoot it runs before the engine starts.
+func (e *Engine) EnrollNewRoots(ctx context.Context, p auth.Principal) []RootEnrollment {
+	e.mu.Lock()
+	ids := make([]string, 0, len(e.roots))
+	handles := map[string]*os.Root{}
+	for id, root := range e.roots {
+		if root.root != nil {
+			ids = append(ids, id)
+			handles[id] = root.root
+		}
+	}
+	e.mu.Unlock()
+	sort.Strings(ids)
+	var done []RootEnrollment
+	for _, id := range ids {
+		if _, _, _, err := e.loadRootBinding(ctx, id); !errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if _, err := readRootMarker(handles[id]); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if result, err := e.EnrollRoot(ctx, p, id, id, false); err == nil {
+			done = append(done, result)
+		}
+	}
+	return done
 }
 
 func modelRootAuditID(id string, generation int64) string {

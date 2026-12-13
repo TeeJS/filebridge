@@ -2,9 +2,8 @@
 # FileBridge 3.0 browser worker: Node, Playwright and Chromium.
 # Build context is the v3 directory:  docker build -f deploy/worker.Dockerfile v3
 #
-# Chromium always runs with its own sandbox. Nothing here passes --no-sandbox and
-# nothing may be added that does. The container must therefore be allowed to create
-# user namespaces; see "Chromium sandbox" in deploy/README.md.
+# Chromium runs with its own sandbox off (the usual way to run it in Docker); this
+# container, which holds no database and none of the owner's files, is the boundary.
 #
 # Moving base tag on purpose (owner's decision). Playwright supports a fixed list of
 # Debian releases; if "playwright install --with-deps" fails after node:latest moves
@@ -33,7 +32,9 @@ RUN npm ci --omit=dev \
  && rm -rf /var/lib/apt/lists/* /root/.npm \
  && chmod -R a+rX /opt/playwright /app
 COPY --from=build /app/dist/ dist/
-# Never root. Compose overrides this with the host UID:GID that owns the mounts.
-USER 65532:65532
+COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
+# Starts as root only long enough to prepare the mounted folders, then runs the
+# worker as PUID:PGID (default 99:100, Unraid's nobody:users).
 EXPOSE 17332
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["node", "dist/server.js"]

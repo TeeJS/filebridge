@@ -12,7 +12,7 @@ const webLeaseCookie = "fb3_web_login"
 
 func webCookiePath(id string) string { return "/interactive/" + id + "/" }
 func (s *Server) clearWebCookie(w http.ResponseWriter, r *http.Request, id string) {
-	http.SetCookie(w, &http.Cookie{Name: webLeaseCookie, Value: "", Path: webCookiePath(id), HttpOnly: true, Secure: !localRequest(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: webLeaseCookie, Value: "", Path: webCookiePath(id), HttpOnly: true, Secure: secureRequest(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
 }
 func (s *Server) webLoginStart(w http.ResponseWriter, r *http.Request) {
 	p := r.Context().Value(principalKey{}).(auth.Principal)
@@ -25,7 +25,7 @@ func (s *Server) webLoginStart(w http.ResponseWriter, r *http.Request) {
 	if maxAge < 1 {
 		maxAge = 1
 	}
-	http.SetCookie(w, &http.Cookie{Name: webLeaseCookie, Value: value.Cookie, Path: webCookiePath(value.ID), HttpOnly: true, Secure: !localRequest(r), SameSite: http.SameSiteStrictMode, MaxAge: maxAge, Expires: value.ExpiresAt})
+	http.SetCookie(w, &http.Cookie{Name: webLeaseCookie, Value: value.Cookie, Path: webCookiePath(value.ID), HttpOnly: true, Secure: secureRequest(r), SameSite: http.SameSiteStrictMode, MaxAge: maxAge, Expires: value.ExpiresAt})
 	writeJSON(w, 200, value)
 }
 func (s *Server) webLoginComplete(w http.ResponseWriter, r *http.Request) {

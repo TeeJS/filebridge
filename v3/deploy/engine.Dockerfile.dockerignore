@@ -14,3 +14,4 @@ internal/webui/dist/
 **/.env*
 **/*.key
 **/*.token
+!deploy/entrypoint.sh

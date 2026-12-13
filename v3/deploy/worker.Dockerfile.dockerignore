@@ -4,3 +4,4 @@
 !worker/package-lock.json
 !worker/tsconfig.json
 !worker/src/
+!deploy/entrypoint.sh

@@ -29,8 +29,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates tzdata \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/filebridge /usr/local/bin/filebridge
-# Never root. Compose overrides this with the host UID:GID that owns the mounts.
-USER 65532:65532
+COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
+# Starts as root only long enough to prepare the mounted folders, then runs
+# FileBridge as PUID:PGID (default 99:100, Unraid's nobody:users).
 EXPOSE 17331
-ENTRYPOINT ["/usr/local/bin/filebridge"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["/usr/local/bin/filebridge", "health", "--listen", "127.0.0.1:17331"]
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh", "/usr/local/bin/filebridge"]
 CMD ["serve"]

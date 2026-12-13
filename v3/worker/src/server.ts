@@ -359,6 +359,13 @@ export function createWorker(config: Config): Worker {
 
 const entry = process.argv[1]
 if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
+  // The engine writes the shared token on its first start; wait for it rather than
+  // exiting, so the two containers can start in either order.
+  const tokenFile = process.env.FILEBRIDGE_WORKER_TOKEN_FILE
+  if (tokenFile && !existsSync(tokenFile)) {
+    console.log('Waiting for the engine to create the worker token.')
+    while (!existsSync(tokenFile)) await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
   const config = loadConfig()
   const worker = createWorker(config)
   worker.server.listen(config.port, config.host, () => {

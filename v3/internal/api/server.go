@@ -240,10 +240,6 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	public.HandleFunc("GET /interactive/{lease}/{tail...}", s.webInteractive)
 	public.HandleFunc("/", s.ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.allowedHost(r) {
-			writeError(w, auth.ErrForbidden)
-			return
-		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
@@ -347,6 +343,8 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 	})
 }
+// sameOrigin accepts a browser request only from a page served by this same
+// address, whichever name or IP the owner used to reach it.
 func (s *Server) sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -356,49 +354,12 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
-	expected := s.Engine.Options.PublicURL
-	if expected == "" || localRequest(r) {
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		expected = scheme + "://" + r.Host
-	}
-	canonical, err := url.Parse(expected)
-	return err == nil && strings.EqualFold(u.Scheme, canonical.Scheme) && strings.EqualFold(u.Host, canonical.Host)
-}
-func loopbackHost(authority string) bool {
-	host := authority
-	if parsed, _, err := net.SplitHostPort(authority); err == nil {
-		host = parsed
-	}
-	host = strings.Trim(host, "[]")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return strings.EqualFold(u.Host, r.Host)
 }
 
-// localRequest reports a request made on this machine: a loopback Host that also
-// arrived over a loopback connection. The Host header alone is chosen by the client,
-// so a LAN client naming "localhost" must not be treated as local.
-func localRequest(r *http.Request) bool {
-	if !loopbackHost(r.Host) {
-		return false
-	}
-	peer := net.ParseIP(remoteHost(r.RemoteAddr))
-	return peer != nil && peer.IsLoopback()
-}
-func (s *Server) allowedHost(r *http.Request) bool {
-	if localRequest(r) {
-		return true
-	}
-	if s.Engine.Options.PublicURL == "" {
-		return false
-	}
-	canonical, err := url.Parse(s.Engine.Options.PublicURL)
-	return err == nil && strings.EqualFold(r.Host, canonical.Host)
+// secureRequest reports HTTPS, either directly or at a reverse proxy in front.
+func secureRequest(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 func remoteHost(remote string) string {
 	if host, _, err := net.SplitHostPort(remote); err == nil {

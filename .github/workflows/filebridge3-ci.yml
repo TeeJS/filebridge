@@ -2,7 +2,7 @@ name: FileBridge 3 checks
 
 on:
   push:
-    branches: ['codex/filebridge3-*']
+    branches: ['codex/filebridge3-*', 'claude/filebridge3-*']
     paths: ['v3/**', '.github/workflows/filebridge3-ci.yml']
   pull_request:
     paths: ['v3/**', '.github/workflows/filebridge3-ci.yml']
@@ -50,27 +50,95 @@ jobs:
       - run: go build ./cmd/filebridge
         working-directory: v3
       - run: node v3/tools/legacy-drive-fixtures.mjs
-      - run: node v3/tools/check-seccomp.mjs
       - run: npm ci
         working-directory: v3/worker
       - run: npm run typecheck
         working-directory: v3/worker
       - run: npx playwright install --with-deps chromium
         working-directory: v3/worker
-      - name: Permit Chromium user namespaces on this ephemeral runner
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          profile_file="$RUNNER_TEMP/filebridge-chromium.apparmor"
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n' > "$profile_file"
-          profile_index=0
-          while IFS= read -r browser_binary; do
-            profile_index=$((profile_index + 1))
-            printf 'profile filebridge-ci-%s "%s" flags=(unconfined) {\n  userns,\n}\n' "$profile_index" "$browser_binary" >> "$profile_file"
-          done < <(find "$HOME/.cache/ms-playwright" -type f \( -name chrome -o -name chrome-headless-shell \))
-          test "$profile_index" -gt 0
-          sudo apparmor_parser -r "$profile_file"
       - run: npm test
         working-directory: v3/worker
         env:
           DEBUG: pw:browser
+
+  # Builds both images and starts them with the Unraid compose file and env file,
+  # the same way Compose Manager does, against throwaway folders on the runner.
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE: docker compose -f v3/deploy/compose.unraid.yaml --env-file v3/deploy/filebridge.unraid.env.example
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the images under the names the compose file pulls
+        run: |
+          docker build -f v3/deploy/engine.Dockerfile -t ghcr.io/teejs/filebridge3-engine:latest v3
+          docker build -f v3/deploy/worker.Dockerfile -t ghcr.io/teejs/filebridge3-worker:latest v3
+      - name: Point the stack at throwaway folders
+        run: |
+          # Neither folder exists yet, as on a new server: Docker creates them as root.
+          echo "FILEBRIDGE_APPDATA=$RUNNER_TEMP/appdata" >> "$GITHUB_ENV"
+          echo "FILEBRIDGE_DESTINATION=$RUNNER_TEMP/destination" >> "$GITHUB_ENV"
+      - name: Compose file is valid
+        run: $COMPOSE config --quiet
+      - name: First start
+        run: |
+          # A destination share already exists on a real server and belongs to the Unraid user.
+          sudo mkdir -p "$FILEBRIDGE_DESTINATION" && sudo chown 99:100 "$FILEBRIDGE_DESTINATION"
+          $COMPOSE up -d --pull never
+          for attempt in $(seq 1 60); do
+            state="$(docker inspect -f '{{.State.Health.Status}}' filebridge3-engine)"
+            [ "$state" = healthy ] && break
+            sleep 2
+          done
+          $COMPOSE ps
+          [ "$state" = healthy ]
+      - name: Reachable by any address, signs in with the token from the log
+        run: |
+          curl -fsS http://127.0.0.1:17331/api/v1/health
+          curl -fsS -H 'Host: 192.168.1.25:17331' http://127.0.0.1:17331/api/v1/health
+          curl -fsS -H 'Host: 192.168.1.25:17331' -o /dev/null http://127.0.0.1:17331/
+          docker logs filebridge3-engine 2>&1 | grep -q 'First start'
+          token="$(docker logs filebridge3-engine 2>&1 | grep -A1 'First start' | tail -n 1)"
+          [ "${#token}" -ge 32 ]
+          curl -fsS -H "Authorization: Bearer $token" -H 'Host: 192.168.1.25:17331' -o /dev/null http://127.0.0.1:17331/api/v1/session
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:17331/api/v1/config
+      - name: Folders, keys and the destination were set up for the Unraid user
+        run: |
+          sudo ls -lnR "$FILEBRIDGE_APPDATA" | head -n 60
+          for path in keys/state.key keys/admin.token state/state.db worker/worker.token; do
+            [ "$(sudo stat -c '%u:%g' "$FILEBRIDGE_APPDATA/$path")" = "99:100" ]
+          done
+          sudo test -d "$FILEBRIDGE_APPDATA/worker/profiles"
+          sudo test -f "$FILEBRIDGE_DESTINATION/.filebridge3-root"
+          docker logs filebridge3-engine 2>&1 | grep -q 'Destination home is ready'
+          # The app itself runs as the Unraid user, not root.
+          docker top filebridge3-engine -eo uid,args
+          [ "$(docker top filebridge3-engine -eo uid,args | awk '/filebridge serve/ {print $1}')" = 99 ]
+      - name: Worker is running as the Unraid user and the engine reaches it by name
+        run: |
+          docker logs filebridge3-worker 2>&1 | grep -q 'FileBridge browser worker is listening'
+          docker top filebridge3-worker -eo uid,args
+          [ "$(docker top filebridge3-worker -eo uid,args | awk '/dist\/server.js/ {print $1}')" = 99 ]
+          # Any HTTP answer from inside the engine's network proves name lookup and the connection.
+          code="$(docker run --rm --network container:filebridge3-engine curlimages/curl:latest -sS -o /dev/null -w '%{http_code}' http://worker:17332/)"
+          echo "worker answered HTTP $code"
+          [ "$code" != 000 ]
+      - name: Restart keeps the installation and does not print the token again
+        run: |
+          $COMPOSE down
+          $COMPOSE up -d --pull never
+          for attempt in $(seq 1 60); do
+            state="$(docker inspect -f '{{.State.Health.Status}}' filebridge3-engine)"
+            [ "$state" = healthy ] && break
+            sleep 2
+          done
+          [ "$state" = healthy ]
+          ! docker logs filebridge3-engine 2>&1 | grep -q 'First start'
+          token="$(sudo cat "$FILEBRIDGE_APPDATA/keys/admin.token")"
+          curl -fsS -H "Authorization: Bearer $token" -o /dev/null http://127.0.0.1:17331/api/v1/session
+      - name: Logs
+        if: always()
+        run: |
+          docker logs filebridge3-engine 2>&1 | sed -E 's/^[A-Za-z0-9_-]{32,}$/<token hidden>/' | tail -n 80
+          docker logs filebridge3-worker 2>&1 | tail -n 80

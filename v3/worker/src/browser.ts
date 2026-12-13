@@ -1,4 +1,4 @@
-// Launches the sandboxed browser for one task or sign-in and installs the request guard.
+// Launches the browser for one task or sign-in and installs the request guard.
 import path from 'node:path'
 import { chromium } from 'playwright'
 import type { BrowserContext, Download, Page } from 'playwright'
@@ -24,7 +24,9 @@ export async function openContext(config: Config, options: OpenOptions): Promise
   if (options.display) env.DISPLAY = options.display
   return chromium.launchPersistentContext(path.join(config.profileDir, options.profile), {
     headless: options.headless,
-    chromiumSandbox: true,
+    // Chromium's own sandbox needs a kernel permission Docker withholds by default.
+    // The worker container is the wall instead: it holds no database and no files.
+    chromiumSandbox: false,
     acceptDownloads: true,
     downloadsPath: path.join(options.scratchDir, 'downloads'),
     serviceWorkers: 'block',

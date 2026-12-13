@@ -1,4 +1,1 @@
 *.sh text eol=lf
-seccomp/*.json text eol=lf
-seccomp/LICENSE.moby text eol=lf
-seccomp/NOTICE.moby text eol=lf

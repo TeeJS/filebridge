@@ -251,32 +251,13 @@ func TestOAuthConnectCookieContainsNoAPIToken(t *testing.T) {
 	}
 }
 
-func TestPreAuthLockoutAndCanonicalHost(t *testing.T) {
-	e, _, server, token := testServer(t)
+func TestPreAuthLockout(t *testing.T) {
+	_, _, server, token := testServer(t)
 	for i := 0; i < 20; i++ {
 		call(t, server, "wrong", "GET", "/api/v1/session", nil, "")
 	}
 	status, _, _ := call(t, server, token, "GET", "/api/v1/session", nil, "")
 	if status != 429 {
 		t.Fatal("guesses were still evaluated after the host was blocked")
-	}
-	request := httptest.NewRequest("GET", "http://attacker.example/api/v1/health", nil)
-	recorder := httptest.NewRecorder()
-	server.Config.Handler.ServeHTTP(recorder, request)
-	if recorder.Code != 403 {
-		t.Fatal("DNS-rebinding host accepted")
-	}
-	e.Options.PublicURL = "https://filebridge.example"
-	request = httptest.NewRequest("GET", "http://192.168.1.10:17331/api/v1/health", nil)
-	recorder = httptest.NewRecorder()
-	server.Config.Handler.ServeHTTP(recorder, request)
-	if recorder.Code != 403 {
-		t.Fatal("direct LAN host served the HTTPS-proxy app")
-	}
-	request = httptest.NewRequest("GET", "http://filebridge.example/api/v1/health", nil)
-	recorder = httptest.NewRecorder()
-	server.Config.Handler.ServeHTTP(recorder, request)
-	if recorder.Code != 200 {
-		t.Fatal("canonical proxy Host was refused")
 	}
 }

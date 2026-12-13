@@ -29,84 +29,43 @@ func serve(handler http.Handler, method, target, peer, origin string) int {
 	return recorder.Code
 }
 
-func TestLoopbackHostNeedsALoopbackPeer(t *testing.T) {
+func TestAnyAddressReachesTheApp(t *testing.T) {
 	e, _, server, _ := testServer(t)
 	handler := server.Config.Handler
-	const lan, local, local6 = "192.168.1.50:40000", "127.0.0.1:40000", "[::1]:40000"
 	health := "/api/v1/health"
-
-	cases := []struct {
-		name   string
-		public string
-		target string
-		peer   string
-		want   int
-	}{
-		{"this machine by name", "", "http://localhost:17331" + health, local, 200},
-		{"this machine by address", "", "http://127.0.0.1:17331" + health, local, 200},
-		{"this machine over IPv6", "", "http://[::1]:17331" + health, local6, 200},
-		{"IPv4 name, IPv6 peer", "", "http://localhost:17331" + health, local6, 200},
-		// The bypass: a LAN client that simply names a loopback host.
-		{"LAN client naming localhost", "", "http://localhost:17331" + health, lan, 403},
-		{"LAN client naming 127.0.0.1", "", "http://127.0.0.1:17331" + health, lan, 403},
-		{"LAN client naming ::1", "", "http://[::1]:17331" + health, lan, 403},
-		{"LAN client naming localhost, no port", "", "http://localhost" + health, lan, 403},
-		{"LAN client by its real address", "", "http://192.168.1.10:17331" + health, lan, 403},
-		// With a public address configured the proxy is the only non-local way in.
-		{"proxy with the public host", "https://filebridge.example", "http://filebridge.example" + health, lan, 200},
-		{"LAN client naming localhost, proxy configured", "https://filebridge.example", "http://localhost:17331" + health, lan, 403},
-		{"LAN client by address, proxy configured", "https://filebridge.example", "http://192.168.1.10:17331" + health, lan, 403},
-		{"this machine, proxy configured", "https://filebridge.example", "http://localhost:17331" + health, local, 200},
-		{"unparseable peer", "", "http://localhost:17331" + health, "not-an-address", 403},
-	}
-	for _, tc := range cases {
-		e.Options.PublicURL = tc.public
-		if got := serve(handler, "GET", tc.target, tc.peer, ""); got != tc.want {
-			t.Errorf("%s: status %d, want %d", tc.name, got, tc.want)
+	for _, public := range []string{"", "https://filebridge.example"} {
+		e.Options.PublicURL = public
+		for _, target := range []string{"http://localhost:17331", "http://192.168.1.10:17331", "http://tower.local:17331", "http://filebridge.example"} {
+			if got := serve(handler, "GET", target+health, "192.168.1.50:40000", ""); got != 200 {
+				t.Errorf("%s (public %q): status %d", target, public, got)
+			}
 		}
 	}
-	// The embedded UI is behind the same gate.
-	e.Options.PublicURL = ""
-	if got := serve(handler, "GET", "http://localhost:17331/jobs", lan, ""); got != 403 {
-		t.Errorf("UI served to a LAN client naming localhost: %d", got)
+	if got := serve(handler, "GET", "http://192.168.1.10:17331/jobs", "192.168.1.50:40000", ""); got != 200 {
+		t.Errorf("UI by LAN address: %d", got)
 	}
 }
 
-func TestLoopbackOriginRuleNeedsALoopbackPeer(t *testing.T) {
+func TestBrowserRequestsMustComeFromTheSameAddress(t *testing.T) {
 	e, _, _, _ := testServer(t)
 	s := &Server{Engine: e, failures: map[string]attempts{}}
-	check := func(host, peer, origin string) bool {
+	check := func(host, origin string) bool {
 		request := httptest.NewRequest("POST", "http://"+host+"/api/v1/jobs", nil)
-		request.RemoteAddr = peer
+		request.RemoteAddr = "192.168.1.50:40000"
 		request.Header.Set("Origin", origin)
 		return s.sameOrigin(request)
 	}
-	const lan, local = "192.168.1.50:40000", "127.0.0.1:40000"
-
-	// No public address: the Origin must match the Host that was used.
-	if !check("localhost:17331", local, "http://localhost:17331") {
-		t.Errorf("a local page was refused on this machine")
+	if !check("192.168.1.10:17331", "http://192.168.1.10:17331") {
+		t.Errorf("the page's own LAN address was refused")
 	}
-	if check("localhost:17331", local, "http://evil.example") {
-		t.Errorf("a foreign origin was accepted on this machine")
+	if !check("filebridge.example", "https://filebridge.example") {
+		t.Errorf("the page's own address behind a proxy was refused")
 	}
-
-	e.Options.PublicURL = "https://filebridge.example"
-	if !check("filebridge.example", lan, "https://filebridge.example") {
-		t.Errorf("the public origin was refused through the proxy")
+	if check("192.168.1.10:17331", "http://evil.example") {
+		t.Errorf("a foreign page was accepted")
 	}
-	if !check("localhost:17331", local, "http://localhost:17331") {
-		t.Errorf("a local page was refused on this machine with a public address configured")
-	}
-	// A LAN client naming localhost does not get the local rule: only the public origin counts.
-	if check("localhost:17331", lan, "http://localhost:17331") {
-		t.Errorf("a LAN client naming localhost was given the local origin rule")
-	}
-	if check("filebridge.example", lan, "http://localhost:17331") {
-		t.Errorf("a localhost origin was accepted through the proxy")
-	}
-	if check("filebridge.example", lan, "http://filebridge.example") {
-		t.Errorf("the public origin over plain http was accepted")
+	if check("192.168.1.10:17331", "http://192.168.1.10:9999") {
+		t.Errorf("another port on the same host was accepted")
 	}
 }
 

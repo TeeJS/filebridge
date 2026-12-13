@@ -62,8 +62,8 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&value.data, "data-dir", env("FILEBRIDGE_DATA_DIR", ""), "Separate local 3.0 state directory (required)")
 	flags.StringVar(&value.key, "key-file", env("FILEBRIDGE_KEY_FILE", ""), "32-byte state key file outside the state directory (required)")
 	flags.StringVar(&value.admin, "admin-token-file", env("FILEBRIDGE_ADMIN_TOKEN_FILE", ""), "Management bearer file (defaults to DATA/admin.token)")
-	flags.StringVar(&value.listen, "listen", env("FILEBRIDGE_LISTEN", "127.0.0.1:17331"), "HTTP bind address; non-loopback requires an HTTPS public URL")
-	flags.StringVar(&value.public, "public-url", env("FILEBRIDGE_PUBLIC_URL", ""), "Canonical HTTPS URL through the reverse proxy")
+	flags.StringVar(&value.listen, "listen", env("FILEBRIDGE_LISTEN", "127.0.0.1:17331"), "HTTP bind address")
+	flags.StringVar(&value.public, "public-url", env("FILEBRIDGE_PUBLIC_URL", ""), "Address people use to reach FileBridge, e.g. https://filebridge.example.com (optional)")
 	flags.StringVar(&value.zone, "time-zone", env("FILEBRIDGE_TIME_ZONE", "America/Denver"), "IANA time zone")
 	flags.Var(&value.roots, "root", "Configured existing destination: id=absolute-path (repeatable)")
 	flags.StringVar(&value.rootsJSON, "roots-json", env("FILEBRIDGE_ROOTS_JSON", ""), "Deployment roots as a JSON array of id/label/path objects")
@@ -126,8 +126,8 @@ func parse(command string, args []string) (options, error) {
 	}
 	if value.public != "" {
 		u, err := url.Parse(value.public)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-			return value, errors.New("--public-url must be an HTTPS origin without a path, credentials or query")
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			return value, errors.New("--public-url must be an http(s) address without a path, credentials or query")
 		}
 		value.public = strings.TrimRight(value.public, "/")
 	}
@@ -208,10 +208,46 @@ func initialize(ctx context.Context, value options) error {
 		return fmt.Errorf("initialize state (new secret files retained): %w", err)
 	}
 	defer state.Close()
-	fmt.Fprintln(os.Stdout, "Initialized separate FileBridge 3.0 state. Read the management token from the configured private file; it is never printed here.")
+	fmt.Fprintln(os.Stdout, "Initialized FileBridge 3.0 state.")
 	return nil
 }
+
+// firstStart sets up a brand-new installation: the state key, the admin token and
+// the database. It only acts when none of them exist; with some present and some
+// missing nothing is created and serve reports what could not be loaded.
+func firstStart(ctx context.Context, value options) (bool, error) {
+	for _, file := range []string{filepath.Join(value.data, "state.db"), value.key, value.admin} {
+		if _, err := os.Lstat(file); err == nil {
+			return false, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	if err := os.MkdirAll(value.data, 0700); err != nil {
+		return false, err
+	}
+	return true, initialize(ctx, value)
+}
+
+// workerToken creates the shared worker token when it does not exist yet. The
+// worker waits for this file, so the engine is the only one that writes it.
+func workerToken(filename string) error {
+	if _, err := os.Lstat(filename); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	token, err := auth.GenerateToken()
+	if err != nil {
+		return err
+	}
+	return secrets.Create(filename, []byte(token+"\n"))
+}
 func serve(ctx context.Context, value options) error {
+	first, err := firstStart(ctx, value)
+	if err != nil {
+		return err
+	}
 	key, err := secrets.Read(value.key, 32)
 	if err != nil || len(key) != 32 {
 		return errors.New("the existing 32-byte encryption key could not be loaded; no key is generated during serve")
@@ -228,13 +264,8 @@ func serve(ctx context.Context, value options) error {
 	if err != nil {
 		return err
 	}
-	host, _, err := net.SplitHostPort(value.listen)
-	if err != nil {
+	if _, _, err = net.SplitHostPort(value.listen); err != nil {
 		return errors.New("--listen must use host:port")
-	}
-	ip := net.ParseIP(host)
-	if !(host == "localhost" || (ip != nil && ip.IsLoopback())) && value.public == "" {
-		return errors.New("non-loopback listening requires --public-url with an HTTPS reverse proxy")
 	}
 	state, err := store.OpenExisting(ctx, value.data, key)
 	if err != nil {
@@ -257,13 +288,19 @@ func serve(ctx context.Context, value options) error {
 		if err != nil {
 			return err
 		}
-		workerToken, err := secrets.Read(value.workerToken, 512)
+		if err = workerToken(value.workerToken); err != nil {
+			return errors.New("the private worker token file could not be created")
+		}
+		if err = os.MkdirAll(value.workerSpool, 0700); err != nil {
+			return errors.New("the worker spool folder could not be created")
+		}
+		sharedToken, err := secrets.Read(value.workerToken, 512)
 		if err != nil {
 			return errors.New("the private worker token file could not be read")
 		}
-		worker, err = browserworker.New(browserworker.Options{BaseURL: value.workerURL, Token: strings.TrimSpace(string(workerToken)), SpoolDir: value.workerSpool})
-		for i := range workerToken {
-			workerToken[i] = 0
+		worker, err = browserworker.New(browserworker.Options{BaseURL: value.workerURL, Token: strings.TrimSpace(string(sharedToken)), SpoolDir: value.workerSpool})
+		for i := range sharedToken {
+			sharedToken[i] = 0
 		}
 		if err != nil {
 			return errors.New("the private worker origin/token/spool configuration is invalid")
@@ -282,6 +319,13 @@ func serve(ctx context.Context, value options) error {
 		return err
 	}
 	defer e.Close()
+	// A destination folder that has never been used is set up here, so a new
+	// install needs no separate command. Anything unusual is left to the owner.
+	if owner, err := e.Auth.Authenticate(ctx, "Bearer "+token); err == nil {
+		for _, enrolled := range e.EnrollNewRoots(ctx, owner) {
+			fmt.Fprintf(os.Stdout, "Destination %s is ready at %s.\n", enrolled.ID, enrolled.Path)
+		}
+	}
 	listener, err := net.Listen("tcp", value.listen)
 	if err != nil {
 		return err
@@ -303,6 +347,9 @@ func serve(ctx context.Context, value options) error {
 	}()
 	defer close(stopped)
 	fmt.Fprintf(os.Stdout, "FileBridge %s listening at %s; schedules and runs belong to this engine process.\n", model.Version, listener.Addr().String())
+	if first {
+		fmt.Fprintf(os.Stdout, "First start. Sign in to the web page with this admin token (printed this once; kept in %s):\n%s\n", value.admin, token)
+	}
 	err = server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

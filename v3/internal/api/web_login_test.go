@@ -329,17 +329,27 @@ func TestInteractiveWebsocketClosesOnAbandonAndLeaseDeadline(t *testing.T) {
 	}
 }
 
-func TestInteractiveCookieIsSecureThroughCanonicalProxyHost(t *testing.T) {
-	e, front, management, _, _ := setupLoginAPI(t)
-	e.Options.PublicURL = "https://filebridge.example"
-	request := httptest.NewRequest("POST", "https://filebridge.example/api/v1/accounts/web/qa-site/login", strings.NewReader("{}"))
-	request.RemoteAddr = "192.0.2.10:42000"
-	request.Header.Set("Authorization", "Bearer "+management)
-	request.Header.Set("Origin", "https://filebridge.example")
-	recorder := httptest.NewRecorder()
-	front.Config.Handler.ServeHTTP(recorder, request)
-	cookies := recorder.Result().Cookies()
-	if recorder.Code != 200 || len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly {
-		t.Fatal("proxy-origin cookie was not secure")
+func TestInteractiveCookieIsSecureOnlyOverHTTPS(t *testing.T) {
+	_, front, management, _, _ := setupLoginAPI(t)
+	for _, tc := range []struct {
+		target, origin, forwarded string
+		secure                    bool
+	}{
+		{"http://filebridge.example/api/v1/accounts/web/qa-site/login", "https://filebridge.example", "https", true},
+		{"http://192.168.1.10:17331/api/v1/accounts/web/qa-site/login", "http://192.168.1.10:17331", "", false},
+	} {
+		request := httptest.NewRequest("POST", tc.target, strings.NewReader("{}"))
+		request.RemoteAddr = "192.0.2.10:42000"
+		request.Header.Set("Authorization", "Bearer "+management)
+		request.Header.Set("Origin", tc.origin)
+		if tc.forwarded != "" {
+			request.Header.Set("X-Forwarded-Proto", tc.forwarded)
+		}
+		recorder := httptest.NewRecorder()
+		front.Config.Handler.ServeHTTP(recorder, request)
+		cookies := recorder.Result().Cookies()
+		if recorder.Code != 200 || len(cookies) != 1 || cookies[0].Secure != tc.secure || !cookies[0].HttpOnly {
+			t.Fatalf("%s: status %d, cookies %+v", tc.target, recorder.Code, cookies)
+		}
 	}
 }
