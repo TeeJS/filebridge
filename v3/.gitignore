@@ -12,6 +12,4 @@
 *.db-wal
 *.key
 *.token
-/deploy/filebridge.env
 /deploy/filebridge.unraid.env
-/deploy/compose.destinations.yaml

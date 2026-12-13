@@ -5,9 +5,10 @@ command in it has been run on a real host, and some parts describe code that exi
 only in a local checkpoint. Where something is not built yet, it says so. Do not use it
 against real destinations until the gates in `deploy/README.md` are passed.
 
-It is for the person who owns the installation. Installation itself (images, directories,
-networks, the seccomp profile) is in `deploy/README.md`; start there. This guide begins
-once the two containers can start.
+It is for the person who owns the installation. Installation itself is in
+`deploy/unraid.md` (paste the compose and env file into Compose Manager, Compose Up);
+`deploy/README.md` explains the containers and folders. This guide begins once the two
+containers are running.
 
 ## The few rules that matter most
 
@@ -31,14 +32,17 @@ once the two containers can start.
 
 ## What is where
 
+Paths are inside the app-data folder (`/mnt/user/appdata/filebridge3` on Unraid, `/config`
+in the engine container).
+
 | Thing | Where | Lost means |
 |---|---|---|
-| State (jobs, history, approvals, sign-in for Google) | `FILEBRIDGE_STATE_DIR/state.db`, encrypted record by record | restore from a backup |
-| State key | `FILEBRIDGE_SECRETS_DIR/engine/state.key` | state and every backup are unreadable, for good |
-| Management token | `FILEBRIDGE_SECRETS_DIR/engine/admin.token` | replace it (below) |
-| Worker token | `FILEBRIDGE_SECRETS_DIR/worker/worker.token` | replace it and restart both containers |
-| Web-site sign-ins | `FILEBRIDGE_PROFILE_DIR` (browser profiles) | sign in again |
-| Downloads in progress | `FILEBRIDGE_SPOOL_DIR` | incomplete items need a fresh normal run; keep verified destination files |
+| State (jobs, history, approvals, sign-in for Google) | `state/state.db`, encrypted record by record | restore from a backup |
+| State key | `keys/state.key` | state and every backup are unreadable, for good |
+| Management (admin) token | `keys/admin.token` | replace it (below) |
+| Worker token | `worker/worker.token` | replace it and restart both containers |
+| Web-site sign-ins | `worker/profiles/` (browser profiles) | sign in again |
+| Downloads in progress | `spool/` | incomplete items need a fresh normal run; keep verified destination files |
 | Destination approval | `.filebridge3-root` in each destination, plus a record in state | review the mount, marker and saved binding before offline enrollment |
 
 Keep a copy of the state key somewhere that is not the Docker host and not next to the
@@ -46,45 +50,41 @@ backups. Without it nothing can be recovered.
 
 ## Running an offline command
 
-Offline commands are the same program as the engine, started once with a different
-first word. With the compose files from `deploy/`:
+Offline commands (backup, restore, re-enrolling a destination) are rare. They are the
+same program as the engine, started once with a different first word, using the
+engine's own folders:
 
-```
-docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml stop engine
-docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml run --rm --no-deps engine <command> <flags>
-docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml up -d
-```
+1. Stop `filebridge3-engine` in the Docker tab. Leave it stopped until you are done.
+2. In the Unraid terminal:
 
-The state directory, key and token paths come from the environment in `compose.yaml`,
-so the flags below are only the ones each command adds. Each command prints what it did
-and exits with an error when it refused; it never asks a question.
+   ```
+   docker run --rm --volumes-from filebridge3-engine ghcr.io/teejs/filebridge3-engine:latest <command> <flags>
+   ```
 
-Backup/verification commands additionally use `compose.backup.yaml`, which mounts an
-explicit existing `FILEBRIDGE_BACKUP_DIR` at `/backup`. Restore also uses
-`compose.restore.yaml` to mount a separate existing empty `FILEBRIDGE_RESTORE_STATE_DIR`
-at `/state`. These one-shot overlays clear published ports and disable process health
-checks/restarts; never include them in the normal `up` command. Secrets remain read-only.
-The compose models are checked without a daemon; real-host rehearsal is still a gate.
+3. Start `filebridge3-engine` again.
+
+`--volumes-from` gives the one-off container exactly the engine's app-data folder and
+destination; the image already knows where the database, key and tokens are inside it.
+Each command prints what it did and exits with an error when it refused; it never asks
+a question. Commands that name a destination also need the destination list:
+add `-e FILEBRIDGE_ROOTS_JSON='[{"id":"home","label":"Home","path":"/destinations/home"}]'`
+before the image name.
 
 ## First run
 
-1. Follow "First-time setup" in `deploy/README.md` through `init`. `init` creates the
-   database, the state key and the management token, prints no secret, and refuses to
-   run a second time.
-2. **Enroll each destination**, with the engine stopped, one at a time:
-
-   ```
-   ... run --rm --no-deps engine root-enroll --confirm-root <root id>
-   ```
-
-   The root id is the `id` you gave that destination in `FILEBRIDGE_ROOTS_JSON`.
-   Enrolling writes a small marker file, `.filebridge3-root`, into the destination and
-   records it in state. From then on the engine uses the destination only while that
-   exact marker is there. Check before you enroll that the share is really mounted: you
-   are telling the engine "this folder, as it is now, is the one I mean".
-3. Start the engine and open the public HTTPS address. Sign in with the contents of
-   `admin.token`. The browser keeps the token in memory only; reloading the page signs
-   you out.
+1. Install as in `deploy/unraid.md`. On its first start the engine creates the
+   database, the state key, the admin token and the worker token, and prints the admin
+   token once in its log (Docker tab, engine, Logs). It is also kept in
+   `keys/admin.token`.
+2. **Destinations are set up on that first start.** For each configured destination
+   that has never been used, the engine writes a small marker file, `.filebridge3-root`,
+   and records it in state; the log says `Destination home is ready at ...`. From then
+   on the engine uses the destination only while that exact marker is there. If the log
+   says a destination could not be set up, it gives the reason (often folder
+   permissions for user 99, group 100).
+3. Open `http://<server>:17331` (or the HTTPS address once a proxy is set up) and sign
+   in with the admin token. The browser keeps the token in memory only; reloading the
+   page signs you out.
 4. **Settings**: check the time zone, and that every destination shows as available. A
    destination that is not enrolled, not mounted, or whose marker does not match is
    shown as unavailable with the reason, and nothing is written to it.
@@ -175,11 +175,12 @@ names, paths, links or error details.
 
 ## Stopping, updating, rolling back
 
-- **Stop**: `docker compose ... down`. Still-valid queued work can dispatch on restart;
-  cancel it separately if unwanted. A transfer that was running is not resumed; it
-  shows as interrupted and its published files are kept.
-- **Update**: make a backup first. Rebuild, rerun the checks in `deploy/README.md`,
-  then `up -d`. The images use moving base tags, so every rebuild is a new build.
+- **Stop**: Compose Manager "Compose Down" (or stop the containers in the Docker tab).
+  Still-valid queued work can dispatch on restart; cancel it separately if unwanted. A
+  transfer that was running is not resumed; it shows as interrupted and its published
+  files are kept.
+- **Update**: make a backup first, then Compose Manager "Update Stack". The images use
+  moving base tags, so every published image is a new build.
 - **Roll back** only to an explicitly tested compatible image/state pair. The same
   schema number alone does not prove that older code understands newer journal or
   ledger states. There is no general migration/downgrade tool. Otherwise keep the
@@ -194,15 +195,18 @@ A backup is a new directory holding exactly two files: `state.db` (encrypted, an
 stamped so that no engine will open it) and `manifest.json` (what it is, authenticated
 with the state key).
 
+With the engine stopped (see [Running an offline command](#running-an-offline-command)):
+
 ```
-docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml run --rm --no-deps engine state-backup --out /backup/<new-name>
+docker run --rm --volumes-from filebridge3-engine ghcr.io/teejs/filebridge3-engine:latest state-backup --out /config/backups/2026-12-12
 ```
 
 - The engine must be stopped. Application records are not changed; opening existing
   SQLite state may checkpoint its WAL. Missing state is never initialized by backup.
-- `<new directory>` must not exist yet, and its parent must. It must be outside the
-  state directory, secrets, browser profiles, spool and every destination. Check host
-  mount aliases as well; the engine cannot infer host paths it cannot see.
+- The new directory must not exist yet. Its parent, `backups/` in the app-data folder,
+  is created by the engine on start. Copy finished backups off the server;
+  a backup next to the key that unlocks it protects against a damaged database, not
+  against losing the server.
 - **Not in the backup**: the state key, the management token, the worker token, browser
   profiles, the spool, and every file in every destination. A backup is unreadable
   without the state key, so the key must be kept separately, and not beside the backup.
@@ -219,10 +223,10 @@ Check a backup at any time, engine running or not:
 filebridge state-verify --from <backup directory> --key-file <state.key>
 ```
 
-In the container layout, verification needs no deployment parser or management token:
+In the container layout:
 
 ```
-docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml run --rm --no-deps engine state-verify --from /backup/<name> --key-file /secrets/engine/state.key
+docker run --rm --volumes-from filebridge3-engine ghcr.io/teejs/filebridge3-engine:latest state-verify --from /config/backups/2026-12-12 --key-file /config/keys/state.key
 ```
 
 It reads every record, changes nothing, and creates nothing. A backup that does not pass
@@ -242,16 +246,15 @@ Before you start:
 
 - The original engine is stopped and will stay stopped. Nothing can check this for you.
 - The state key is the one the backup was made with.
-- The management token file exists and is **outside** the state directory (as in the
-  compose layout). With the token inside the state directory, restore cannot run.
+- The admin token file exists in `keys/`, outside the state directory (as in the
+  standard layout). With the token inside the state directory, restore cannot run.
 - If the old token may have been seen by someone else, replace it now (below).
 - Run `state-verify` and note the installation id it prints.
-- Create a separate existing empty directory owned by the configured container user
-  and set `FILEBRIDGE_RESTORE_STATE_DIR` to it in the env file. Keep it separate from
-  the original state, backup location, secrets, profiles, spool and destinations.
+
+Restore into a new folder next to the current state, here `state-restored`:
 
 ```
-docker compose --env-file filebridge.env -f compose.yaml -f compose.destinations.yaml -f compose.backup.yaml -f compose.restore.yaml run --rm --no-deps engine state-restore --from /backup/<name> --confirm-restore <installation-id>
+docker run --rm --volumes-from filebridge3-engine -e FILEBRIDGE_DATA_DIR=/config/state-restored ghcr.io/teejs/filebridge3-engine:latest state-restore --from /config/backups/2026-12-12 --confirm-restore <installation-id>
 ```
 
 The installation id is a guard against restoring the wrong backup. It is not a secret
@@ -287,9 +290,9 @@ What the restored installation looks like, on purpose:
 
 After a restore:
 
-1. Point normal `FILEBRIDGE_STATE_DIR` at the successfully restored target, omit the
-   one-shot overlays and keep the original engine stopped. Start the restored engine
-   and check Settings. A destination enrolled after the backup can have a newer valid
+1. In the compose file, add `FILEBRIDGE_DATA_DIR: /config/state-restored` to the
+   engine's `environment`, then Compose Up. The old `state` folder stays as it was and
+   is no longer used. Check Settings. A destination enrolled after the backup can have a newer valid
    marker: preserve it and review the marker/binding with your backups. Do not delete
    it just to run `root-reenroll`, which deliberately refuses a present marker.
 2. Read the recovery reviews and look at those folders.
@@ -333,7 +336,7 @@ state directory and every backup must be treated as readable by whoever has it.
   has no `.filebridge3-root`, then:
 
   ```
-  ... run --rm --no-deps engine root-reenroll --confirm-root <root id>
+  docker run --rm --volumes-from filebridge3-engine -e FILEBRIDGE_ROOTS_JSON='[{"id":"home","label":"Home","path":"/destinations/home"}]' ghcr.io/teejs/filebridge3-engine:latest root-reenroll --confirm-root home
   ```
 
   Every waiting preview and queued run for that destination becomes invalid. For a

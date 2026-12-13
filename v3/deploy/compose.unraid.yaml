@@ -20,17 +20,12 @@ services:
       PGID: ${PGID:-100}
       TZ: ${TZ:-America/Denver}
       FILEBRIDGE_TIME_ZONE: ${TZ:-America/Denver}
-      FILEBRIDGE_LISTEN: 0.0.0.0:17331
       # Optional. Set when FileBridge is behind NPM Plus, e.g. https://filebridge.schmitzplex.com
       FILEBRIDGE_PUBLIC_URL: ${FILEBRIDGE_PUBLIC_URL:-}
-      FILEBRIDGE_DATA_DIR: /config/state
-      FILEBRIDGE_KEY_FILE: /config/keys/state.key
-      FILEBRIDGE_ADMIN_TOKEN_FILE: /config/keys/admin.token
       FILEBRIDGE_WORKER_URL: http://worker:17332
-      FILEBRIDGE_WORKER_TOKEN_FILE: /config/worker/worker.token
-      FILEBRIDGE_WORKER_SPOOL: /config/spool
       # Where downloaded files can go. Jobs pick a folder inside it.
       FILEBRIDGE_ROOTS_JSON: '[{"id":"home","label":"Home","path":"/destinations/home"}]'
+      FILEBRIDGE_WEB_MAX_FILE_BYTES: ${FILEBRIDGE_WEB_MAX_FILE_BYTES:-}
     volumes:
       - ${FILEBRIDGE_APPDATA:-/mnt/user/appdata/filebridge3}:/config
       - ${FILEBRIDGE_DESTINATION:-/mnt/user/homedirs/tschmitz}:/destinations/home
@@ -49,11 +44,8 @@ services:
       PUID: ${PUID:-99}
       PGID: ${PGID:-100}
       TZ: ${TZ:-America/Denver}
-      FILEBRIDGE_WORKER_HOST: 0.0.0.0
-      FILEBRIDGE_WORKER_PORT: "17332"
-      FILEBRIDGE_WORKER_TOKEN_FILE: /config/worker.token
-      FILEBRIDGE_PROFILE_DIR: /config/profiles
-      FILEBRIDGE_STAGING_DIR: /spool
+      FILEBRIDGE_WORKER_SPOOL_MAX_BYTES: ${FILEBRIDGE_WORKER_SPOOL_MAX_BYTES:-}
+      FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES: ${FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES:-}
     volumes:
       # Only the worker's own part of the app data, plus the download spool.
       - ${FILEBRIDGE_APPDATA:-/mnt/user/appdata/filebridge3}/worker:/config
