@@ -114,13 +114,13 @@ jobs:
           sudo test -f "$FILEBRIDGE_DESTINATION/.filebridge3-root"
           docker logs filebridge3-engine 2>&1 | grep -q 'Destination home is ready'
           # The app itself runs as the Unraid user, not root.
-          docker top filebridge3-engine -eo uid,args
-          [ "$(docker top filebridge3-engine -eo uid,args | awk '/filebridge serve/ {print $1}')" = 99 ]
+          docker top filebridge3-engine -eo pid,uid,args
+          [ "$(docker top filebridge3-engine -eo pid,uid,args | awk '/filebridge serve/ {print $2}')" = 99 ]
       - name: Worker is running as the Unraid user and the engine reaches it by name
         run: |
           docker logs filebridge3-worker 2>&1 | grep -q 'FileBridge browser worker is listening'
-          docker top filebridge3-worker -eo uid,args
-          [ "$(docker top filebridge3-worker -eo uid,args | awk '/dist\/server.js/ {print $1}')" = 99 ]
+          docker top filebridge3-worker -eo pid,uid,args
+          [ "$(docker top filebridge3-worker -eo pid,uid,args | awk '/dist\/server.js/ {print $2}')" = 99 ]
           # Any HTTP answer from inside the engine's network proves name lookup and the connection.
           code="$(docker run --rm --network container:filebridge3-engine curlimages/curl:latest -sS -o /dev/null -w '%{http_code}' http://worker:17332/)"
           echo "worker answered HTTP $code"
