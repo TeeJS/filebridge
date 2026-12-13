@@ -25,7 +25,6 @@ Files in this directory:
 - `engine.Dockerfile`, `worker.Dockerfile` (and their `.dockerignore` files). Build context is `v3/`.
 - `compose.yaml`: both services, three networks, all hardening.
 - `compose.unraid.yaml`, `filebridge.unraid.env.example`, `unraid.md`: standalone Unraid stack and owner instructions.
-- `prepare-unraid.sh`: owner-run preflight/new-directory setup, canonical project files, private worker token and supplied exact-version Chromium profile; no image build or service start.
 - `compose.unraid.proxy.yaml`: optional existing proxy-network connection with no engine host port.
 - `compose.destinations.example.yaml`: copy to `compose.destinations.yaml` and list your destination mounts.
 - `compose.init.yaml`: one-time creation of state, key and management token.
