@@ -74,11 +74,18 @@ jobs:
         run: |
           docker build -f v3/deploy/engine.Dockerfile -t ghcr.io/teejs/filebridge3-engine:latest v3
           docker build -f v3/deploy/worker.Dockerfile -t ghcr.io/teejs/filebridge3-worker:latest v3
-      - name: Point the stack at throwaway folders
+      - name: Point the stack at throwaway folders on a FUSE mount
         run: |
-          # Neither folder exists yet, as on a new server: Docker creates them as root.
-          echo "FILEBRIDGE_APPDATA=$RUNNER_TEMP/appdata" >> "$GITHUB_ENV"
-          echo "FILEBRIDGE_DESTINATION=$RUNNER_TEMP/destination" >> "$GITHUB_ENV"
+          # An Unraid user share (/mnt/user/...) is a FUSE filesystem. bindfs gives the
+          # runner the same kind of mount, so the database, keys and destination are
+          # exercised on FUSE here rather than for the first time on the server.
+          sudo apt-get update -qq && sudo apt-get install -y -qq bindfs
+          sudo mkdir -p "$RUNNER_TEMP/disk" "$RUNNER_TEMP/user"
+          sudo bindfs "$RUNNER_TEMP/disk" "$RUNNER_TEMP/user"
+          [ "$(stat -f -c %T "$RUNNER_TEMP/user")" = fuseblk ] || stat -f "$RUNNER_TEMP/user"
+          # The app data folder does not exist yet, as on a new server: Docker creates it as root.
+          echo "FILEBRIDGE_APPDATA=$RUNNER_TEMP/user/appdata/filebridge3" >> "$GITHUB_ENV"
+          echo "FILEBRIDGE_DESTINATION=$RUNNER_TEMP/user/homedirs/tschmitz" >> "$GITHUB_ENV"
       - name: Compose file is valid
         run: $COMPOSE config --quiet
       - name: First start

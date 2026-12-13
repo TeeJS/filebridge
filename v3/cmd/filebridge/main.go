@@ -197,15 +197,20 @@ func initialize(ctx context.Context, value options) error {
 	if err != nil {
 		return err
 	}
+	// A setup that fails part-way takes back the files it just wrote, so the next
+	// start is a clean first start again instead of a half-made installation.
 	if err = secrets.Create(value.key, key); err != nil {
 		return fmt.Errorf("create encryption key: %w", err)
 	}
 	if err = secrets.Create(value.admin, []byte(token+"\n")); err != nil {
-		return fmt.Errorf("create management file (new key retained): %w", err)
+		os.Remove(value.key)
+		return fmt.Errorf("create admin token file: %w", err)
 	}
 	state, err := store.Open(ctx, value.data, key)
 	if err != nil {
-		return fmt.Errorf("initialize state (new secret files retained): %w", err)
+		os.Remove(value.key)
+		os.Remove(value.admin)
+		return fmt.Errorf("create the database: %w", err)
 	}
 	defer state.Close()
 	fmt.Fprintln(os.Stdout, "Initialized FileBridge 3.0 state.")

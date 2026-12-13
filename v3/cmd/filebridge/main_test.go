@@ -48,6 +48,33 @@ func TestFirstStartCreatesEverythingOnceAndNeverRepairsPartialState(t *testing.T
 		t.Fatal("serve wrote a replacement key")
 	}
 }
+func TestFailedFirstStartLeavesNothingBehind(t *testing.T) {
+	base := t.TempDir()
+	value := options{data: filepath.Join(base, "state3"), key: filepath.Join(base, "keys", "state.key"), admin: filepath.Join(base, "keys", "admin.token"), listen: "127.0.0.1:0", zone: "UTC"}
+	// The database refuses a folder that holds a 2.x installation, after the key and token exist.
+	if err := os.MkdirAll(value.data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(value.data, "jobs.json")
+	if err := os.WriteFile(blocker, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if first, err := firstStart(context.Background(), value); err == nil || !first {
+		t.Fatal("a first start that could not create its database reported success")
+	}
+	for _, file := range []string{value.key, value.admin, filepath.Join(value.data, "state.db")} {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatalf("a failed first start left %s behind", filepath.Base(file))
+		}
+	}
+	// With the cause removed the next start is a normal first start.
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if first, err := firstStart(context.Background(), value); err != nil || !first {
+		t.Fatalf("the retry was not a clean first start: %v", err)
+	}
+}
 func TestWorkerTokenIsCreatedOnceAndKept(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "worker", "worker.token")
 	if err := workerToken(file); err != nil {
