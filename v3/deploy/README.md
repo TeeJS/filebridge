@@ -24,8 +24,7 @@ Files in this directory:
 
 - `engine.Dockerfile`, `worker.Dockerfile` (and their `.dockerignore` files). Build context is `v3/`.
 - `compose.yaml`: both services, three networks, all hardening.
-- `compose.unraid.yaml`, `filebridge.unraid.env.example`, `unraid.md`: standalone Unraid stack and owner instructions.
-- `compose.unraid.proxy.yaml`: optional existing proxy-network connection with no engine host port.
+- `compose.unraid.yaml`, `filebridge.unraid.env.example`, `unraid.md`: the plain Unraid stack (published ghcr.io images, one app-data folder, one destination) and owner instructions.
 - `compose.destinations.example.yaml`: copy to `compose.destinations.yaml` and list your destination mounts.
 - `compose.init.yaml`: one-time creation of state, key and management token.
 - `compose.backup.yaml`: one-shot backup/verification with an explicit separate backup bind.
