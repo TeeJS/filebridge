@@ -61,8 +61,9 @@ export function parseJobFile(text: string): JobFile {
   }
   if (!isObject(value) || value.format !== FORMAT) throw new Error('This is not a FileBridge 3.0 job file.')
   if (value.version !== VERSION) throw new Error('This file was made by a newer FileBridge. Update this one first.')
+  const content = value
   const list = (key: string, valid: (item: Record<string, unknown>) => boolean): unknown[] => {
-    const items = value[key]
+    const items = content[key]
     if (!Array.isArray(items) || !items.every((item) => isObject(item) && valid(item))) throw new Error(`This file is damaged: its "${key}" list cannot be read.`)
     return items
   }
@@ -78,7 +79,7 @@ export function parseJobFile(text: string): JobFile {
   const filterGroups = list('filterGroups', (group) => isText(group.id) && isText(group.name) && isTextList(group.patterns))
   const siteRules = list('siteRules', (rule) => isText(rule.id) && isObject(rule.definition))
   if (jobs.length === 0) throw new Error('This file contains no jobs.')
-  return { ...(value as unknown as JobFile), jobs: jobs as JobDraft[], filterGroups: filterGroups as FilterGroup[], siteRules: siteRules as JobFile['siteRules'] }
+  return { ...(content as unknown as JobFile), jobs: jobs as JobDraft[], filterGroups: filterGroups as FilterGroup[], siteRules: siteRules as JobFile['siteRules'] }
 }
 
 const samePatterns = (a: string[], b: string[]): boolean => a.length === b.length && a.every((pattern) => b.includes(pattern))
@@ -140,7 +141,7 @@ export class JobImporter {
     try {
       await api.saveRule(id, rule.definition)
     } catch (err) {
-      if (err instanceof ApiFailure) throw new Error(`Its site rule could not be added: ${err.message}`)
+      if (err instanceof ApiFailure) throw new Error(`Its site rule could not be added: ${err.message}`, { cause: err })
       throw err
     }
     this.rulesDone.add(id)
