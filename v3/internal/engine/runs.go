@@ -644,6 +644,15 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 			if ctx.Err() != nil {
 				break
 			}
+			var refused *drive.Error
+			if errors.As(openErr, &refused) && refused.Code == drive.ExportTooLarge {
+				// Nothing the owner does here would change that, so it is no reason to
+				// mark every run of the job as failed.
+				if err = e.recordOutcome(context.WithoutCancel(ctx), id, model.FileOutcome{RelativePath: copy.RelativePath, State: "skipped", Message: refused.Message}); err != nil {
+					return e.finish(closing, id, "failed", "Could not record the file result; restart to reconcile the durable journal.") != nil
+				}
+				continue
+			}
 			failures++
 			if isNeedsLogin(openErr) {
 				needsLogin = true

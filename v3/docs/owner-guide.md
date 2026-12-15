@@ -179,6 +179,12 @@ Two previews run at once. Further ones, and the scans that Run starts with, show
 for its turn" in the bar at the bottom and start by themselves in order. You can cancel a
 waiting one. Downloads run one at a time, also in order.
 
+Google documents exist only online and are skipped. To get them too, set **Google
+documents** in a Google Drive job to "Save as files": Docs, Slides and Drawings become PDF,
+Sheets become Excel. They are compared by date only and saved again when the original
+changes, also over a copy you edited. Google gives no checksum for them, and it refuses
+documents over 10 MB; those are listed as skipped in the run.
+
 A source folder can hold several files with one name. Exact copies are downloaded once;
 different files are all kept, the extra ones as "name (2).jpg". If your folder already has
 the name in other capitals, that spelling is used and no second folder is made.

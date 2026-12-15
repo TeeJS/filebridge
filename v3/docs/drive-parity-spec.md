@@ -140,6 +140,9 @@ Copy action: `{ op: "copy", rel, size, mtimeMs, driveId, reason }`.
 - Excluded destination entries are never deleted. Names ending `.~fsync-old` or `.~fsync-dl` are never deleted.
 
 ### 4.7 Exports (L)
+
+**3.0 (2026-12-15, agreed with T.J.):** the job setting `exportGoogle` saves Docs, Slides and Drawings as PDF and Sheets as Excel. Comparison is always by time, and a document over 10 MB is a skipped outcome, not an error. What follows is 2.0.
+
 Sheet → `.xlsx`, Doc → `.docx`, Slides → `.pptx`; extension appended to the sanitized name; collision key uses the exported name; no md5 or size, so compare is by time only; size-or-content-only compare re-exports with reason `exported doc`; 10 MB export limit is a per-file error.
 
 ## 5. Intended differences in 3.0

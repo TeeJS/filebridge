@@ -27,6 +27,8 @@ export interface JobDraft {
   schedule: Schedule
   compare: Compare
   subfolderFromSource: boolean
+  /** Save Google documents as PDF or Excel files instead of skipping them. */
+  exportGoogle?: boolean
   include: string[]
   exclude: string[]
   /** IDs of saved pattern groups that apply on top of include and exclude. */

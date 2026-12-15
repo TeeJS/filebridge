@@ -31,6 +31,7 @@ interface FormState {
   missedPolicy: Schedule['missedPolicy']
   compare: Compare
   subfolderFromSource: boolean
+  exportGoogle: boolean
   include: string
   exclude: string
   includeGroups: string[]
@@ -57,6 +58,7 @@ const form = reactive<FormState>({
   missedPolicy: 'once',
   compare: { mode: 'changed', time: true, size: true, content: false, newerOnly: false },
   subfolderFromSource: false,
+  exportGoogle: false,
   include: '',
   exclude: '',
   includeGroups: [],
@@ -94,6 +96,7 @@ function fill(job: Job): void {
   form.missedPolicy = job.schedule.missedPolicy
   form.compare = { ...job.compare }
   form.subfolderFromSource = job.subfolderFromSource
+  form.exportGoogle = job.exportGoogle === true
   form.include = job.include.join('\n')
   form.exclude = job.exclude.join('\n')
   form.includeGroups = [...(job.includeGroups ?? [])]
@@ -130,6 +133,7 @@ function buildDraft(): JobDraft {
     excludeGroups: [...form.excludeGroups],
   }
   if (form.issueMonth !== '') draft.issueMonth = form.issueMonth
+  if (form.provider === 'drive' && form.exportGoogle) draft.exportGoogle = true
   if (form.provider === 'web') draft.web = { ruleId: form.ruleId, ...(form.maxItems === '' ? {} : { maxItems: Number(form.maxItems) }) }
   return draft
 }
@@ -645,6 +649,25 @@ onMounted(async () => {
           A web job downloads each item once. An item is remembered only after all of its files are saved. A file
           that already exists with different content is kept, not replaced, and that item is reported for review.
         </p>
+        <div
+          v-if="form.provider === 'drive'"
+          class="field"
+        >
+          <label for="job-google">Google documents</label>
+          <select
+            id="job-google"
+            v-model="form.exportGoogle"
+            :disabled="readOnly"
+          >
+            <option :value="false">
+              Skip
+            </option>
+            <option :value="true">
+              Save as files (Docs, Slides and Drawings as PDF, Sheets as Excel)
+            </option>
+          </select>
+          <span class="hint">Saved again only when the original's date changes. Google does not export documents over 10 MB.</span>
+        </div>
         <div
           v-if="form.provider !== 'web'"
           class="field"
