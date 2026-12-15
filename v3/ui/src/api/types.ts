@@ -29,7 +29,8 @@ export interface JobDraft {
   subfolderFromSource: boolean
   include: string[]
   exclude: string[]
-  web?: { ruleId: string; maxItems: number }
+  /** Without maxItems, every new item is downloaded. */
+  web?: { ruleId: string; maxItems?: number }
 }
 export interface Job extends JobDraft {
   id: string

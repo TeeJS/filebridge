@@ -78,6 +78,8 @@ func (e *Engine) SaveRule(ctx context.Context, p auth.Principal, id string, defi
 	if decoder.Decode(&rule) != nil || decoder.Decode(new(any)) != io.EOF || rule.ID != id {
 		return model.SiteRule{}, validation(map[string]string{"definition": "Use one documented declarative rule object with the matching ID."})
 	}
+	// 2.0 rules, and patterns written on Windows, separate folders with a backslash.
+	rule.PathPattern = strings.ReplaceAll(rule.PathPattern, `\`, "/")
 	if e.Options.Worker == nil {
 		return model.SiteRule{}, fail("unavailable", "The browser worker is not configured.")
 	}
@@ -205,7 +207,7 @@ func webScope(jobID string, draft model.JobDraft, rule browserworker.Rule) strin
 	}{Source: draft.SourceURL, Root: draft.DestinationRootID, Path: draft.RelativeDestination, Period: draft.IssueMonth, Rule: rule.ID, Pattern: rule.PathPattern, SiteName: siteName, Include: draft.Include, Exclude: draft.Exclude}))
 }
 func (e *Engine) webTask(plan webPlan, kind string, ids, seen []string) browserworker.Task {
-	return browserworker.Task{Protocol: 1, TaskID: model.ID(), Kind: kind, Profile: plan.Profile, StartURL: plan.Draft.SourceURL, Rule: plan.Rule, AllowedHosts: permittedHosts(plan.Rule), SeenItemIDs: seen, ItemIDs: ids, MaxItems: plan.Draft.Web.MaxItems, RunDate: plan.RunDate, IssueDate: plan.IssueDate, Limits: plan.Limits}
+	return browserworker.Task{Protocol: 1, TaskID: model.ID(), Kind: kind, Profile: plan.Profile, StartURL: plan.Draft.SourceURL, Rule: plan.Rule, AllowedHosts: permittedHosts(plan.Rule), SeenItemIDs: seen, ItemIDs: ids, MaxItems: plan.Draft.Web.ItemLimit(), RunDate: plan.RunDate, IssueDate: plan.IssueDate, Limits: plan.Limits}
 }
 func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDraft, runDate time.Time) (drive.Plan, *webPlan, error) {
 	common := drive.Plan{Actions: []model.PreviewAction{}, Copies: []drive.Copy{}, Errors: []drive.Note{}, Skips: []drive.Note{}}
@@ -227,7 +229,7 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	if draft.IssueMonth != "" {
 		plan.IssueDate = draft.IssueMonth + "-01"
 	}
-	if draft.Web.MaxItems == 0 {
+	if draft.Web.ItemLimit() == 0 {
 		return common, plan, nil
 	}
 	health, err := e.workerHealth(ctx)
@@ -265,12 +267,15 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	defer e.cleanupWebTask(task.TaskID)
 	// The worker opens each new item's page in turn and reports it when done, so
 	// after n reports it is checking item n+1. How many are new is not known ahead.
-	limit, checked := draft.Web.MaxItems, 0
+	checked, limit := 0, ""
+	if draft.Web.MaxItems != nil {
+		limit = fmt.Sprintf(" (up to %d)", *draft.Web.MaxItems)
+	}
 	itemChecked := func(name string) {
 		checked++
 		e.previewStep(jobID, func(view *model.PreviewActivity) {
 			view.Done = checked
-			view.Phase = fmt.Sprintf("Checked %d new %s (up to %d)", checked, plural(checked, "item"), limit)
+			view.Phase = fmt.Sprintf("Checked %d new %s%s", checked, plural(checked, "item"), limit)
 			if name != "" {
 				view.Detail = name
 			}
@@ -335,10 +340,13 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 			}
 		}
 	}
-	for i, a := range plan.Items {
-		for j := i + 1; j < len(plan.Items); j++ {
-			b := plan.Items[j]
-			ak, bk := pathguard.CollisionKey(a.Folder), pathguard.CollisionKey(b.Folder)
+	keys := make([]string, len(plan.Items)) // computed once: a first run may have thousands
+	for i, item := range plan.Items {
+		keys[i] = pathguard.CollisionKey(item.Folder)
+	}
+	for i, ak := range keys {
+		for j := i + 1; j < len(keys); j++ {
+			bk := keys[j]
 			if ak == bk || strings.HasPrefix(ak, bk+"/") || strings.HasPrefix(bk, ak+"/") {
 				bad[i], bad[j] = true, true
 			}

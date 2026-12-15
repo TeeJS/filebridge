@@ -119,7 +119,7 @@ func setupLoginAPI(t *testing.T) (*engine.Engine, *httptest.Server, string, *log
 	draft.Provider = "web"
 	draft.SourceURL = "https://site.example.test/projects"
 	draft.AllowedHosts = []string{"site.example.test", "files.example.test"}
-	draft.Web = &model.WebOptions{RuleID: rule.ID, MaxItems: 4}
+	draft.Web = &model.WebOptions{RuleID: rule.ID, MaxItems: new(4)}
 	job, err := e.SaveJob(context.Background(), owner, "", 0, draft)
 	if err != nil {
 		t.Fatal(err)

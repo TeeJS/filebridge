@@ -50,8 +50,35 @@ type Compare struct {
 	NewerOnly bool   `json:"newerOnly"`
 }
 type WebOptions struct {
-	RuleID   string `json:"ruleId"`
-	MaxItems int    `json:"maxItems"`
+	RuleID string `json:"ruleId"`
+	// MaxItems is the owner's cap on new items per run; nil means every new item.
+	MaxItems *int `json:"maxItems,omitempty"`
+}
+
+// MaxWebItems is what "every new item" comes down to for one run. It matches the number
+// of fetched items a job remembers, so one run never finds more than can be kept.
+const MaxWebItems = 10000
+
+func (w WebOptions) ItemLimit() int {
+	if w.MaxItems == nil {
+		return MaxWebItems
+	}
+	return *w.MaxItems
+}
+
+// CleanFolder turns a pasted folder into the form used inside a storage location:
+// forward slashes, no drive letter and no slash at either end. A network path keeps its
+// leading slashes, so it is refused instead of becoming a folder named after a server.
+func CleanFolder(folder string) string {
+	folder = strings.ReplaceAll(strings.TrimSpace(folder), `\`, "/")
+	if len(folder) >= 2 && folder[1] == ':' && (folder[0]|0x20) >= 'a' && (folder[0]|0x20) <= 'z' {
+		folder = folder[2:]
+	}
+	folder = strings.TrimRight(folder, "/")
+	if strings.HasPrefix(folder, "//") {
+		return folder
+	}
+	return strings.TrimPrefix(folder, "/")
 }
 type JobDraft struct {
 	Name                string      `json:"name"`
@@ -332,6 +359,7 @@ func DriveFolderID(source string) (string, error) {
 }
 
 func (j *JobDraft) Defaults(zone string) {
+	j.RelativeDestination = CleanFolder(j.RelativeDestination)
 	if j.Authority == "" {
 		j.Authority = "approval"
 	}
@@ -360,7 +388,7 @@ func (j *JobDraft) Defaults(zone string) {
 		j.AllowedHosts = []string{"drive.google.com"}
 	}
 	if j.Provider == "web" && j.Web == nil {
-		j.Web = &WebOptions{MaxItems: 4}
+		j.Web = &WebOptions{}
 	}
 }
 
@@ -390,7 +418,9 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	if j.IssueMonth != "" && !monthPattern.MatchString(j.IssueMonth) {
 		fields["issueMonth"] = "Use YYYY-MM."
 	}
-	if _, err := j.ResolveDestination(time.Now().UTC()); err != nil {
+	if strings.HasPrefix(j.RelativeDestination, "//") {
+		fields["relativeDestination"] = "Enter only the folder inside the storage location, without the server and share name."
+	} else if _, err := j.ResolveDestination(time.Now().UTC()); err != nil {
 		fields["relativeDestination"] = err.Error()
 	}
 	u, err := url.Parse(j.SourceURL)
@@ -430,8 +460,8 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 		if j.Web == nil || j.Web.RuleID == "" {
 			fields["web.ruleId"] = "Choose a valid site rule."
 		}
-		if j.Web != nil && (j.Web.MaxItems < 0 || j.Web.MaxItems > 1000) {
-			fields["web.maxItems"] = "Choose an item limit from 0 to 1000; 0 fetches none."
+		if j.Web != nil && (j.Web.ItemLimit() < 0 || j.Web.ItemLimit() > MaxWebItems) {
+			fields["web.maxItems"] = "Leave this empty for every new item, or enter a number up to 10000. 0 fetches none."
 		}
 	}
 	return fields

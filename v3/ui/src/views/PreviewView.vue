@@ -1,10 +1,12 @@
 <script setup lang="ts">
-// Preview a job, optionally with this month's new source link, then approve and run it.
+// Preview a job exactly as it is saved, then approve and run it. Opening the page starts
+// the preview; there is nothing to fill in first.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { errorFields, errorMessage, isAbort, newRequestId } from '../api/client'
+import { errorMessage, isAbort, newRequestId } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Job, PreviewRequest, Proposal } from '../api/types'
+import PathText from '../components/PathText.vue'
 import ProposalPanel from '../components/ProposalPanel.vue'
 import { providerText } from '../lib/format'
 import { cancelPreview, data, waitForPreview } from '../stores/data'
@@ -17,36 +19,25 @@ const proposal = ref<Proposal | null>(null)
 const loading = ref(false)
 const stopping = ref(false)
 const error = ref('')
-const fields = ref<Record<string, string>>({})
-const sourceUrl = ref('')
-const issueMonth = ref('')
 let controller: AbortController | null = null
 
 async function runPreview(): Promise<void> {
-  const current = job.value
-  if (!current) return
   controller?.abort()
   const mine = new AbortController()
   controller = mine
   loading.value = true
   error.value = ''
-  fields.value = {}
   proposal.value = null
-  const body: PreviewRequest = { expectedRevision: current.revision, requestId: newRequestId() }
-  if (sourceUrl.value.trim() !== '') body.sourceUrl = sourceUrl.value.trim()
-  if (issueMonth.value !== '') body.issueMonth = issueMonth.value
   try {
+    // Read the job again each time: it may have been edited since the last preview.
+    const current = await api.job(jobId)
+    mine.signal.throwIfAborted()
+    job.value = current
+    const body: PreviewRequest = { expectedRevision: current.revision, requestId: newRequestId() }
     proposal.value = await waitForPreview(current.id, () => api.preview(current.id, body, mine.signal), mine.signal)
   } catch (err) {
     if (isAbort(err)) return
     error.value = errorMessage(err)
-    fields.value = errorFields(err)
-    // A revision conflict means the job changed; pick up the new revision for the next try.
-    try {
-      job.value = await api.job(jobId)
-    } catch {
-      // Keep the first error on screen.
-    }
   } finally {
     if (controller === mine) loading.value = false
   }
@@ -69,18 +60,7 @@ async function stop(): Promise<void> {
   }
 }
 
-onMounted(async () => {
-  try {
-    const loaded = await api.job(jobId)
-    job.value = loaded
-    issueMonth.value = loaded.issueMonth ?? ''
-    // A web job has nothing to fill in first, so preview straight away.
-    if (loaded.provider === 'web') void runPreview()
-  } catch (err) {
-    error.value = errorMessage(err)
-  }
-})
-
+onMounted(() => void runPreview())
 onBeforeUnmount(() => controller?.abort())
 </script>
 
@@ -93,57 +73,20 @@ onBeforeUnmount(() => controller?.abort())
           {{ providerText(job) }} · A preview reads the source and writes nothing.
         </p>
       </div>
-      <RouterLink
-        class="button"
-        to="/jobs"
-      >Back to jobs</RouterLink>
-    </div>
-
-    <form
-      v-if="job && job.provider === 'drive'"
-      class="form panel"
-      @submit.prevent="runPreview"
-    >
-      <div class="field">
-        <label for="pv-source">New Drive folder link</label>
-        <input
-          id="pv-source"
-          v-model="sourceUrl"
-          type="url"
-          autocomplete="off"
-          spellcheck="false"
-          :disabled="job.sourceUrlRedacted || loading"
-        >
-        <span class="hint">Leave empty to preview the link already saved on the job.</span>
-        <span
-          v-if="fields.sourceUrl"
-          class="error"
-        >{{ fields.sourceUrl }}</span>
-      </div>
-      <div class="field">
-        <label for="pv-month">Issue month</label>
-        <input
-          id="pv-month"
-          v-model="issueMonth"
-          type="month"
-          :disabled="loading"
-          style="max-width: 14rem"
-        >
-        <span
-          v-if="fields.issueMonth"
-          class="error"
-        >{{ fields.issueMonth }}</span>
-      </div>
       <div class="actions">
         <button
-          type="submit"
-          class="primary"
-          :disabled="loading"
+          v-if="!loading"
+          type="button"
+          @click="runPreview"
         >
-          {{ loading ? 'Reading the source…' : 'Preview' }}
+          Preview again
         </button>
+        <RouterLink
+          class="button"
+          to="/jobs"
+        >Back to jobs</RouterLink>
       </div>
-    </form>
+    </div>
 
     <div
       v-if="error"
@@ -158,13 +101,10 @@ onBeforeUnmount(() => controller?.abort())
       role="status"
     >
       <strong>{{ activity?.phase ?? 'Starting' }}</strong>
-      <div
+      <PathText
         v-if="activity?.detail"
-        class="mono"
-        style="overflow-wrap: anywhere"
-      >
-        {{ activity.detail }}
-      </div>
+        :path="activity.detail"
+      />
       <p class="sub">
         You can leave this page; the finished preview will be in the Inbox.
       </p>
@@ -174,18 +114,6 @@ onBeforeUnmount(() => controller?.abort())
         @click="stop"
       >
         {{ stopping ? 'Cancelling…' : 'Cancel' }}
-      </button>
-    </div>
-    <div
-      v-if="job && job.provider === 'web' && !loading && !proposal"
-      class="actions"
-    >
-      <button
-        type="button"
-        class="primary"
-        @click="runPreview"
-      >
-        Preview again
       </button>
     </div>
 

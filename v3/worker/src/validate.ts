@@ -150,8 +150,8 @@ export function taskIssues(task: unknown, fixture: URL | null): Issue[] {
   if (task.itemIds !== undefined && (!Array.isArray(task.itemIds) || !task.itemIds.every((v) => typeof v === 'string' && v.startsWith('/')))) {
     issues.push({ path: 'itemIds', message: 'itemIds is a list of item paths.' })
   }
-  if (typeof task.maxItems !== 'number' || !Number.isInteger(task.maxItems) || task.maxItems < 0 || task.maxItems > 1000) {
-    issues.push({ path: 'maxItems', message: 'Use a whole number from 0 to 1000.' })
+  if (typeof task.maxItems !== 'number' || !Number.isInteger(task.maxItems) || task.maxItems < 0 || task.maxItems > 10_000) {
+    issues.push({ path: 'maxItems', message: 'Use a whole number from 0 to 10000.' })
   }
   if (typeof task.runDate !== 'string' || !DATE.test(task.runDate)) issues.push({ path: 'runDate', message: 'Use YYYY-MM-DD.' })
   if (task.issueDate !== undefined && (typeof task.issueDate !== 'string' || !DATE.test(task.issueDate))) {

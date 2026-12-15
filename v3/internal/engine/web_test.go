@@ -184,7 +184,7 @@ func setupWeb(t *testing.T) (*Engine, auth.Principal, model.Job, *webFixture, br
 	draft.RelativeDestination = "models"
 	draft.Authority = "autonomous"
 	draft.AllowedHosts = []string{"site.example.test", "files.example.test"}
-	draft.Web = &model.WebOptions{RuleID: rule.ID, MaxItems: 4}
+	draft.Web = &model.WebOptions{RuleID: rule.ID, MaxItems: new(4)}
 	job, err := e.SaveJob(context.Background(), owner, "", 0, draft)
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ func TestWebRuleRevisionAndZeroMaxItems(t *testing.T) {
 		t.Fatal("changed rule authorized old plan")
 	}
 	draft := job.JobDraft
-	draft.Web = &model.WebOptions{RuleID: rule.ID, MaxItems: 0}
+	draft.Web = &model.WebOptions{RuleID: rule.ID, MaxItems: new(0)}
 	var err error
 	job, err = e.SaveJob(context.Background(), p, job.ID, job.Revision, draft)
 	if err != nil {
@@ -370,6 +370,52 @@ func TestWebRuleRevisionAndZeroMaxItems(t *testing.T) {
 	f.mu.Unlock()
 	if after != before || result.State != "succeeded" || result.Files != 0 {
 		t.Fatal("maxItems zero fetched items")
+	}
+}
+func TestWebJobWithoutItemLimitOffersEveryNewItem(t *testing.T) {
+	e, p, job, f, rule := setupWeb(t)
+	f.items = nil
+	for i := range 25 {
+		name := fmt.Sprintf("Model %02d", i)
+		f.items = append(f.items, browserworker.Event{ItemID: fmt.Sprintf("/projects/model-%02d", i), Name: name, RelativeFolder: "Site/2026-12/" + name, IssueDate: "2026-12-01"})
+	}
+	if limited := webPreview(t, e, p, job, "web-four-at-most"); limited.Preview.Actions.Total != 4 {
+		t.Fatalf("a limit of 4 offered %d items", limited.Preview.Actions.Total)
+	}
+	draft := job.JobDraft
+	draft.Web = &model.WebOptions{RuleID: rule.ID}
+	job, err := e.SaveJob(context.Background(), p, job.ID, job.Revision, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Web.MaxItems != nil {
+		t.Fatal("an empty limit was saved as a number")
+	}
+	if all := webPreview(t, e, p, job, "web-no-item-limit"); all.Preview.Actions.Total != 25 {
+		t.Fatalf("no limit offered %d of 25 items", all.Preview.Actions.Total)
+	}
+}
+func TestWindowsFolderSeparatorsAreAccepted(t *testing.T) {
+	e, p, job, _, rule := setupWeb(t)
+	ctx := context.Background()
+	rule.PathPattern = `{site}\{yyyy}-{mm}\{item}`
+	data, _ := json.Marshal(rule)
+	if _, err := e.SaveRule(ctx, p, rule.ID, data); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := e.webRule(ctx, rule.ID)
+	if err != nil || saved.Definition.PathPattern != "{site}/{yyyy}-{mm}/{item}" {
+		t.Fatalf("rule pattern: %q %v", saved.Definition.PathPattern, err)
+	}
+	draft := job.JobDraft
+	draft.RelativeDestination = `Z:\Stardom\3D Models\_downloads\`
+	job, err = e.SaveJob(ctx, p, job.ID, job.Revision, draft)
+	if err != nil || job.RelativeDestination != "Stardom/3D Models/_downloads" {
+		t.Fatalf("job folder: %q %v", job.RelativeDestination, err)
+	}
+	draft.RelativeDestination = `\\megaplex\homedirs\Stardom`
+	if _, err = e.SaveJob(ctx, p, job.ID, job.Revision, draft); err == nil {
+		t.Fatal("a network path became a folder named after the server")
 	}
 }
 func TestWebRuleScopedCredentialCannotEditAndFiltersRetainOldLedger(t *testing.T) {

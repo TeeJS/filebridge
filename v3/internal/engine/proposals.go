@@ -141,10 +141,11 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		draft.IssueMonth = *input.IssueMonth
 	}
 	if input.RelativeDestination != nil {
-		if p.Role != "admin" && *input.RelativeDestination != draft.RelativeDestination {
+		folder := model.CleanFolder(*input.RelativeDestination)
+		if p.Role != "admin" && folder != draft.RelativeDestination {
 			return model.Proposal{}, auth.ErrForbidden
 		}
-		draft.RelativeDestination = *input.RelativeDestination
+		draft.RelativeDestination = folder
 	}
 	if fields := draft.Validate(e.rootViews()); len(fields) > 0 {
 		return model.Proposal{}, validation(fields)
