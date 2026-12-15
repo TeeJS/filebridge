@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,6 +69,21 @@ func TestMCPUsesScopedAuthorityAndCannotSelfApprove(t *testing.T) {
 	}
 	if len(listed.Tools) < 7 {
 		t.Fatal("expected agent tools are missing")
+	}
+	// An agent learns how to use FileBridge from the connection itself.
+	if told := session.InitializeResult().Instructions; !strings.Contains(told, "run_job") || !strings.Contains(told, "how_to_use") || len(told) > 2000 {
+		t.Fatalf("instructions of %d characters: %s", len(told), told)
+	}
+	guide, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "how_to_use", Arguments: map[string]any{}})
+	if err != nil || guide.IsError {
+		t.Fatalf("guide: %+v %v", guide, err)
+	}
+	// This token has every scope the guide speaks about, so each tool it names must exist.
+	text, _ := json.Marshal(guide.StructuredContent)
+	for _, name := range []string{"list_jobs", "get_job", "run_job", "preview_job_update", "apply_job_update", "get_run_status", "cancel_run"} {
+		if !strings.Contains(string(text), name) || !slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == name }) {
+			t.Errorf("%s is missing from the guide or the tools", name)
+		}
 	}
 	for _, tool := range listed.Tools {
 		if strings.Contains(tool.Name, "approve") || strings.Contains(tool.Name, "credential") || strings.Contains(tool.Name, "config") {

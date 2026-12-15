@@ -44,6 +44,8 @@ Back up the encryption key and management token separately with their protected 
 
 Use the Streamable HTTP endpoint `https://YOUR-HOST/mcp` with `Authorization: Bearer <scoped-agent-token>`. Create the credential in Settings and grant only the required scopes/jobs. The management token is refused at this endpoint. Tool discovery follows the token scopes; tools include permitted job reads, immutable previews, pending proposals, approved apply, autonomous configured runs, cancellation, run status and account status. Source capabilities and secrets stay redacted.
 
+Agents need no separate skill or briefing: on connecting they receive short instructions for the usual task, and the `how_to_use` tool gives them the full guide ([agent-guide.md](internal/api/agent-guide.md)).
+
 Credential creation requires selected job IDs or an explicit `allJobs:true` with an empty selection. That option also grants access to future jobs. A disabled job refuses agent proposals/runs; the owner may still run it explicitly. Agents cancel only runs they initiated. An override preview reads through the owner's Drive access; on a job that requires approval, item details stay hidden from scoped tokens until then.
 
 **Hands-off monthly links:** set a Drive job to run without approval and give an agent `jobs:read`, `jobs:propose`, `jobs:run` and `runs:read` for it. The agent calls `run_job` with the new folder link and issue month; FileBridge saves them on the job and downloads the files. Nobody has to approve anything. On a job kept on approval, the owner has seven days to approve an agent's update.
