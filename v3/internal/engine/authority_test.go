@@ -227,10 +227,20 @@ func TestScheduledProviderSlotIsIndependentOfAgentAndOwnerSlots(t *testing.T) {
 		t.Fatal("scheduler capacity was consumed", err)
 	}
 	defer s()
-	if release, err := e.beginPreview("another", owner); err == nil {
-		release()
-		t.Fatal("preview concurrency unbounded")
-	} else if !retryPreviewLater(err) {
-		t.Fatal("capacity counted as provider failure")
+	// The owner is never told to wait for other jobs, only for the same one.
+	for i := range 5 {
+		release, err := e.beginPreview(fmt.Sprintf("another-%d", i), owner)
+		if err != nil {
+			t.Fatal("the owner's previews are limited", err)
+		}
+		defer release()
+	}
+	for name, p := range map[string]auth.Principal{"owner": owner, "second-agent": agent, "second-schedule": e.Auth.Scheduler(job.ID)} {
+		if release, err := e.beginPreview(name, p); err == nil {
+			release()
+			t.Errorf("%s: preview started twice", name)
+		} else if !retryPreviewLater(err) {
+			t.Errorf("%s: capacity counted as provider failure", name)
+		}
 	}
 }

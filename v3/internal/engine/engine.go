@@ -656,23 +656,15 @@ func (e *Engine) beginPreview(jobID string, p auth.Principal) (func(), error) {
 	if _, exists := e.previewing[jobID]; exists {
 		return nil, previewBusy("A preview for this job is already running; retry with the same request ID after it finishes.")
 	}
-	if len(e.previewing) >= 3 {
-		return nil, previewBusy("Preview capacity is busy; retry shortly with the same request ID.")
-	}
-	nonSystem := 0
+	// The owner may preview as many jobs at once as there are. Schedules and agents get
+	// one place each, so that neither can crowd out the other or the owner.
 	for _, role := range e.previewing {
-		if role != "system" {
-			nonSystem++
-		}
 		if p.Role == "system" && role == "system" {
 			return nil, previewBusy("A scheduled preview is already running.")
 		}
 		if p.Role != "admin" && p.Role != "system" && role != "admin" && role != "system" {
 			return nil, previewBusy("An agent preview is already running; retry shortly.")
 		}
-	}
-	if p.Role != "system" && nonSystem >= 2 {
-		return nil, previewBusy("Owner/agent preview capacity is busy; retry shortly.")
 	}
 	e.previewing[jobID] = p.Role
 	return func() { e.mu.Lock(); delete(e.previewing, jobID); e.mu.Unlock() }, nil
