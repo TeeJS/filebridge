@@ -642,9 +642,10 @@ onMounted(() => {
               v-if="draft.scopes.includes('jobs:propose')"
               class="hint"
             >
-              With jobs:propose, this token can ask for a preview of a different Google Drive link.
-              FileBridge reads that folder with your Google account to build the preview. The file
-              list stays hidden from the token until you approve the proposal.
+              With jobs:propose, this token can bring a new Google Drive link for a job. FileBridge
+              reads that folder with your Google account. With jobs:run as well, a job set to run
+              without approval takes the new link and downloads on its own; any other job waits for
+              your approval for up to seven days.
             </span>
           </div>
           <div class="field">

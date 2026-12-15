@@ -518,6 +518,10 @@ onMounted(async () => {
             </option>
           </select>
           <span
+            v-if="form.authority === 'autonomous' && form.provider === 'drive'"
+            class="hint"
+          >An agent may also bring a new folder link or issue month for this job. FileBridge saves it here and downloads the files.</span>
+          <span
             v-if="fields.authority"
             class="error"
           >{{ fields.authority }}</span>
