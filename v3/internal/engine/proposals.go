@@ -70,7 +70,9 @@ func (e *Engine) planPreview(ctx context.Context, p auth.Principal, jobID, scope
 		if draft, err = withFilterGroups(ctx, e.State, draft); err != nil {
 			return drive.Plan{}, nil, err
 		}
-		planned, err := drive.PlanDrive(e.driveProgress(ctx, jobID), e.folderSource(draft.Provider), root, draft, folderID, key, runDate)
+		source := e.folderSource(draft.Provider)
+		defer closeSource(source)
+		planned, err := drive.PlanDrive(e.driveProgress(ctx, jobID), source, root, draft, folderID, key, runDate)
 		return planned, nil, err
 	}
 	if err := e.claimWebPreview(ctx, p, jobID, scope); err != nil {
@@ -132,7 +134,7 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 		}
 	}
 	draft := job.View.JobDraft
-	if p.Role != "admin" && draft.Provider == "web" && input.SourceURL != nil && *input.SourceURL != draft.SourceURL {
+	if p.Role != "admin" && !agentMayLink(draft.Provider) && input.SourceURL != nil && *input.SourceURL != draft.SourceURL {
 		return model.Proposal{}, auth.ErrForbidden
 	}
 	if input.SourceURL != nil {

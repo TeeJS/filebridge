@@ -263,6 +263,16 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	route("DELETE /api/v1/accounts/onedrive", func(p auth.Principal, r *http.Request) (any, error) {
 		return ok{true}, e.DisconnectOneDrive(r.Context(), p)
 	})
+	route("PUT /api/v1/accounts/servers/{server}", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.ServerLogin
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveServerLogin(r.Context(), p, r.PathValue("server"), input)
+	})
+	route("DELETE /api/v1/accounts/servers/{server}", func(p auth.Principal, r *http.Request) (any, error) {
+		return ok{true}, e.ForgetServerLogin(r.Context(), p, r.PathValue("server"))
+	})
 	route("GET /api/v1/filters", func(p auth.Principal, r *http.Request) (any, error) { return e.FilterGroups(r.Context(), p) })
 	saveFilter := func(p auth.Principal, r *http.Request) (any, error) {
 		var input engine.FilterGroupInput

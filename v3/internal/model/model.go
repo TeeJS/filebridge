@@ -14,6 +14,7 @@ import (
 
 	"github.com/TeeJS/filebridge/v3/internal/onedrivelink"
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
+	"github.com/TeeJS/filebridge/v3/internal/uncpath"
 	"github.com/robfig/cron/v3"
 )
 
@@ -418,6 +419,9 @@ func (j *JobDraft) Defaults(zone string) {
 	if j.AllowedHosts == nil {
 		j.AllowedHosts = []string{}
 	}
+	if source, err := uncpath.Parse(j.SourceURL); j.Provider == "unc" && err == nil {
+		j.SourceURL = source.String()
+	}
 	if j.Provider == "web" && j.Web == nil {
 		j.Web = &WebOptions{}
 	}
@@ -428,8 +432,10 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	if strings.TrimSpace(j.Name) == "" || len(j.Name) > 160 {
 		fields["name"] = "Enter a name of at most 160 characters."
 	}
-	if j.Provider != "drive" && j.Provider != "onedrive" && j.Provider != "web" {
-		fields["provider"] = "Choose Google Drive, OneDrive or Web."
+	switch j.Provider {
+	case "drive", "onedrive", "unc", "web":
+	default:
+		fields["provider"] = "Choose Google Drive, OneDrive, Network folder or Web."
 	}
 	if j.Authority != "approval" && j.Authority != "autonomous" {
 		fields["authority"] = "Choose approval or bounded autonomous operation."
@@ -454,8 +460,14 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	} else if _, err := j.ResolveDestination(time.Now().UTC()); err != nil {
 		fields["relativeDestination"] = err.Error()
 	}
-	u, err := url.Parse(j.SourceURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Port() != "" {
+	if j.Provider == "unc" {
+		if _, err := uncpath.Parse(j.SourceURL); err != nil {
+			fields["sourceUrl"] = err.Error()
+		}
+		if j.Compare.Content {
+			fields["compare.content"] = "A network folder has no checksums. Compare size and modified time."
+		}
+	} else if u, err := url.Parse(j.SourceURL); err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Port() != "" {
 		fields["sourceUrl"] = "Use an HTTPS URL without an embedded password or custom port."
 	}
 	if j.Provider == "drive" {

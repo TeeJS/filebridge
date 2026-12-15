@@ -40,6 +40,7 @@ type Options struct {
 	SecretFiles                                                    []string
 	GoogleHTTP, OneDriveHTTP                                       *http.Client
 	DriveSource                                                    drive.Source
+	CheckServer                                                    func(context.Context, string, smbsource.Login) error
 	Worker                                                         *browserworker.Client
 	WorkerSpool                                                    string
 	WebMaxFileBytes                                                int64

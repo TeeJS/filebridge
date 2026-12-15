@@ -428,7 +428,8 @@ func (e *Engine) Accounts(ctx context.Context, p auth.Principal) ([]model.Accoun
 	if !hasGoogle && (p.Role == "admin" || allowed["google"]) {
 		out = append(out, model.Account{ID: "google", Provider: "drive", Label: "Google Drive", State: "disconnected"})
 	}
-	return out, nil
+	missing, err := e.missingServers(ctx, out, func(id string) bool { return p.Role == "admin" || allowed[id] })
+	return append(out, missing...), err
 }
 
 // GoogleAccessToken serializes refresh and persists the latest refresh token before

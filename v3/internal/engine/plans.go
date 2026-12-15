@@ -73,7 +73,10 @@ func withinAutonomy(job, previewed model.JobDraft) bool {
 		return false
 	}
 	if job.Provider != "web" {
-		job.SourceURL, job.IssueMonth = previewed.SourceURL, previewed.IssueMonth
+		job.IssueMonth = previewed.IssueMonth
+	}
+	if agentMayLink(job.Provider) {
+		job.SourceURL = previewed.SourceURL
 	}
 	return sameDraft(job, previewed)
 }
