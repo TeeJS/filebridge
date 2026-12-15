@@ -159,7 +159,7 @@ jobs:
             docker run --rm --network container:filebridge3-engine curlimages/curl:latest -sS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$@"
           }
           # A public page stands in for a site that already shows its signed-in marker.
-          request='{"profile":"ci-sign-in","startUrl":"https://example.com/","rule":{"protocol":1,"id":"ci-sign-in","name":"CI sign-in","hosts":["example.com"],"auth":{"loginUrl":"https://example.com/","signedInSelector":"h1","loggedOutUrlIncludes":[]},"listing":{"itemSelector":"a.item","maxScrolls":1},"item":{"nameSelector":"h1","prepare":[],"download":{"by":"css","selector":"a.download"}},"pathPattern":"{site}/{item}"}}'
+          request='{"profile":"ci-sign-in","startUrl":"https://example.com/","rule":{"protocol":1,"id":"ci-sign-in","name":"CI sign-in","hosts":["example.com"],"auth":{"loginUrl":"https://example.com/","signedInSelector":"p","loggedOutUrlIncludes":[]},"listing":{"itemSelector":"a.item","maxScrolls":1},"item":{"nameSelector":"h1","prepare":[],"download":{"by":"css","selector":"a.download"}},"pathPattern":"{site}/{item}"}}'
           opened="$(call -d "$request" http://worker:17332/v1/login-sessions)"
           echo "$opened"
           id="$(echo "$opened" | jq -er .id)"
