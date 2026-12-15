@@ -184,8 +184,8 @@ async function disconnect(): Promise<void> {
       @submit.prevent="save"
     >
       <p class="sub">
-        For a personal Microsoft account. Register an app once at entra.microsoft.com (App registrations, New registration):
-        choose <strong>Personal Microsoft accounts only</strong>, and add the address below as a <strong>Web</strong> redirect.
+        For a personal Microsoft account. Register an app once at entra.microsoft.com (Entra ID, App registrations, New registration):
+        choose <strong>Personal accounts only</strong>. Then, under Authentication, add the address below as a <strong>Web</strong> redirect.
         Then make a client secret and copy its <strong>Value</strong>. FileBridge only asks to read files.
       </p>
       <div class="field">

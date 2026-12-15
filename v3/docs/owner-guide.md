@@ -96,7 +96,7 @@ before the image name.
      assuming an endless sign-in. See [Google's token rules](https://developers.google.com/identity/protocols/oauth2#expiration).
    - OneDrive, personal accounts only: register an app once at
      [entra.microsoft.com](https://entra.microsoft.com), App registrations, with
-     "Personal Microsoft accounts only" and the redirect address shown in Accounts as a
+     "Personal accounts only" and the redirect address shown in Accounts as a
      Web redirect. Microsoft requires a directory for this; one that belongs to an Azure
      account you already have is fine. Make a client secret, note its expiry date, and
      enter the client ID and the secret's Value in Accounts, then Connect. FileBridge only

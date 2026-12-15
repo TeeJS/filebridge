@@ -74,7 +74,7 @@ Google device authorization does not support this scope. External OAuth apps in 
 
 ## OneDrive setup (personal accounts)
 
-Register an app at entra.microsoft.com for "Personal Microsoft accounts only", with `https://YOUR-HOST/api/v1/oauth/onedrive/callback` as a Web redirect, and enter its client ID and secret value in Accounts. The app registration must live in a directory (since June 2024), for example that of an existing Azure account. FileBridge asks for `Files.Read.All` and `offline_access` and has no call that changes anything. Jobs take the address of an open folder or a Share link; folders others added are followed, OneNote notebooks are skipped, and downloads are checked with QuickXorHash where OneDrive provides it, otherwise by size. Work and school accounts and SharePoint are not supported. Not yet proven against a real account.
+Register an app at entra.microsoft.com for "Personal accounts only", with `https://YOUR-HOST/api/v1/oauth/onedrive/callback` as a Web redirect, and enter its client ID and secret value in Accounts. The app registration must live in a directory (since June 2024), for example that of an existing Azure account. FileBridge asks for `Files.Read.All` and `offline_access` and has no call that changes anything. Jobs take the address of an open folder or a Share link; folders others added are followed, OneNote notebooks are skipped, and downloads are checked with QuickXorHash where OneDrive provides it, otherwise by size. Work and school accounts and SharePoint are not supported. Not yet proven against a real account.
 
 ## Safety and verification
 
