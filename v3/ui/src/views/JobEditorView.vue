@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Authority, Compare, Job, JobDraft, Provider, Schedule, SiteRule } from '../api/types'
+import FolderPicker from '../components/FolderPicker.vue'
 import { cleanFolder, splitLines } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
@@ -122,6 +123,13 @@ function buildDraft(): JobDraft {
   if (form.issueMonth !== '') draft.issueMonth = form.issueMonth
   if (form.provider === 'web') draft.web = { ruleId: form.ruleId, ...(form.maxItems === '' ? {} : { maxItems: Number(form.maxItems) }) }
   return draft
+}
+
+const picking = ref(false)
+
+function pickFolder(path: string): void {
+  form.relativeDestination = path
+  picking.value = false
 }
 
 async function save(): Promise<void> {
@@ -350,15 +358,27 @@ onMounted(async () => {
           </div>
           <div class="field">
             <label for="job-dest">Folder inside it</label>
-            <input
-              id="job-dest"
-              v-model="form.relativeDestination"
-              type="text"
-              required
-              spellcheck="false"
-              :disabled="readOnly"
-              @change="form.relativeDestination = cleanFolder(form.relativeDestination)"
+            <div
+              class="actions"
+              style="flex-wrap: nowrap"
             >
+              <input
+                id="job-dest"
+                v-model="form.relativeDestination"
+                type="text"
+                required
+                spellcheck="false"
+                :disabled="readOnly"
+                @change="form.relativeDestination = cleanFolder(form.relativeDestination)"
+              >
+              <button
+                type="button"
+                :disabled="readOnly || form.destinationRootId === ''"
+                @click="picking = true"
+              >
+                Browse…
+              </button>
+            </div>
             <span class="hint">Required, for example Models/Jawa Brothers/{yyyy}-{mm}. A path pasted from Windows is converted. {yyyy}, {mm} and {dd} are filled from the issue month, or the run date when there is none.</span>
             <span
               v-if="fields.relativeDestination"
@@ -630,5 +650,14 @@ onMounted(async () => {
         >Cancel</RouterLink>
       </div>
     </form>
+
+    <FolderPicker
+      v-if="picking"
+      :root-id="form.destinationRootId"
+      :root-label="roots.find((root) => root.id === form.destinationRootId)?.label ?? form.destinationRootId"
+      :start="cleanFolder(form.relativeDestination)"
+      @cancel="picking = false"
+      @pick="pickFolder"
+    />
   </div>
 </template>

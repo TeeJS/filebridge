@@ -46,6 +46,8 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | GET /jobs/{id}/seen | Admin, paging; current configuration context only | `WebSeenPage`; item metadata, no per-file paths |
 | POST /jobs/{id}/seen/import | Admin `{expectedRevision,scope,items:[{itemId,at?}]}`; 1–10,000 items from a FileBridge 2.0 seen file | `{jobId,imported,alreadyFetched,skipped,stalePreviews,at,by}`; marks items fetched for the current context, skips ones already marked, invalidates old previews, changes no files and dispatches nothing |
 | POST /jobs/{id}/seen/forget | Admin `{expectedRevision,scope,entries:[{id,version}],requestId,confirmForget:true}`; 1–50 selections | `{jobId,forgotten,stalePreviews,at,by}`; retires entries, invalidates old previews, changes no files/policy and dispatches nothing |
+| GET /roots/{id}/folders?path= | Admin; empty path is the root itself | `{rootId,path,folders:{name,usable}[],truncated}`; folders only, links left out, at most 5,000; 404 when the path does not exist |
+| POST /roots/{id}/folders | Admin `{parent,name}` | `{rootId,path}`; makes one folder inside an existing one |
 | POST /jobs | Admin `JobDraft` | `Job` with revision 1; validated roots and provider |
 | PUT /jobs/{id} | Admin `{expectedRevision:number,job:JobDraft}` | `Job`; stale edits return 409 |
 | DELETE /jobs/{id} | Admin `{expectedRevision:number}` | `{ok:true}`; running job cannot be deleted |

@@ -66,6 +66,19 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		}
 		return e.PatchConfig(r.Context(), p, input)
 	})
+	route("GET /api/v1/roots/{id}/folders", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.ListFolders(r.Context(), p, r.PathValue("id"), r.URL.Query().Get("path"))
+	})
+	route("POST /api/v1/roots/{id}/folders", func(p auth.Principal, r *http.Request) (any, error) {
+		var input struct {
+			Parent string `json:"parent"`
+			Name   string `json:"name"`
+		}
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.CreateFolder(r.Context(), p, r.PathValue("id"), input.Parent, input.Name)
+	})
 	route("GET /api/v1/jobs", func(p auth.Principal, r *http.Request) (any, error) {
 		offset, limit := paging(r)
 		var filter *bool
