@@ -157,9 +157,10 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	if zone, err := time.LoadLocation(draft.Schedule.TimeZone); err == nil {
 		runDate = now.In(zone)
 	}
-	planCtx, finishActivity := e.startPreviewActivity(ctx, jobID, job.View.Name, p.Role == "system")
+	planCtx, settle, endActivity := e.startPreviewActivity(ctx, jobID, job.View.Name, p.Role == "system")
+	defer endActivity()
 	planned, web, err := e.planPreview(planCtx, p, jobID, scope, draft, root, runDate)
-	if err = finishActivity(err); err != nil {
+	if err = settle(err); err != nil {
 		return model.Proposal{}, err
 	}
 	now = time.Now().UTC() // planning can take long; the time to approve starts once it is ready

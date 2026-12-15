@@ -86,7 +86,8 @@ func TestRunPlanningShowsProgressAndCancels(t *testing.T) {
 
 func TestCancelAfterPlanningFinishedStillStops(t *testing.T) {
 	e, owner, job, _ := setupRun(t, false)
-	ctx, finish := e.startPreviewActivity(context.Background(), job.ID, job.Name, false)
+	ctx, settle, end := e.startPreviewActivity(context.Background(), job.ID, job.Name, false)
+	defer end()
 	if err := e.CancelPreview(context.Background(), owner, job.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,26 @@ func TestCancelAfterPlanningFinishedStillStops(t *testing.T) {
 		t.Fatal("cancel did not end the planning context")
 	}
 	var failure *Error
-	if err := finish(nil); !errors.As(err, &failure) || failure.Code != "cancelled" {
+	if err := settle(nil); !errors.As(err, &failure) || failure.Code != "cancelled" {
 		t.Fatalf("a cancelled plan went ahead: %v", err)
+	}
+}
+
+func TestCancelIsRefusedOncePlanningIsSettled(t *testing.T) {
+	e, owner, job, _ := setupRun(t, false)
+	ctx := context.Background()
+	_, settle, end := e.startPreviewActivity(ctx, job.ID, job.Name, false)
+	if err := settle(nil); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := e.ActivePreviews(ctx, owner); err != nil || len(active) != 1 {
+		t.Fatal("preview left the list before its result was stored", active, err)
+	}
+	if err := e.CancelPreview(ctx, owner, job.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("a late cancel claimed to work", err)
+	}
+	end()
+	if active, _ := e.ActivePreviews(ctx, owner); len(active) != 0 {
+		t.Fatal("ended preview still listed", active)
 	}
 }

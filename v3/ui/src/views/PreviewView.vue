@@ -170,7 +170,7 @@ onBeforeUnmount(() => controller?.abort())
       </p>
       <button
         type="button"
-        :disabled="stopping"
+        :disabled="stopping || !activity"
         @click="stop"
       >
         {{ stopping ? 'Cancelling…' : 'Cancel' }}

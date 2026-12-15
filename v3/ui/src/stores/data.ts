@@ -66,11 +66,7 @@ async function loadPreviews(): Promise<void> {
   data.previews = await api.activePreviews()
 }
 
-/** Jobs whose preview was cancelled here, so a dropped request is not sent again. */
-const cancelledJobs = new Set<string>()
-
 export async function cancelPreview(jobId: string): Promise<void> {
-  cancelledJobs.add(jobId)
   try {
     await api.cancelPreview(jobId)
   } catch (err) {
@@ -87,10 +83,10 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * Sends a preview or run request and waits for its result, however long planning takes.
  * A front proxy drops a quiet request after about a minute while the engine keeps working;
  * then this waits for the job's preview to end and repeats the request. `send` must reuse
- * one request ID, so the repeat returns the finished result instead of starting over.
+ * one request ID: the engine answers the repeat with the finished result, or with the
+ * failure or cancellation, instead of starting over.
  */
 export async function waitForPreview<T>(jobId: string, send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  cancelledJobs.delete(jobId)
   scheduleRefresh()
   for (let attempt = 1; ; attempt++) {
     try {
@@ -109,9 +105,7 @@ export async function waitForPreview<T>(jobId: string, send: () => Promise<T>, s
           unreachable += 1
           if (unreachable >= 30) throw err
         }
-      }
-      if (cancelledJobs.has(jobId)) throw new ApiFailure(409, 'cancelled', 'The preview was cancelled. Nothing was downloaded or changed.')
-    }
+      }    }
   }
 }
 

@@ -49,7 +49,7 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | POST /jobs | Admin `JobDraft` | `Job` with revision 1; validated roots and provider |
 | PUT /jobs/{id} | Admin `{expectedRevision:number,job:JobDraft}` | `Job`; stale edits return 409 |
 | DELETE /jobs/{id} | Admin `{expectedRevision:number}` | `{ok:true}`; running job cannot be deleted |
-| POST /jobs/{id}/preview | `PreviewRequest` | `Proposal` containing first preview page; no destination writes. Continues for up to one hour if the connection drops; repeat with the same `requestId` after it leaves `/previews/active` to get the result |
+| POST /jobs/{id}/preview | `PreviewRequest` | `Proposal` containing first preview page; no destination writes. Continues for up to one hour if the connection drops; repeat with the same `requestId` after it leaves `/previews/active` to get the result. A failure or cancellation after the drop is kept 15 minutes for that repeat. The same applies to `/runs` |
 | GET /previews/{id}/actions | Paging | `Page<PreviewAction>` |
 | GET /proposals | Optional status/jobId, paging | `Page<Proposal>` |
 | POST /proposals/{id}/approve | Admin `{}` | `Proposal`; never available to agent credentials |

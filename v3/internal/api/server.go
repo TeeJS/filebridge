@@ -32,6 +32,7 @@ type Server struct {
 	UI       fs.FS
 	mu       sync.Mutex
 	failures map[string]attempts
+	lost     lostOutcomes
 }
 type attempts struct {
 	Start time.Time
@@ -129,9 +130,9 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
-		ctx, cancel := planningContext(r)
-		defer cancel()
-		return e.Preview(ctx, p, r.PathValue("id"), input)
+		return s.planning(r, p, input.RequestID, func(ctx context.Context) (any, error) {
+			return e.Preview(ctx, p, r.PathValue("id"), input)
+		})
 	})
 	route("GET /api/v1/previews/active", func(p auth.Principal, r *http.Request) (any, error) {
 		return e.ActivePreviews(r.Context(), p)
@@ -161,9 +162,9 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
-		ctx, cancel := planningContext(r)
-		defer cancel()
-		return e.RunJob(ctx, p, r.PathValue("id"), input)
+		return s.planning(r, p, input.RequestID, func(ctx context.Context) (any, error) {
+			return e.RunJob(ctx, p, r.PathValue("id"), input)
+		})
 	})
 	route("GET /api/v1/runs", func(p auth.Principal, r *http.Request) (any, error) {
 		offset, limit := paging(r)
@@ -564,13 +565,6 @@ func writeError(w http.ResponseWriter, err error, route ...string) {
 		slog.Error("request_failed", "route", route[0], "status", status, "code", code, "error_type", fmt.Sprintf("%T", err))
 	}
 	writeJSON(w, status, value)
-}
-
-// planningContext outlives the HTTP request: a front proxy drops a quiet request
-// after about a minute, and that must not end the preview. Repeating the request
-// with the same request ID returns the finished result; cancelling is explicit.
-func planningContext(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(r.Context()), engine.PreviewLimit)
 }
 func statusFor(code string) int {
 	switch code {

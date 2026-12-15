@@ -20,14 +20,16 @@ const PreviewLimit = time.Hour
 // previewActivity is what a running preview is doing right now. It lives in
 // memory only: it describes work in this process and ends with it.
 type previewActivity struct {
-	view   model.PreviewActivity
-	cancel context.CancelFunc
+	view    model.PreviewActivity
+	cancel  context.CancelFunc
+	settled bool // planning is over; it is too late to cancel
 }
 
 // startPreviewActivity makes a running preview visible and cancellable. The
-// returned context ends when the owner cancels; finish removes the activity and
-// turns a cancellation into a plain message.
-func (e *Engine) startPreviewActivity(ctx context.Context, jobID, jobName string, scheduled bool) (context.Context, func(error) error) {
+// returned context ends when the owner cancels. settle closes it to cancelling once
+// planning is over and turns a cancellation into a plain message; end removes it,
+// after the result is stored, so a job that is no longer listed has its answer.
+func (e *Engine) startPreviewActivity(ctx context.Context, jobID, jobName string, scheduled bool) (_ context.Context, settle func(error) error, end func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	activity := &previewActivity{cancel: cancel, view: model.PreviewActivity{JobID: jobID, JobName: jobName, Scheduled: scheduled, StartedAt: time.Now().UTC(), Phase: "Starting"}}
 	e.activityMu.Lock()
@@ -37,20 +39,26 @@ func (e *Engine) startPreviewActivity(ctx context.Context, jobID, jobName string
 	e.activity[jobID] = activity
 	e.activityMu.Unlock()
 	e.Events.Publish(events.Change{Kind: "preview", ID: jobID, JobID: jobID})
-	return ctx, func(err error) error {
+	settle = func(err error) error {
 		e.activityMu.Lock()
-		cancelled := activity.view.Cancelling
+		defer e.activityMu.Unlock()
+		activity.settled = true
+		if activity.view.Cancelling { // even if planning had just finished: a cancelled Run must not download
+			return fail("cancelled", "The preview was cancelled. Nothing was downloaded or changed.")
+		}
+		activity.view.Phase, activity.view.Detail = "Saving the preview", ""
+		return err
+	}
+	end = func() {
+		e.activityMu.Lock()
 		if e.activity[jobID] == activity {
 			delete(e.activity, jobID)
 		}
 		e.activityMu.Unlock()
 		cancel()
 		e.Events.Publish(events.Change{Kind: "preview", ID: jobID, JobID: jobID})
-		if cancelled { // even if planning had just finished: a cancelled Run must not download
-			return fail("cancelled", "The preview was cancelled. Nothing was downloaded or changed.")
-		}
-		return err
 	}
+	return ctx, settle, end
 }
 
 // previewStep updates the activity of a running preview, if there is one.
@@ -134,6 +142,9 @@ func (e *Engine) CancelPreview(ctx context.Context, p auth.Principal, jobID stri
 	}
 	e.activityMu.Lock()
 	activity := e.activity[jobID]
+	if activity != nil && activity.settled && !activity.view.Cancelling {
+		activity = nil
+	}
 	if activity != nil {
 		activity.view.Cancelling = true
 		activity.view.Phase = "Cancelling"
