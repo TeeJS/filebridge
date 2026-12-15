@@ -77,8 +77,15 @@ func TestHardLinkNeverReplacesAnExistingName(t *testing.T) {
 }
 
 func TestWithoutHardLinksUsesNoReplaceRename(t *testing.T) {
+	w, dir, _ := setup(t)
+	// The rename fallback needs a file system that has renameat2(RENAME_NOREPLACE).
+	// CI also runs this package on FUSE (as on Unraid), which has none.
+	w.Root.WriteFile("probe", nil, 0600)
+	if err := unix.Renameat2(unix.AT_FDCWD, dir+"/probe", unix.AT_FDCWD, dir+"/probe-next", unix.RENAME_NOREPLACE); rename2Unsupported(err) {
+		t.Skipf("this file system has no no-replace rename: %v", err)
+	}
+	w.Root.Remove("probe-next")
 	withoutHardLinks(t, unix.EPERM)
-	w, _, _ := setup(t)
 	if _, err := w.Write(context.Background(), Spec{RunID: "run", RootID: "test", RelativePath: "file.zip"}, strings.NewReader("new")); err != nil {
 		t.Fatalf("write without hard links: %v", err)
 	}
