@@ -27,6 +27,7 @@ type webFixture struct {
 	spool, token                            string
 	files                                   []webFixtureFile
 	items                                   []browserworker.Event
+	collections                             []browserworker.Event
 	tasks                                   []browserworker.Task
 	spoolMaxBytes                           int64
 	corrupt, failedItem, truncated, changed bool
@@ -94,6 +95,12 @@ func (f *webFixture) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		emit := func(event browserworker.Event) { event.TaskID = task.TaskID; json.NewEncoder(w).Encode(event) }
 		emit(browserworker.Event{Type: browserworker.EventPhase, Phase: "listing"})
+		if task.MaxCollections > 0 {
+			for _, event := range f.collections {
+				event.Type = browserworker.EventCollection
+				emit(event)
+			}
+		}
 		wanted := func(id string) bool {
 			if task.ItemIDs != nil {
 				for _, item := range task.ItemIDs {

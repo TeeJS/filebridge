@@ -93,6 +93,7 @@ export function ruleIssues(definition: unknown, fixture: URL | null): Issue[] {
     if (!text(listing.itemSelector)) issues.push({ path: 'listing.itemSelector', message: 'Enter the selector for item links.' })
     optionalSelector(listing.collectionSelector, 'listing.collectionSelector', issues)
     optionalSelector(listing.collectionItemSelector, 'listing.collectionItemSelector', issues)
+    optionalSelector(listing.collectionNameSelector, 'listing.collectionNameSelector', issues)
     const scrolls = listing.maxScrolls
     if (scrolls !== undefined && (typeof scrolls !== 'number' || !Number.isInteger(scrolls) || scrolls < 0 || scrolls > 200)) {
       issues.push({ path: 'listing.maxScrolls', message: 'Use a whole number from 0 to 200.' })
@@ -153,6 +154,16 @@ export function taskIssues(task: unknown, fixture: URL | null): Issue[] {
   if (typeof task.maxItems !== 'number' || !Number.isInteger(task.maxItems) || task.maxItems < 0 || task.maxItems > 10_000) {
     issues.push({ path: 'maxItems', message: 'Use a whole number from 0 to 10000.' })
   }
+  const collections = task.maxCollections
+  if (collections !== undefined && (typeof collections !== 'number' || !Number.isInteger(collections) || collections < 1 || collections > 1000)) {
+    issues.push({ path: 'maxCollections', message: 'Use a whole number from 1 to 1000, or leave it out.' })
+  }
+  for (const key of ['doneCollectionIds', 'collectionIds'] as const) {
+    const list = task[key]
+    if (list !== undefined && (!Array.isArray(list) || !list.every((v) => typeof v === 'string' && v.startsWith('/')))) {
+      issues.push({ path: key, message: `${key} is a list of collection paths.` })
+    }
+  }
   if (typeof task.runDate !== 'string' || !DATE.test(task.runDate)) issues.push({ path: 'runDate', message: 'Use YYYY-MM-DD.' })
   if (task.issueDate !== undefined && (typeof task.issueDate !== 'string' || !DATE.test(task.issueDate))) {
     issues.push({ path: 'issueDate', message: 'Use YYYY-MM-DD.' })
@@ -164,6 +175,7 @@ export function taskIssues(task: unknown, fixture: URL | null): Issue[] {
     limit(task.limits.itemMaxMs, 'limits.itemMaxMs', 1000, 6 * 3_600_000, issues)
     limit(task.limits.maxFileBytes, 'limits.maxFileBytes', 1, 2 ** 40, issues)
     limit(task.limits.itemDelayMs, 'limits.itemDelayMs', 0, 600_000, issues)
+    if (task.limits.fileDelayMs !== undefined) limit(task.limits.fileDelayMs, 'limits.fileDelayMs', 0, 600_000, issues)
   }
   return issues
 }

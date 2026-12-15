@@ -35,7 +35,7 @@ export interface JobDraft {
   includeGroups?: string[]
   excludeGroups?: string[]
   /** Without maxItems, every new item is downloaded. */
-  web?: { ruleId: string; maxItems?: number }
+  web?: { ruleId: string; maxItems?: number; maxCollections?: number; delaySeconds?: number }
 }
 export interface Job extends JobDraft {
   id: string

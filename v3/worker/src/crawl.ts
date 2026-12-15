@@ -25,12 +25,21 @@ interface Found {
   url: string
   linkText: string
   collection: string
+  /** Identity of the collection page the item was found on, if there is one. */
+  collectionId?: string
+}
+
+interface Link {
+  href: string
+  text: string
 }
 
 const SIGNED_IN_WAIT_MS = 15_000
 const NAVIGATION_MS = 60_000
 const MAX_CONSECUTIVE_FAILURES = 3
 const MAX_FILES_PER_ITEM = 999
+/** Finished collections a limited task may still open, to find out that they are finished. */
+const EXTRA_COLLECTIONS = 5
 
 class Cancelled extends Error {}
 class NeedsLogin extends Error {}
@@ -84,10 +93,17 @@ async function goto(page: Page, url: string): Promise<void> {
 
 /**
  * Collects links matching a selector while scrolling. Links are accumulated across
- * scrolls, so a virtual list that drops older nodes does not lose them.
+ * scrolls, so a virtual list that drops older nodes does not lose them. Scrolling
+ * stops early once `enough` says so, which spares the site the rest of a long list.
  */
-async function collectLinks(page: Page, selector: string, maxScrolls: number, signal: AbortSignal): Promise<{ href: string; text: string }[]> {
-  const found = new Map<string, { href: string; text: string }>()
+async function collectLinks(
+  page: Page,
+  selector: string,
+  maxScrolls: number,
+  signal: AbortSignal,
+  enough: (links: Link[]) => boolean = () => false,
+): Promise<Link[]> {
+  const found = new Map<string, Link>()
   let quiet = 0
   try {
     await page.locator(selector).first().waitFor({ state: 'attached', timeout: SIGNED_IN_WAIT_MS })
@@ -110,7 +126,7 @@ async function collectLinks(page: Page, selector: string, maxScrolls: number, si
       }
     }
     quiet = added === 0 ? quiet + 1 : 0
-    if (quiet >= 2 || round === maxScrolls) break
+    if (quiet >= 2 || round === maxScrolls || enough([...found.values()])) break
     await page.mouse.wheel(0, 2400)
     await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined)
     await sleep(400, signal)
@@ -136,7 +152,23 @@ function identity(href: string, base: URL): { itemId: string; url: string } | nu
   return { itemId: `//${url.host}${path}`, url: url.origin + url.pathname }
 }
 
-async function discover(page: Page, task: Task, fixture: URL | null, signal: AbortSignal): Promise<Found[]> {
+async function collectionName(page: Page, rule: Rule, linkText: string): Promise<string> {
+  if (rule.listing.collectionNameSelector) {
+    const node = page.locator(rule.listing.collectionNameSelector).first()
+    const text = (await node.count()) === 0 ? '' : ((await node.textContent()) ?? '').trim()
+    if (text !== '') return text
+  }
+  return linkText
+}
+
+/**
+ * Lists the items of the site. With `maxCollections`, only that many collections which
+ * still hold something new are opened, in the order the site lists them, which is
+ * newest first. Collections known to be finished are left alone, except the newest one:
+ * the site may still be adding to it. A crawl names the collections its items are in and
+ * opens no others.
+ */
+async function discover(page: Page, task: Task, fixture: URL | null, signal: AbortSignal, emit: TaskDeps['emit']): Promise<Found[]> {
   const base = new URL(task.startUrl)
   const listing = task.rule.listing
   const maxScrolls = listing.maxScrolls ?? 20
@@ -144,24 +176,53 @@ async function discover(page: Page, task: Task, fixture: URL | null, signal: Abo
   const answers = new Map<string, Promise<boolean>>()
 
   // Items may be on any public site; a link into the local network is never an item.
-  const addItems = async (links: { href: string; text: string }[], collection: string): Promise<void> => {
+  const addItems = async (links: Link[], collection: string, collectionId?: string): Promise<Set<string>> => {
+    const ids = new Set<string>()
     for (const link of links) {
       const id = identity(link.href, base)
-      if (!id || id.itemId === base.pathname || items.has(id.itemId)) continue
-      if (await localTarget(id.url, fixture, answers)) continue
-      items.set(id.itemId, { itemId: id.itemId, url: id.url, linkText: link.text, collection })
+      if (!id || id.itemId === base.pathname || ids.has(id.itemId)) continue
+      if (!items.has(id.itemId)) {
+        if (await localTarget(id.url, fixture, answers)) continue
+        items.set(id.itemId, { itemId: id.itemId, url: id.url, linkText: link.text, collection, ...(collectionId ? { collectionId } : {}) })
+      }
+      ids.add(id.itemId)
     }
+    return ids
   }
 
   if (listing.collectionSelector) {
-    const collections = await collectLinks(page, listing.collectionSelector, maxScrolls, signal)
-    for (const collection of collections) {
+    const wanted = task.collectionIds ? new Set(task.collectionIds) : null
+    const finished = new Set(task.doneCollectionIds ?? [])
+    const seen = new Set(task.seenItemIds)
+    const cap = wanted ? undefined : task.maxCollections
+    const idOf = (link: Link): string => identity(link.href, base)?.itemId ?? ''
+    const links = await collectLinks(page, listing.collectionSelector, maxScrolls, signal, (soFar) => {
+      if (wanted) return [...wanted].every((id) => soFar.some((link) => idOf(link) === id))
+      return cap !== undefined && soFar.filter((link) => !finished.has(idOf(link))).length >= cap + EXTRA_COLLECTIONS
+    })
+    let opened = 0
+    let unfinished = 0
+    for (const [position, collection] of links.entries()) {
       check(signal)
       const id = identity(collection.href, base)
       if (!id) continue
+      if (wanted && !wanted.has(id.itemId)) continue
+      if (cap !== undefined) {
+        if (unfinished >= cap || opened >= cap + EXTRA_COLLECTIONS) break
+        if (position > 0 && finished.has(id.itemId)) continue
+      }
+      await sleep(task.limits.itemDelayMs, signal)
+      check(signal)
+      opened += 1
       await goto(page, id.url)
       await requireSignedIn(page, task.rule)
-      await addItems(await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal), collection.text)
+      const name = await collectionName(page, task.rule, collection.text)
+      const listed = await addItems(await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal), name, id.itemId)
+      const left = [...listed].filter((itemId) => !seen.has(itemId)).length
+      // A page without items may be one that has not loaded, so it is never finished.
+      const done = listed.size > 0 && left === 0
+      if (!done) unfinished += 1
+      if (cap !== undefined) emit({ type: 'collection', taskId: task.taskId, collectionId: id.itemId, collection: name, done })
     }
   } else {
     await addItems(await collectLinks(page, listing.itemSelector, maxScrolls, signal), '')
@@ -340,6 +401,7 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
     }
 
     for (const [position, control] of controls.entries()) {
+      if (position > 0) await sleep(task.limits.fileDelayMs ?? 0, deps.signal)
       check(deps.signal)
       if (Date.now() > deadline) throw new WorkerError('timeout', 'The item took longer than its time limit.')
       // Never start a file the spool has no room for; wait for the engine to free some.
@@ -475,7 +537,7 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     await requireSignedIn(page, task.rule)
 
     emit({ type: 'phase', taskId: id, phase: 'listing' })
-    const found = await discover(page, task, config.fixtureOrigin, signal)
+    const found = await discover(page, task, config.fixtureOrigin, signal, emit)
     if (found.length === 0) throw new WorkerError('no-items', 'The site listed no items. The page layout may have changed.')
     const chosen = select(found, task, emit)
 
@@ -504,6 +566,7 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
           relativeFolder,
           ...(issueDate ? { issueDate } : {}),
           ...(item.collection ? { collection: item.collection } : {}),
+          ...(item.collectionId ? { collectionId: item.collectionId } : {}),
         }
 
         if (task.kind === 'preview') {

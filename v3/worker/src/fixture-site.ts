@@ -33,6 +33,13 @@ const ITEMS: Record<string, { title: string; issued?: string; files: FileSpec[] 
   offhost: { title: 'Off host', files: [{ name: 'off.zip', body: 'OFF', offHost: true }] },
 }
 
+/** Groups of items, newest first, as on a site that releases them in drops. */
+const DROPS: [string, string[]][] = [
+  ['drop-3', ['beta']],
+  ['drop-2', ['alpha', 'big']],
+  ['drop-1', ['slow']],
+]
+
 function page(title: string, body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`
 }
@@ -80,6 +87,17 @@ export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Pr
     }
     if (url.pathname === '/empty') {
       send(res, 200, 'text/html', page('Projects', '<div id="account">member</div><div id="list"></div>'))
+      return
+    }
+    if (url.pathname === '/drops') {
+      const links = DROPS.map(([id]) => `<a class="drop" href="/drops/${id}">Open</a>`).join('')
+      send(res, 200, 'text/html', page('Drops', `<div id="account">member</div>${links}`))
+      return
+    }
+    const drop = DROPS.find(([id]) => url.pathname === `/drops/${id}`)
+    if (drop) {
+      const links = drop[1].map((id) => `<a class="item" href="/projects/${id}">${id}</a>`).join('')
+      send(res, 200, 'text/html', page(drop[0], `<div id="account">member</div><h1>Theme of ${drop[0]}</h1>${links}`))
       return
     }
     const item = /^\/projects\/([a-z]+)$/.exec(url.pathname)

@@ -54,6 +54,12 @@ type WebOptions struct {
 	RuleID string `json:"ruleId"`
 	// MaxItems is the owner's cap on new items per run; nil means every new item.
 	MaxItems *int `json:"maxItems,omitempty"`
+	// MaxCollections caps the drops (or whatever groups the site's items) that a run
+	// opens and that still hold something new; nil means all of them.
+	MaxCollections *int `json:"maxCollections,omitempty"`
+	// DelaySeconds is the pause between pages and between downloads; nil means the
+	// standard short pause between items only.
+	DelaySeconds *int `json:"delaySeconds,omitempty"`
 }
 
 // MaxWebItems is what "every new item" comes down to for one run. It matches the number
@@ -508,6 +514,12 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 		}
 		if j.Web != nil && (j.Web.ItemLimit() < 0 || j.Web.ItemLimit() > MaxWebItems) {
 			fields["web.maxItems"] = "Leave this empty for every new item, or enter a number up to 10000. 0 fetches none."
+		}
+		if j.Web != nil && j.Web.MaxCollections != nil && (*j.Web.MaxCollections < 1 || *j.Web.MaxCollections > 1000) {
+			fields["web.maxCollections"] = "Leave this empty for all drops, or enter a number from 1 to 1000."
+		}
+		if j.Web != nil && j.Web.DelaySeconds != nil && (*j.Web.DelaySeconds < 0 || *j.Web.DelaySeconds > 600) {
+			fields["web.delaySeconds"] = "Leave this empty, or enter 0 to 600 seconds."
 		}
 	}
 	return fields

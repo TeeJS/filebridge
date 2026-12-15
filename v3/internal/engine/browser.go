@@ -29,7 +29,12 @@ type ruleRecord struct {
 }
 type webItem struct {
 	ID, Name, Collection, Folder, IssueDate string
+	CollectionID                            string
 }
+
+// webCollectionKind records the collections of a site whose items have all been fetched,
+// so that later runs need not open their pages.
+const webCollectionKind = "web_collection"
 type webPlan struct {
 	Rule                                  browserworker.Rule
 	RuleHash, Scope, Destination, Profile string
@@ -250,6 +255,10 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 		maxBytes = health.SpoolMaxBytes
 	}
 	plan.Limits = browserworker.Limits{DownloadStartMs: 120000, ItemMaxMs: 6 * 60 * 60 * 1000, MaxFileBytes: maxBytes, ItemDelayMs: 1500}
+	if draft.Web.DelaySeconds != nil {
+		delay := int64(*draft.Web.DelaySeconds) * 1000
+		plan.Limits.ItemDelayMs, plan.Limits.FileDelayMs = delay, delay
+	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "web_seen", JobID: plan.Scope, State: "complete", Limit: 10000})
 	if err != nil {
 		return common, nil, err
@@ -270,6 +279,13 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 		return common, nil, fail("unavailable", "The retained seen index exceeds this worker request limit; no entries were removed.")
 	}
 	task := e.webTask(*plan, browserworker.KindPreview, nil, seen)
+	if draft.Web.MaxCollections != nil && rule.Definition.Listing.CollectionSelector != "" {
+		task.MaxCollections = *draft.Web.MaxCollections
+		if task.DoneCollectionIDs, err = e.doneCollections(ctx, plan.Scope); err != nil {
+			return common, nil, err
+		}
+	}
+	done := []string{}
 	defer e.cleanupWebTask(task.TaskID)
 	// The worker opens each new item's page in turn and reports it when done, so
 	// after n reports it is checking item n+1. How many are new is not known ahead.
@@ -291,6 +307,11 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 		switch event.Type {
 		case browserworker.EventPhase:
 			e.previewStep(jobID, func(view *model.PreviewActivity) { view.Phase, view.Detail = webPhase(event.Phase), "" })
+		case browserworker.EventCollection:
+			if event.Done {
+				done = append(done, event.CollectionID)
+			}
+			e.previewStep(jobID, func(view *model.PreviewActivity) { view.Detail = event.Collection })
 		case browserworker.EventItem:
 			itemChecked(event.Name)
 			folder, err := resolvedWebFolder(*plan, event)
@@ -298,7 +319,7 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 				common.Errors = append(common.Errors, drive.Note{Path: event.RelativeFolder, Code: "item_folder", Message: "This item could not map to the configured folder rule; it was excluded."})
 				return nil
 			}
-			plan.Items = append(plan.Items, webItem{ID: event.ItemID, Name: event.Name, Collection: event.Collection, Folder: folder, IssueDate: event.IssueDate})
+			plan.Items = append(plan.Items, webItem{ID: event.ItemID, Name: event.Name, Collection: event.Collection, Folder: folder, IssueDate: event.IssueDate, CollectionID: event.CollectionID})
 		case browserworker.EventItemDone:
 			if !event.OK {
 				itemChecked("")
@@ -316,6 +337,9 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 			return common, nil, fail("needs_login", "Sign in to this site from Accounts.")
 		}
 		return common, nil, fail("unavailable", "The browser worker could not complete this preview; no files were downloaded.")
+	}
+	if err = e.saveDoneCollections(ctx, plan.Scope, done); err != nil {
+		return common, nil, err
 	}
 	// Group conflicts before authorizing either item, including ancestor folders.
 	bad := map[int]bool{}
@@ -372,6 +396,64 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 		return common, nil, err
 	}
 	return common, plan, nil
+}
+
+// doneCollections lists the collections of a web job whose items have all been fetched.
+func (e *Engine) doneCollections(ctx context.Context, scope string) ([]string, error) {
+	rows, err := e.State.Scan(ctx, store.Query{Kind: webCollectionKind, JobID: scope, Limit: 10000})
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, row := range rows.Items {
+		id, err := store.Decode[string](row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func (e *Engine) saveDoneCollections(ctx context.Context, scope string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return e.State.Update(ctx, func(tx *store.Tx) error {
+		for _, id := range ids {
+			key := model.RequestKey(scope, id)
+			if _, err := tx.Get(ctx, webCollectionKind, key); !errors.Is(err, store.ErrNotFound) {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			row, err := store.Encode(webCollectionKind, key, id)
+			if err != nil {
+				return err
+			}
+			row.JobID = scope
+			if _, err = tx.Put(ctx, row, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// reopenCollections lets the next runs look into every collection again. Forgetting an
+// item calls it, because a finished collection may then hold something new.
+func reopenCollections(ctx context.Context, tx *store.Tx, scope string) error {
+	rows, err := tx.Scan(ctx, store.Query{Kind: webCollectionKind, JobID: scope, Limit: 100000})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows.Items {
+		if err = tx.Delete(ctx, row.Kind, row.ID, row.Version); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (e *Engine) claimWebPreview(ctx context.Context, p auth.Principal, jobID, scope string) error {
 	return e.State.Update(ctx, func(tx *store.Tx) error {

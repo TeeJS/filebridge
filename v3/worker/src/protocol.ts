@@ -9,7 +9,7 @@ export interface Rule {
   // auth.hosts and downloadHosts are accepted from older rules and ignored: the browser
   // may go to any public address, never to a local network one.
   auth: { loginUrl: string; signedInSelector: string; loggedOutUrlIncludes: string[]; hosts?: string[] }
-  listing: { itemSelector: string; collectionSelector?: string; collectionItemSelector?: string; maxScrolls?: number }
+  listing: { itemSelector: string; collectionSelector?: string; collectionItemSelector?: string; collectionNameSelector?: string; maxScrolls?: number }
   // dateSelector: element on the item page whose datetime attribute or text gives the issue date.
   item: { nameSelector?: string; dateSelector?: string; prepare: Locator[]; download: Locator; downloadRows?: string }
   pathPattern: string
@@ -27,15 +27,26 @@ export interface Task {
   // When present, fetch only these already-previewed item identities.
   itemIds?: string[]
   maxItems: number
+  // Open at most this many collections that still hold something new. Left out: all.
+  maxCollections?: number
+  // Collections whose items have all been fetched; only the newest is looked at again.
+  doneCollectionIds?: string[]
+  // For a crawl: the collections its items were found in. No others are opened.
+  collectionIds?: string[]
   runDate: string
   issueDate?: string
-  limits: { downloadStartMs: number; itemMaxMs: number; maxFileBytes: number; itemDelayMs: number }
+  // itemDelayMs: pause before each collection page and between items.
+  // fileDelayMs: pause between the files of one item. Left out: none.
+  limits: { downloadStartMs: number; itemMaxMs: number; maxFileBytes: number; itemDelayMs: number; fileDelayMs?: number }
 }
 export interface WorkerEvent {
-  type: 'phase' | 'item' | 'item-start' | 'file-staged' | 'item-done' | 'needs-login' | 'blocked-request' | 'fatal' | 'end'
+  type: 'phase' | 'collection' | 'item' | 'item-start' | 'file-staged' | 'item-done' | 'needs-login' | 'blocked-request' | 'fatal' | 'end'
   taskId: string
   itemId?: string
   collection?: string
+  collectionId?: string
+  // On collection: it has items, and all of them had been fetched before this task.
+  done?: boolean
   name?: string
   phase?: string
   relativeFolder?: string

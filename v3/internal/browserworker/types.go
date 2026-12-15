@@ -30,6 +30,7 @@ type RuleListing struct {
 	ItemSelector           string `json:"itemSelector"`
 	CollectionSelector     string `json:"collectionSelector,omitempty"`
 	CollectionItemSelector string `json:"collectionItemSelector,omitempty"`
+	CollectionNameSelector string `json:"collectionNameSelector,omitempty"`
 	MaxScrolls             *int   `json:"maxScrolls,omitempty"`
 }
 
@@ -65,6 +66,7 @@ type Limits struct {
 	ItemMaxMs       int64 `json:"itemMaxMs"`
 	MaxFileBytes    int64 `json:"maxFileBytes"`
 	ItemDelayMs     int64 `json:"itemDelayMs"`
+	FileDelayMs     int64 `json:"fileDelayMs,omitempty"`
 }
 
 // Task kinds.
@@ -83,16 +85,23 @@ type Task struct {
 	AllowedHosts AllowedHosts `json:"allowedHosts"`
 	SeenItemIDs  []string     `json:"seenItemIds"`
 	// ItemIDs, when not nil, restricts the task to these previewed identities.
-	ItemIDs   []string `json:"itemIds,omitempty"`
-	MaxItems  int      `json:"maxItems"`
-	RunDate   string   `json:"runDate"`
-	IssueDate string   `json:"issueDate,omitempty"`
-	Limits    Limits   `json:"limits"`
+	ItemIDs  []string `json:"itemIds,omitempty"`
+	MaxItems int      `json:"maxItems"`
+	// MaxCollections, when positive, is how many collections (a site's drops, say) that
+	// still hold something new a preview may open. DoneCollectionIDs are finished.
+	MaxCollections    int      `json:"maxCollections,omitempty"`
+	DoneCollectionIDs []string `json:"doneCollectionIds,omitempty"`
+	// CollectionIDs are the only collections a crawl opens, when given.
+	CollectionIDs []string `json:"collectionIds,omitempty"`
+	RunDate       string   `json:"runDate"`
+	IssueDate     string   `json:"issueDate,omitempty"`
+	Limits        Limits   `json:"limits"`
 }
 
 // Event types.
 const (
 	EventPhase      = "phase"
+	EventCollection = "collection"
 	EventItem       = "item"
 	EventItemStart  = "item-start"
 	EventFileStaged = "file-staged"
@@ -115,6 +124,8 @@ type Event struct {
 	TaskID             string   `json:"taskId"`
 	ItemID             string   `json:"itemId,omitempty"`
 	Collection         string   `json:"collection,omitempty"`
+	CollectionID       string   `json:"collectionId,omitempty"`
+	Done               bool     `json:"done,omitempty"` // a collection with nothing new in it
 	Name               string   `json:"name,omitempty"`
 	Phase              string   `json:"phase,omitempty"`
 	RelativeFolder     string   `json:"relativeFolder,omitempty"`

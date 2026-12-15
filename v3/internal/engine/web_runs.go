@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/browserworker"
@@ -36,6 +37,18 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 	}
 	task := e.webTask(plan, browserworker.KindCrawl, ids, []string{})
 	task.MaxItems = len(ids)
+	if plan.Draft.Web.MaxCollections != nil {
+		// Open only the drops that hold the previewed items, not the whole list again.
+		for _, item := range plan.Items {
+			if item.CollectionID == "" {
+				task.CollectionIDs = nil
+				break
+			}
+			if !slices.Contains(task.CollectionIDs, item.CollectionID) {
+				task.CollectionIDs = append(task.CollectionIDs, item.CollectionID)
+			}
+		}
+	}
 	if task.Limits.MaxFileBytes > e.Options.WebMaxFileBytes {
 		task.Limits.MaxFileBytes = e.Options.WebMaxFileBytes
 	}

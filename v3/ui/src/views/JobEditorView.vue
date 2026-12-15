@@ -39,6 +39,10 @@ interface FormState {
   ruleId: string
   /** Empty means every new item. */
   maxItems: number | ''
+  /** Empty means all of them. */
+  maxCollections: number | ''
+  /** Empty means the standard short pause. */
+  delaySeconds: number | ''
 }
 
 const form = reactive<FormState>({
@@ -65,6 +69,8 @@ const form = reactive<FormState>({
   excludeGroups: [],
   ruleId: '',
   maxItems: '',
+  maxCollections: '',
+  delaySeconds: '',
 })
 
 const original = ref<Job | null>(null)
@@ -103,6 +109,8 @@ function fill(job: Job): void {
   form.excludeGroups = [...(job.excludeGroups ?? [])]
   form.ruleId = job.web?.ruleId ?? ''
   form.maxItems = job.web?.maxItems ?? ''
+  form.maxCollections = job.web?.maxCollections ?? ''
+  form.delaySeconds = job.web?.delaySeconds ?? ''
 }
 
 function buildDraft(): JobDraft {
@@ -134,7 +142,12 @@ function buildDraft(): JobDraft {
   }
   if (form.issueMonth !== '') draft.issueMonth = form.issueMonth
   if (form.provider === 'drive' && form.exportGoogle) draft.exportGoogle = true
-  if (form.provider === 'web') draft.web = { ruleId: form.ruleId, ...(form.maxItems === '' ? {} : { maxItems: Number(form.maxItems) }) }
+  if (form.provider === 'web') {
+    draft.web = { ruleId: form.ruleId }
+    if (form.maxItems !== '') draft.web.maxItems = Number(form.maxItems)
+    if (form.maxCollections !== '') draft.web.maxCollections = Number(form.maxCollections)
+    if (form.delaySeconds !== '') draft.web.delaySeconds = Number(form.delaySeconds)
+  }
   return draft
 }
 
@@ -345,6 +358,44 @@ onMounted(async () => {
             v-if="fields['web.maxItems']"
             class="error"
           >{{ fields['web.maxItems'] }}</span>
+        </div>
+        <div class="field">
+          <label for="job-drops">Drops per run</label>
+          <input
+            id="job-drops"
+            v-model.number="form.maxCollections"
+            type="number"
+            min="1"
+            max="1000"
+            step="1"
+            placeholder="No limit"
+            :disabled="readOnly"
+            style="max-width: 10rem"
+          >
+          <span class="hint">For a site that groups its items in drops or collections. A run opens only this many that still have something new, newest first; older ones follow in later runs. Leave empty to open all of them every time.</span>
+          <span
+            v-if="fields['web.maxCollections']"
+            class="error"
+          >{{ fields['web.maxCollections'] }}</span>
+        </div>
+        <div class="field">
+          <label for="job-delay">Seconds between pages and downloads</label>
+          <input
+            id="job-delay"
+            v-model.number="form.delaySeconds"
+            type="number"
+            min="0"
+            max="600"
+            step="1"
+            placeholder="1.5"
+            :disabled="readOnly"
+            style="max-width: 10rem"
+          >
+          <span class="hint">A longer pause is easier on the site. With many items, a preview can then take long.</span>
+          <span
+            v-if="fields['web.delaySeconds']"
+            class="error"
+          >{{ fields['web.delaySeconds'] }}</span>
         </div>
       </fieldset>
 
