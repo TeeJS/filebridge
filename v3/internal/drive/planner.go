@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -77,7 +78,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 		return p, err
 	}
 	include, exclude := compileGlobs(job.Include), compileGlobs(job.Exclude)
-	checkName := nameChecker(root)
+	existingName := nameResolver(root)
 	total, folders, files := 0, 0, 0
 	report := progressFrom(ctx)
 	var walk func(File, string, map[string]bool, int) error
@@ -165,6 +166,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				names[key] = name
 			}
 		}
+		separate(groups, names)
 		keys := make([]string, 0, len(groups))
 		for key := range groups {
 			keys = append(keys, key)
@@ -181,7 +183,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 					ids = append(ids, entry.ID)
 				}
 				sort.Strings(ids)
-				p.Errors = append(p.Errors, Note{Path: path.Join(relative, names[key]), Code: "conflict", Message: "Different Drive items map to the same destination name. Rename or exclude the conflicting item in Drive.", IDs: ids})
+				p.Errors = append(p.Errors, Note{Path: path.Join(relative, names[key]), Code: "conflict", Message: "Two folders, or a folder and a file, have this same name at the source, so neither was downloaded. Rename one of them there, or exclude it.", IDs: ids})
 				continue
 			}
 			entry := group[0]
@@ -196,7 +198,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 			}
 			files++
 			report(folders, files, rel)
-			if err = checkName(target); err != nil {
+			if target, err = existingName(target); err != nil {
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "conflict", Message: err.Error()})
 				continue
 			}
@@ -298,47 +300,107 @@ func FileSelected(include, exclude []string, name, relative string) bool {
 	inc, exc := compileGlobs(include), compileGlobs(exclude)
 	return (len(inc) == 0 || matches(inc, name, relative)) && !matches(exc, name, relative)
 }
+
+// separate gives every file of a folder a destination name of its own. Drive allows any
+// number of files with one name. Exact copies are downloaded once. Files that differ are
+// all kept: the first by ID has the plain name, as in FileBridge 2, the others a number.
+// Groups with a folder in them stay as they are and are reported.
+func separate(groups map[string][]File, names map[string]string) {
+	keys := make([]string, 0, len(groups))
+	for key, group := range groups {
+		if len(group) > 1 && !slices.ContainsFunc(group, func(entry File) bool { return entry.MIME == FolderMIME }) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		group := slices.Clone(groups[key])
+		sort.Slice(group, func(i, j int) bool { return group[i].ID < group[j].ID })
+		different := []File{}
+		for _, entry := range group {
+			if !slices.ContainsFunc(different, func(kept File) bool { return sameContent(kept, entry) }) {
+				different = append(different, entry)
+			}
+		}
+		groups[key] = different[:1]
+		number := 2
+		for _, entry := range different[1:] {
+			plain := pathguard.DriveName(entry.Name)
+			extension := path.Ext(plain)
+			for ; ; number++ {
+				entry.Name = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(plain, extension), number, extension)
+				if _, taken := groups[Fold(entry.Name)]; !taken {
+					break
+				}
+			}
+			groups[Fold(entry.Name)], names[Fold(entry.Name)] = []File{entry}, entry.Name
+		}
+	}
+}
+
+// sameContent is true only when the source's own checksums prove it.
+func sameContent(a, b File) bool {
+	if a.Size != b.Size {
+		return false
+	}
+	return a.MD5 != "" && strings.EqualFold(a.MD5, b.MD5) || a.SHA256 != "" && strings.EqualFold(a.SHA256, b.SHA256) || a.QuickXor != "" && a.QuickXor == b.QuickXor
+}
+
+// nameChecker refuses a name that exists with other capitals.
 func nameChecker(root *os.Root) func(string) error {
-	cache := map[string]map[string]string{}
+	resolve := nameResolver(root)
 	return func(target string) error {
+		existing, err := resolve(target)
+		if err == nil && existing != target {
+			err = errors.New("An existing destination name differs only by case or Unicode normalization. Resolve it before updating this path.")
+		}
+		return err
+	}
+}
+
+// nameResolver returns a path the way it is already spelled at the destination. Windows
+// sees "Helmet and Armor" and "helmet and armor" as one folder, so a second one is never
+// made beside the first.
+func nameResolver(root *os.Root) func(string) (string, error) {
+	cache := map[string]map[string][]string{}
+	return func(target string) (string, error) {
 		parts := strings.Split(target, "/")
 		parent := "."
-		for _, segment := range parts {
+		for i, segment := range parts {
 			names, known := cache[parent]
 			if !known {
 				directory, err := root.Open(parent)
 				if errors.Is(err, os.ErrNotExist) {
 					cache[parent] = nil
-					return nil
+					break
 				}
 				if err != nil {
-					return err
+					return "", err
 				}
 				entries, err := directory.ReadDir(-1)
 				directory.Close()
 				if err != nil {
-					return err
+					return "", err
 				}
-				names = map[string]string{}
+				names = map[string][]string{}
 				for _, entry := range entries {
 					key := Fold(entry.Name())
-					if previous, exists := names[key]; exists && previous != entry.Name() {
-						names[key] = "\x00"
-					} else {
-						names[key] = entry.Name()
-					}
+					names[key] = append(names[key], entry.Name())
 				}
 				cache[parent] = names
 			}
 			if names == nil {
-				return nil
+				break
 			}
-			if existing, ok := names[Fold(segment)]; ok && existing != segment {
-				return errors.New("An existing destination name differs only by case or Unicode normalization. Resolve it before updating this path.")
+			if existing := names[Fold(segment)]; len(existing) > 0 && !slices.Contains(existing, segment) {
+				if len(existing) > 1 {
+					return "", errors.New("The destination has this name more than once, differing only in capitals. Keep one of them and run the job again.")
+				}
+				parts[i] = existing[0]
 			}
-			parent = path.Join(parent, segment)
+			parent = path.Join(parent, parts[i])
 		}
-		return nil
+		return strings.Join(parts, "/"), nil
 	}
 }
 func diffReason(ctx context.Context, root *os.Root, target string, info os.FileInfo, remote File, compare model.Compare) (string, error) {

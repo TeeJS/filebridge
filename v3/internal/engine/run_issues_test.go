@@ -9,13 +9,13 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/model"
 )
 
-// twins holds one good file and two that would get the same name.
+// twins holds one good file, and a file and a folder that would get the same name.
 type twins struct{ *fakeSource }
 
 func (s twins) Children(context.Context, string, string) ([]drive.File, error) {
 	first, second := s.file, s.file
 	first.ID, first.Name = "two", "same.stl"
-	second.ID, second.Name = "three", "Same.stl"
+	second.ID, second.Name, second.MIME = "three", "Same.stl", drive.FolderMIME
 	return []drive.File{s.file, first, second}, nil
 }
 

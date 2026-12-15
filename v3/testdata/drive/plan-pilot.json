@@ -198,9 +198,11 @@
         "errors": []
       },
       "expectedV3": {
-        "copies": [],
-        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
-        "conflicts": [ { "path": "x.txt", "ids": ["f1", "f3"] } ]
+        "copies": [
+          { "rel": "x (2).txt", "driveId": "f3", "reason": "new file" },
+          { "rel": "x.txt", "driveId": "f1", "reason": "new file" }
+        ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
       }
     },
     {
@@ -504,9 +506,11 @@
         "errors": []
       },
       "expectedV3": {
-        "copies": [],
-        "unchanged": 0, "filtered": 0, "skips": [], "errors": [],
-        "conflicts": [ { "path": "A.txt", "ids": ["f1", "f2"] } ]
+        "copies": [
+          { "rel": "A.txt", "driveId": "f1", "reason": "new file" },
+          { "rel": "a (2).txt", "driveId": "f2", "reason": "new file" }
+        ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
       }
     },
     {
