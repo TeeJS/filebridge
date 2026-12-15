@@ -58,6 +58,16 @@ func (m *Manager) LoginConfigured(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
+// Username returns the owner's saved username.
+func (m *Manager) Username(ctx context.Context) (string, error) {
+	row, err := m.State.Get(ctx, loginKind, loginID)
+	if err != nil {
+		return "", err
+	}
+	login, err := store.Decode[ownerLogin](row)
+	return login.Username, err
+}
+
 // SetLogin saves the owner's username and password, ends every sign-in there is and
 // returns a new one for the browser that asked.
 func (m *Manager) SetLogin(ctx context.Context, username, password string) (string, time.Time, error) {

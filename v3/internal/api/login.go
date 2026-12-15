@@ -38,7 +38,7 @@ func (s *Server) principal(w http.ResponseWriter, r *http.Request) (p auth.Princ
 	}
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil || cookie.Value == "" || len(cookie.Value) > 200 {
-		return p, true, auth.ErrUnauthorized
+		return p, false, auth.ErrUnauthorized
 	}
 	// A browser adds the cookie by itself, so a change must also prove that it comes
 	// from this site's own page. Browsers always send Origin with these.
@@ -71,7 +71,15 @@ func (s *Server) loginState(w http.ResponseWriter, r *http.Request) {
 			setSession(w, r, cookie.Value, renewed)
 		}
 	}
-	writeJSON(w, 200, map[string]bool{"configured": configured, "signedIn": signedIn})
+	state := map[string]any{"configured": configured, "signedIn": signedIn}
+	if signedIn {
+		// Only for the owner's own browser, to fill in the form that changes it.
+		if state["username"], err = s.Engine.Auth.Username(r.Context()); err != nil {
+			writeError(w, err, r.Pattern)
+			return
+		}
+	}
+	writeJSON(w, 200, state)
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {

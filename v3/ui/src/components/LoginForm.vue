@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Sets or changes the owner's username and password.
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { errorFields, errorMessage } from '../api/client'
+import { api } from '../api/endpoints'
 import { saveLogin } from '../stores/session'
 
 const emit = defineEmits<{ saved: [] }>()
@@ -12,6 +13,16 @@ const again = ref('')
 const fields = ref<Record<string, string>>({})
 const error = ref('')
 const busy = ref(false)
+
+// When changing a login, start with the username it has now. Without one the field stays empty.
+onMounted(async () => {
+  try {
+    const state = await api.loginState()
+    if (username.value === '') username.value = state.username ?? ''
+  } catch {
+    // Typing it works just as well.
+  }
+})
 
 async function save(): Promise<void> {
   error.value = ''

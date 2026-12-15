@@ -71,7 +71,7 @@ func TestBrowserSignInWithUsernameAndPassword(t *testing.T) {
 	if status != 200 || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.MaxAge < 29*24*3600 || strings.Contains(text, cookie.Value) {
 		t.Fatalf("sign-in: %d %s %+v", status, text, cookie)
 	}
-	if got := state(cookie); got != `{"configured":true,"signedIn":true}` {
+	if got := state(cookie); got != `{"configured":true,"signedIn":true,"username":"owner"}` {
 		t.Fatal(got)
 	}
 	if status, body, _ := browse(t, server, cookie, "GET", "/api/v1/session", "", ""); status != 200 || !strings.Contains(body, `"admin"`) {
@@ -109,9 +109,12 @@ func TestOldCookiesDoNotLockTheOwnerOutButGuessesDo(t *testing.T) {
 		if status, _, _ := browse(t, server, stale, "GET", "/api/v1/session", "", ""); status != 401 {
 			t.Fatal(status)
 		}
+		if status, _, _ := browse(t, server, nil, "GET", "/api/v1/session", "", ""); status != 401 {
+			t.Fatal(status)
+		}
 	}
 	if status, _, _ := call(t, server, token, "GET", "/api/v1/session", nil, ""); status != 200 {
-		t.Fatal("an expired cookie counted as guessing", status)
+		t.Fatal("an expired or missing cookie counted as guessing", status)
 	}
 	last := 0
 	for range 21 {

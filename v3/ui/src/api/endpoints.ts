@@ -47,7 +47,7 @@ const id = (value: string): string => encodeURIComponent(value)
 
 export const api = {
   session: (): Promise<Session> => request('GET', '/session'),
-  loginState: (): Promise<{ configured: boolean; signedIn: boolean }> => request('GET', '/login'),
+  loginState: (): Promise<{ configured: boolean; signedIn: boolean; username?: string }> => request('GET', '/login'),
   login: (username: string, password: string): Promise<Ok> => request('POST', '/login', { username, password }),
   logout: (): Promise<Ok> => request('POST', '/logout', {}),
   setLogin: (username: string, password: string): Promise<Ok> => request('PUT', '/login', { username, password }),
