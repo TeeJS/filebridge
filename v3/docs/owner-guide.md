@@ -192,6 +192,10 @@ Sheets become Excel. They are compared by date only and saved again when the ori
 changes, also over a copy you edited. Google gives no checksum for them, and it refuses
 documents over 10 MB; those are listed as skipped in the run.
 
+FileBridge's folders and files belong to the user it runs as (`PUID`/`PGID`), with the open
+rights (777 and 666) that Unraid's own tools set. So anyone your share settings let in can
+also change, move and delete them over the network.
+
 A source folder can hold several files with one name. Exact copies are downloaded once;
 different files are all kept, the extra ones as "name (2).jpg". If your folder already has
 the name in other capitals, that spelling is used and no second folder is made.
