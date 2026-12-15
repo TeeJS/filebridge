@@ -144,6 +144,14 @@ jobs:
           code="$(docker run --rm --network container:filebridge3-engine curlimages/curl:latest -sS -o /dev/null -w '%{http_code}' http://worker:17332/)"
           echo "worker answered HTTP $code"
           [ "$code" != 000 ]
+      - name: Worker can show a browser for site sign-in
+        run: |
+          # Accounts > Start sign-in needs Xvfb, x11vnc and the packaged noVNC client.
+          token="$(sudo cat "$FILEBRIDGE_APPDATA/worker/worker.token")"
+          health="$(docker run --rm --network container:filebridge3-engine curlimages/curl:latest -fsS -H "Authorization: Bearer $token" http://worker:17332/v1/health)"
+          echo "$health" | sed -E 's/"[^"]*[Tt]oken[^"]*":"[^"]*"/"token":"<hidden>"/g'
+          echo "$health" | grep -q '"browserAvailable":true'
+          echo "$health" | grep -q '"interactiveAvailable":true'
       - name: Restart keeps the installation and does not print the token again
         run: |
           $COMPOSE down

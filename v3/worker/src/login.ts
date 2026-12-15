@@ -49,8 +49,11 @@ function onPath(command: string): boolean {
 /** Directory of the packaged noVNC client, or null when it is not installed as expected. */
 export function novncDir(): string | null {
   try {
+    // noVNC's package.json "exports" only its entry, ./core/rfb.js, so asking for
+    // "@novnc/novnc/package.json" fails with ERR_PACKAGE_PATH_NOT_EXPORTED. Resolve
+    // the entry instead; the package directory is two levels up from it.
     const require = createRequire(import.meta.url)
-    const dir = path.dirname(require.resolve('@novnc/novnc/package.json'))
+    const dir = path.dirname(path.dirname(require.resolve('@novnc/novnc')))
     return existsSync(path.join(dir, 'core', 'rfb.js')) ? dir : null
   } catch {
     return null

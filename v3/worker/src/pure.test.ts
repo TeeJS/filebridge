@@ -5,6 +5,13 @@ import { filenameKey, parseIssueDate, patternIssues, resolveFolder, sanitizeFile
 import { isHostname, isPublicAddress, pinHosts, resolverRules, urlProblem } from './net.js'
 import type { Rule, Task } from './protocol.js'
 import { loginIssues, ruleIssues, taskIssues } from './validate.js'
+import { novncDir } from './login.js'
+
+test('the packaged noVNC client is found', () => {
+  // noVNC exports only ./core/rfb.js; a lookup of its package.json once made every
+  // installation report interactive sign-in as unavailable.
+  assert.notEqual(novncDir(), null)
+})
 
 const fixture = new URL('http://127.0.0.1:4599')
 
