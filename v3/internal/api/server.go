@@ -55,6 +55,11 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		writeJSON(w, 200, map[string]string{"status": "ok", "version": model.Version})
 	})
 	public.HandleFunc("GET "+callbackPath, s.oauthCallback)
+	public.HandleFunc("GET /api/v1/login", s.loginState)
+	public.HandleFunc("POST /api/v1/login", s.login)
+	public.HandleFunc("POST /api/v1/logout", s.logout)
+	secured.HandleFunc("PUT /api/v1/login", s.setLogin)
+	secured.HandleFunc("DELETE /api/v1/login/sessions", s.logoutEverywhere)
 	secured.HandleFunc("GET /api/v1/events", s.events)
 	route := func(pattern string, fn handler) { secured.HandleFunc(pattern, s.endpoint(fn)) }
 	route("GET /api/v1/session", func(p auth.Principal, r *http.Request) (any, error) { return p.Session, nil })
@@ -371,7 +376,7 @@ func (s *Server) endpoint(fn handler) http.HandlerFunc {
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.limited(r.RemoteAddr) {
-			writeJSON(w, 429, map[string]any{"error": map[string]string{"code": "rate_limited", "message": "Too many invalid sign-ins. Wait one minute before retrying."}})
+			rateLimited(w)
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" {
@@ -380,15 +385,10 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if len(r.Header.Get("Authorization")) > 1024 {
-			s.failed(r.RemoteAddr)
-			writeError(w, auth.ErrUnauthorized)
-			return
-		}
-		p, err := s.Engine.Auth.Authenticate(r.Context(), r.Header.Get("Authorization"))
+		p, attempt, err := s.principal(w, r)
 		if err != nil {
-			if s.failed(r.RemoteAddr) {
-				writeJSON(w, 429, map[string]any{"error": map[string]string{"code": "rate_limited", "message": "Too many invalid sign-ins. Wait one minute before retrying."}})
+			if attempt && s.failed(r.RemoteAddr) {
+				rateLimited(w)
 				return
 			}
 			writeError(w, err)

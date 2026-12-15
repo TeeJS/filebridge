@@ -206,6 +206,7 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 .folder-list .sub { padding: 0.5rem; }
 .signin { min-height: 100%; display: grid; place-items: center; padding: 1.5rem; }
 .signin form, .signin-panel { width: 100%; max-width: 26rem; display: grid; gap: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.75rem; }
+.signin-panel form { max-width: none; padding: 0; border: none; background: none; }
 .signin-panel h1 { font-size: 1.6rem; }
 .signin-panel .notice, .signin-panel p { margin: 0; }
 .signin-panel button { justify-self: start; }

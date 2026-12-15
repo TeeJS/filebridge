@@ -83,8 +83,8 @@ before the image name.
    says a destination could not be set up, it gives the reason (often folder
    permissions for user 99, group 100).
 3. Open `http://<server>:17331` (or the HTTPS address once a proxy is set up) and sign
-   in with the admin token. The browser keeps the token in memory only; reloading the
-   page signs you out.
+   in with the admin token. FileBridge then offers to set a username and password: use
+   those from now on. A browser stays signed in for 30 days after you last used it.
 4. **Settings**: check the time zone, and that every destination shows as available. A
    destination that is not enrolled, not mounted, or whose marker does not match is
    shown as unavailable with the reason, and nothing is written to it.
@@ -333,6 +333,11 @@ After a restore:
 
 ## Replacing a secret
 
+**Your password.** Settings, **Your sign-in**, **Change username or password**. Every other
+browser has to sign in again. If you forgot it, choose "Use the admin token" on the
+sign-in page and set a new one. **Sign out everywhere** is there too; it does not stop
+downloads or agents.
+
 **Management token.** Stop the engine. Replace the single line in `admin.token` with a
 new random value of at least 32 characters, same owner and mode 0600. Start the engine.
 The old token stops working at once. Agent credentials are separate and keep working.
@@ -387,7 +392,7 @@ state directory and every backup must be treated as readable by whoever has it.
 | Web job: "transfer-unsupported" | The spool is not one file system with hard links | Fix the spool location; see `deploy/README.md` |
 | Drive file failed: "destination does not support safe no-replace publication ... a hard link was refused" | The destination's file system has neither a no-replace rename nor hard links (on Unraid user shares FileBridge uses hard links) | On Unraid, turn on Settings > Global Share Settings > Tunable (support Hard Links), then run the job again |
 | The page says the address is not allowed | The browser reached the engine by another name than `FILEBRIDGE_PUBLIC_URL` | Use the public address; the proxy must pass the Host header unchanged |
-| Signed out after reload | By design; the token is kept in memory only | Sign in again |
+| Signed out after reload | You signed in with the admin token, which the page does not keep | Set a username and password in Settings, Your sign-in |
 
 If a message says that files were preserved or left in place, that is literal: the
 engine stopped rather than guess. Look before you delete anything, and when in doubt,

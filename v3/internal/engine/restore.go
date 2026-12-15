@@ -198,7 +198,7 @@ func PrepareRestoredState(ctx context.Context, state *store.Store, expectedInsta
 				return err
 			}
 		}
-		for _, kind := range []string{"schedule_cursor", "oauth_state", "web_login", notificationKind, "notification_control"} {
+		for _, kind := range []string{"schedule_cursor", "oauth_state", "web_login", "owner_session", notificationKind, "notification_control"} {
 			rows, err := restoreRows(ctx, tx, kind)
 			if err != nil {
 				return err

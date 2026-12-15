@@ -6,7 +6,7 @@ Serve the UI at `/`, API at `/api/v1`, MCP at `/mcp`. JSON request/response, ISO
 
 ## Access
 
-Use `Authorization: Bearer <management-or-scoped-token>` for API requests except minimal public health and the browser-bound OAuth callback. Management token is provided through a deployment secret file, or generated into a mode-0600 file in the separate 3.0 data directory. It is never printed to logs. The UI keeps it in memory only; reloading requires sign-in again. No application authentication cookie, no token in URLs, no localStorage. Fetch uses `credentials: 'same-origin'` so an external Authelia proxy can receive its own cookie; the FileBridge application still authenticates the bearer, never that cookie. A 401 returns `ApiError` with code `unauthorized`; a 403 is `forbidden`. Check `GET /session` after token entry. Viewer/scoped tokens may read permitted resources; pilot UI writes are admin-only while scoped agents use REST/MCP. Origin checks apply to browser mutations; there is no cross-origin API grant by default. SSE uses authenticated fetch streaming, not a token query string.
+Use `Authorization: Bearer <management-or-scoped-token>` for API requests except minimal public health and the browser-bound OAuth callback. Management token is provided through a deployment secret file, or generated into a mode-0600 file in the separate 3.0 data directory. It is never printed to logs. A bearer token typed into the UI stays in memory only. The owner can also sign in with a username and password: `POST /login` sets `fb3_session`, an HttpOnly, SameSite=Strict cookie (Secure over HTTPS) that lasts 30 days and is renewed by use. It stands for the owner, is used only when no `Authorization` header is sent, and needs a same-origin `Origin` header for anything but GET. It is not a bearer token and is refused at `/mcp`. No token in URLs, no localStorage. Fetch uses `credentials: 'same-origin'`; cookies of a front proxy are ignored. A 401 returns `ApiError` with code `unauthorized`; a 403 is `forbidden`. Check `GET /session` after token entry. Viewer/scoped tokens may read permitted resources; pilot UI writes are admin-only while scoped agents use REST/MCP. Origin checks apply to browser mutations; there is no cross-origin API grant by default. SSE uses authenticated fetch streaming, not a token query string.
 
 Other failures use `ApiError`: `validation` (400, optional field-path map), `revision_conflict` (409), `not_found` (404), `stale_proposal` (409), `needs_login` (409), `unavailable` (503). Show the supplied message; never display raw stacks or guess a successful result after a lost response. Reuse request IDs on retries.
 
@@ -38,7 +38,12 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | Method/path | Input | Output |
 | --- | --- | --- |
 | GET /health | Public, no secrets | `{status:'ok',version:string}` |
-| GET /session | Bearer | `Session` |
+| GET /session | Bearer or sign-in cookie | `Session` |
+| GET /login | Public | `{configured,signedIn}`; which sign-in form to show |
+| POST /login | Public, same origin, `{username,password}` | `{ok:true}` and the cookie; 401 `wrong_login`, limited like invalid tokens |
+| POST /logout | Same origin | `{ok:true}`; ends this browser's sign-in |
+| PUT /login | Admin `{username,password}` | `{ok:true}` and a cookie; ends every earlier sign-in |
+| DELETE /login/sessions | Admin | `{ok:true}`; signs out every browser. Running work and agents are not affected |
 | GET /config | Bearer | `Config`; roots are read-only deployment settings |
 | PATCH /config | Admin `{timeZone?,schedulesPaused?,webhookUrl?}`; webhook is write-only | `Config` |
 | GET /jobs | Optional enabled/provider filters and paging | `Page<Job>` |
