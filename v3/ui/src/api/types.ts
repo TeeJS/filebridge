@@ -98,7 +98,7 @@ export interface Run {
   error?: string
   warnings: string[]
 }
-export interface RunDetail extends Run { outcomes: Page<FileOutcome> }
+export interface RunDetail extends Run { outcomes: Page<FileOutcome>; issues: Issue[] }
 export interface Session { role: 'admin' | 'viewer' | 'agent'; name: string; scopes: string[]; jobIds: string[]; instanceId: string }
 export interface Account {
   id: string

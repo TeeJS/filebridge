@@ -288,10 +288,17 @@ func (e *Engine) GetRun(ctx context.Context, p auth.Principal, id string, offset
 	if limit > 200 {
 		limit = 200
 	}
-	rows, err := e.State.Scan(ctx, store.Query{Kind: "outcome", JobID: id, Offset: offset, Limit: limit})
+	// Failed files come first, so that they are never buried under thousands of good ones.
+	rows, err := e.State.Scan(ctx, store.Query{Kind: "outcome", JobID: id, State: "failed", Offset: offset, Limit: limit})
 	if err != nil {
 		return model.RunDetail{}, err
 	}
+	rest, err := e.State.Scan(ctx, store.Query{Kind: "outcome", JobID: id, ExcludeStates: []string{"failed"}, Offset: max(0, offset-rows.Total), Limit: limit})
+	if err != nil {
+		return model.RunDetail{}, err
+	}
+	rows.Total += rest.Total
+	rows.Items = append(rows.Items, rest.Items[:min(len(rest.Items), limit-len(rows.Items))]...)
 	out := []model.FileOutcome{}
 	for _, r := range rows.Items {
 		value, err := store.Decode[model.FileOutcome](r)
@@ -304,7 +311,31 @@ func (e *Engine) GetRun(ctx context.Context, p auth.Principal, id string, offset
 	paging.Items = out
 	paging.Total = rows.Total
 	paging.Offset = offset
-	return model.RunDetail{Run: saved.View, Outcomes: paging}, nil
+	issues, err := e.planProblems(ctx, saved)
+	return model.RunDetail{Run: saved.View, Outcomes: paging, Issues: issues}, err
+}
+
+// planProblems returns what the preview of a run had to leave out because of an error.
+// These count as failures of the run, but no download was tried, so no outcome names them.
+func (e *Engine) planProblems(ctx context.Context, run runRecord) ([]model.Issue, error) {
+	out := []model.Issue{}
+	if run.PlanErrors == 0 {
+		return out, nil
+	}
+	row, err := e.State.Get(ctx, "proposal", run.View.ProposalID)
+	if errors.Is(err, store.ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	saved, err := store.Decode[proposalRecord](row)
+	if err != nil {
+		return out, err
+	}
+	// A plan lists its errors before the items it merely skipped.
+	issues := saved.View.Preview.Issues
+	return append(out, issues[:min(len(issues), run.PlanErrors)]...), nil
 }
 func (e *Engine) CancelRun(ctx context.Context, p auth.Principal, id string) (model.Run, error) {
 	var view model.Run

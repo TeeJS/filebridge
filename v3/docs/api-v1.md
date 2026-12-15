@@ -70,7 +70,7 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | POST /jobs/{id}/preview/cancel | Admin; 404 when none is running | `{ok:true}`; the preview or run request then fails with `cancelled` and downloads nothing |
 | POST /jobs/{id}/runs | `{expectedRevision:number,requestId:string,sourceUrl?,issueMonth?}` | `Run`; agent direct runs require autonomous job authority and run scope, and `jobs:propose` to change the link or month |
 | GET /runs | Optional jobId/state plus paging | `Page<Run>` newest first |
-| GET /runs/{id} | Paging for outcomes | `RunDetail` |
+| GET /runs/{id} | Paging for outcomes | `RunDetail`; failed files come first in `outcomes`, and `issues` lists items the preview had to leave out because of an error |
 | POST /runs/{id}/cancel | `{}` | `Run`; no per-file pause in pilot |
 | GET /inbox | | `Inbox`; for the owner, failures leave out dismissed ones and those before a later successful run of the same job, and `read` lists `proposal:<id>`/`run:<id>` entries already read |
 | POST /inbox/mark | Admin `{action:"read"\|"unread"\|"dismiss",items:[{kind:"proposal"\|"run",id}]}` | `{ok:true}`; dismissing a proposal rejects it, dismissing a run hides it from the Inbox only |

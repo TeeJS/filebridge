@@ -245,6 +245,8 @@ type Run struct {
 type RunDetail struct {
 	Run
 	Outcomes Page[FileOutcome] `json:"outcomes"`
+	// Issues are the items the preview had to leave out because of an error.
+	Issues []Issue `json:"issues"`
 }
 type Session struct {
 	Role       string   `json:"role"`
