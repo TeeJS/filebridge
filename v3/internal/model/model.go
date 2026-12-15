@@ -207,6 +207,7 @@ type PreviewActivity struct {
 	Phase      string    `json:"phase"`
 	Detail     string    `json:"detail,omitempty"`
 	Done       int       `json:"done"`
+	Waiting    bool      `json:"waiting"` // in line, not started yet
 	Cancelling bool      `json:"cancelling"`
 }
 type Progress struct {

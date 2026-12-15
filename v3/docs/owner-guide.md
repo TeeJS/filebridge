@@ -175,6 +175,10 @@ when the approved plan captured that exact prior version; a later edit is preser
 as a conflict. Web jobs preserve differing existing bytes and can accept verified
 identical files for safe retry. Read the preview's replacement count and file actions.
 
+Two previews run at once. Further ones, and the scans that Run starts with, show "Waiting
+for its turn" in the bar at the bottom and start by themselves in order. You can cancel a
+waiting one. Downloads run one at a time, also in order.
+
 A source folder can hold several files with one name. Exact copies are downloaded once;
 different files are all kept, the extra ones as "name (2).jpg". If your folder already has
 the name in other capitals, that spelling is used and no second folder is made.

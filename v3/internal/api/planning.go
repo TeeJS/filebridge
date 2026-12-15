@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
-	"github.com/TeeJS/filebridge/v3/internal/engine"
 )
 
 // lostOutcomeLife is how long the answer to a dropped request is kept for a repeat.
@@ -57,9 +56,8 @@ func (s *Server) planning(r *http.Request, p auth.Principal, requestID string, w
 	if err := s.lost.get(key); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), engine.PreviewLimit)
-	defer cancel()
-	value, err := work(ctx)
+	// The engine limits the time of the preview itself; waiting in line has no limit.
+	value, err := work(context.WithoutCancel(r.Context()))
 	if err != nil && r.Context().Err() != nil {
 		s.lost.put(key, err)
 	}

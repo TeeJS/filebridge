@@ -92,6 +92,7 @@ type Engine struct {
 	wg                       sync.WaitGroup
 	cancels                  map[string]context.CancelFunc
 	previewing               map[string]string
+	previewLine              []*previewTicket
 	activityMu               sync.Mutex
 	activity                 map[string]*previewActivity
 	roots                    map[string]*rootHandle
@@ -653,6 +654,11 @@ func (e *Engine) Root(id string) (*os.Root, *transfer.Writer, error) {
 func (e *Engine) beginPreview(jobID string, p auth.Principal) (func(), error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.claimPreview(jobID, p)
+}
+
+// claimPreview takes a place or says why there is none. The caller holds e.mu.
+func (e *Engine) claimPreview(jobID string, p auth.Principal) (func(), error) {
 	if _, exists := e.previewing[jobID]; exists {
 		return nil, previewBusy("A preview for this job is already running; retry with the same request ID after it finishes.")
 	}
@@ -671,11 +677,12 @@ func (e *Engine) beginPreview(jobID string, p auth.Principal) (func(), error) {
 			return nil, previewBusy("An agent preview is already running; retry shortly.")
 		}
 	}
-	if p.Role != "system" && nonSystem >= 2 {
+	// Whoever is waiting in line goes before a newcomer.
+	if p.Role != "system" && nonSystem+len(e.previewLine) >= previewPlaces {
 		return nil, previewBusy("Owner/agent preview capacity is busy; retry shortly.")
 	}
 	e.previewing[jobID] = p.Role
-	return func() { e.mu.Lock(); delete(e.previewing, jobID); e.mu.Unlock() }, nil
+	return func() { e.releasePreview(jobID) }, nil
 }
 func (e *Engine) DebugState() string {
 	return fmt.Sprintf("FileBridge %s instance %s", model.Version, e.InstanceID)
