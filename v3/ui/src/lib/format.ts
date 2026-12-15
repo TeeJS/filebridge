@@ -135,6 +135,7 @@ export function toDraft(job: Job): JobDraft {
     exclude: [...job.exclude],
   }
   if (job.issueMonth !== undefined) draft.issueMonth = job.issueMonth
+  if (job.exportGoogle) draft.exportGoogle = true
   if (job.includeGroups) draft.includeGroups = [...job.includeGroups]
   if (job.excludeGroups) draft.excludeGroups = [...job.excludeGroups]
   if (job.web) draft.web = { ...job.web }

@@ -94,7 +94,9 @@ type JobDraft struct {
 	Schedule            Schedule    `json:"schedule"`
 	Compare             Compare     `json:"compare"`
 	SubfolderFromSource bool        `json:"subfolderFromSource"`
-	Include             []string    `json:"include"`
+	// ExportGoogle saves Google documents as PDF or Excel files instead of skipping them.
+	ExportGoogle        bool        `json:"exportGoogle,omitempty"`
+	Include            []string    `json:"include"`
 	Exclude             []string    `json:"exclude"`
 	// IDs of saved pattern groups whose patterns apply on top of Include and Exclude.
 	IncludeGroups []string    `json:"includeGroups,omitempty"`
@@ -420,6 +422,9 @@ func (j *JobDraft) Defaults(zone string) {
 	}
 	if j.AllowedHosts == nil {
 		j.AllowedHosts = []string{}
+	}
+	if j.Provider != "drive" {
+		j.ExportGoogle = false
 	}
 	if j.Provider == "web" && j.Web == nil {
 		j.Web = &WebOptions{}

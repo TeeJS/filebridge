@@ -33,7 +33,8 @@ type File struct {
 	QuickXor    string `json:"quickXorHash,omitempty"` // OneDrive's checksum
 	Modified   string `json:"modifiedTime"`
 	ResourceKey string `json:"resourceKey"`
-	Trashed     bool   `json:"trashed"`
+	Export      string `json:"exportAs,omitempty"` // the type a Google document is saved as
+	Trashed    bool   `json:"trashed"`
 	Shortcut    struct {
 		TargetID          string `json:"targetId"`
 		TargetResourceKey string `json:"targetResourceKey"`
@@ -84,9 +85,9 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 const fields = "id,name,mimeType,size,md5Checksum,sha256Checksum,modifiedTime,resourceKey,trashed,shortcutDetails,capabilities(canDownload)"
 
 func (c *Client) get(ctx context.Context, id, key string, query url.Values) (*http.Response, error) {
-	return c.getResource(ctx, id, id, key, query)
+	return c.getResource(ctx, id, "", id, key, query)
 }
-func (c *Client) getResource(ctx context.Context, id, resourceID, key string, query url.Values) (*http.Response, error) {
+func (c *Client) getResource(ctx context.Context, id, action, resourceID, key string, query url.Values) (*http.Response, error) {
 	if id != "" && !idPattern.MatchString(id) {
 		return nil, errors.New("invalid Drive item ID")
 	}
@@ -99,7 +100,7 @@ func (c *Client) getResource(ctx context.Context, id, resourceID, key string, qu
 	}
 	target := strings.TrimRight(base, "/")
 	if id != "" {
-		target += "/" + url.PathEscape(id)
+		target += "/" + url.PathEscape(id) + action
 	}
 	target += "?" + query.Encode()
 	forceToken, didForce := false, false
@@ -157,6 +158,9 @@ func (c *Client) getResource(ctx context.Context, id, resourceID, key string, qu
 			for _, entry := range payload.Error.Errors {
 				if entry.Reason == "rateLimitExceeded" || entry.Reason == "userRateLimitExceeded" {
 					retry = true
+				}
+				if entry.Reason == "exportSizeLimitExceeded" {
+					return nil, &Error{Code: ExportTooLarge, Message: "Google does not export documents larger than 10 MB. Open this one in Google Drive and download it there.", Status: response.StatusCode}
 				}
 			}
 		}
@@ -233,7 +237,7 @@ func (c *Client) Children(ctx context.Context, id, key string) ([]File, error) {
 		if pageToken != "" {
 			q.Set("pageToken", pageToken)
 		}
-		r, err := c.getResource(ctx, "", id, key, q)
+		r, err := c.getResource(ctx, "", "", id, key, q)
 		if err != nil {
 			return nil, err
 		}
@@ -271,7 +275,11 @@ func (c *Client) Open(ctx context.Context, file File) (io.ReadCloser, error) {
 	if file.Capabilities != nil && !file.Capabilities.CanDownload {
 		return nil, &Error{Code: "forbidden", Message: "Google Drive does not permit downloading this item."}
 	}
-	r, err := c.get(ctx, file.ID, file.ResourceKey, url.Values{"alt": {"media"}, "supportsAllDrives": {"true"}})
+	action, query := "", url.Values{"alt": {"media"}, "supportsAllDrives": {"true"}}
+	if file.Export != "" {
+		action, query = "/export", url.Values{"mimeType": {file.Export}}
+	}
+	r, err := c.getResource(ctx, file.ID, action, file.ID, file.ResourceKey, query)
 	if err != nil {
 		return nil, err
 	}

@@ -148,8 +148,22 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				}
 				entry = target
 			}
+			if exportable(entry) && job.ExportGoogle {
+				// An exclude pattern may be written for the document's name or the file's.
+				if matches(exclude, name, rel) {
+					p.Filtered++
+					continue
+				}
+				entry = exported(entry)
+				name = pathguard.DriveName(entry.Name)
+				rel = path.Join(relative, name)
+			}
 			if strings.HasPrefix(entry.MIME, "application/vnd.google-apps.") && entry.MIME != FolderMIME {
-				p.Skips = append(p.Skips, Note{Path: rel, Code: "native", Message: "This exists online only, like a Google document or a OneNote notebook; there is no file to download."})
+				message := "This exists online only, so there is no file to download."
+				if exportable(entry) {
+					message = "This is a Google document. To get it as a PDF or Excel file, change \"Google documents\" in the job."
+				}
+				p.Skips = append(p.Skips, Note{Path: rel, Code: "native", Message: message})
 				continue
 			}
 			if matches(exclude, name, rel) || (entry.MIME != FolderMIME && len(include) > 0 && !matches(include, name, rel)) {
@@ -211,7 +225,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "cannot-download", Message: "Google Drive does not permit downloading this item."})
 				continue
 			}
-			if size == nil && entry.MD5 == "" && entry.SHA256 == "" && entry.QuickXor == "" {
+			if entry.Export == "" && size == nil && entry.MD5 == "" && entry.SHA256 == "" && entry.QuickXor == "" {
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "invalid-metadata", Message: "Drive supplied no size or checksum to verify this file."})
 				continue
 			}
@@ -405,7 +419,11 @@ func nameResolver(root *os.Root) func(string) (string, error) {
 }
 func diffReason(ctx context.Context, root *os.Root, target string, info os.FileInfo, remote File, compare model.Compare) (string, error) {
 	modified := remote.ModifiedAt()
-	if compare.Time && !modified.IsZero() {
+	if remote.Export != "" {
+		// The date is all there is to compare, whatever the job compares its files by.
+		compare = model.Compare{Time: true, NewerOnly: compare.NewerOnly}
+	}
+	if compare.Time&& !modified.IsZero() {
 		delta := modified.Sub(info.ModTime())
 		if compare.NewerOnly {
 			if delta > 2*time.Second {

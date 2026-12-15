@@ -27,6 +27,9 @@ watch(
 )
 
 const counts = computed(() => props.proposal.preview.counts)
+/** Online-only documents are left out on purpose, so they are not problems. */
+const skipped = computed(() => props.proposal.preview.issues.filter((issue) => issue.code === 'native'))
+const problems = computed(() => props.proposal.preview.issues.filter((issue) => issue.code !== 'native'))
 const blocked = computed(() => props.proposal.preview.issues.some((issue) => issue.blocking))
 const sourceChanged = computed(
   () => props.proposal.previousSourceUrl !== '' && props.proposal.previousSourceUrl !== props.proposal.sourceUrl,
@@ -149,17 +152,17 @@ async function reject(): Promise<void> {
     </div>
 
     <div
-      v-if="proposal.preview.issues.length > 0"
+      v-if="problems.length > 0"
       class="notice"
       :class="blocked ? 'bad' : 'warn'"
     >
-      <strong>{{ proposal.preview.issues.length }} {{ proposal.preview.issues.length === 1 ? 'problem' : 'problems' }} found</strong>
+      <strong>{{ problems.length }} {{ problems.length === 1 ? 'problem' : 'problems' }} found</strong>
       <p v-if="blocked">
         This preview cannot be approved until the problems marked “Must fix” are resolved at the source or destination. Then preview again.
       </p>
       <ul>
         <li
-          v-for="(issue, index) in proposal.preview.issues"
+          v-for="(issue, index) in problems"
           :key="index"
         >
           <strong v-if="issue.blocking">Must fix: </strong>
@@ -170,6 +173,20 @@ async function reject(): Promise<void> {
         </li>
       </ul>
     </div>
+    <details
+      v-if="skipped.length > 0"
+      class="notice"
+    >
+      <summary>{{ skipped.length }} online-only {{ skipped.length === 1 ? 'document' : 'documents' }} skipped</summary>
+      <ul>
+        <li
+          v-for="(issue, index) in skipped"
+          :key="index"
+        >
+          <span class="mono">{{ issue.path }}: </span>{{ issue.message }}
+        </li>
+      </ul>
+    </details>
 
     <div
       v-if="error"
