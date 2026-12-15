@@ -543,6 +543,7 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 		return e.finish(closing, id, "failed", "The job of this run could not be read.") != nil
 	}
 	source := e.folderSource(provider)
+	defer closeSource(source)
 	_, writer, _, err := e.rootWithBinding(run.DestinationRootID, &run.RootBinding)
 	if err != nil {
 		return e.finish(closing, id, "failed", safeMessage(err)) != nil

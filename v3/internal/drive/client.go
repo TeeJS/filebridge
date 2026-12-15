@@ -23,6 +23,9 @@ const ShortcutMIME = "application/vnd.google-apps.shortcut"
 // Google document has none.
 const OnlineOnlyMIME = "application/vnd.google-apps.online-only"
 
+// LinkMIME marks a link or junction on a file server, which is not followed.
+const LinkMIME = "application/vnd.google-apps.link"
+
 type File struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -31,7 +34,7 @@ type File struct {
 	MD5         string `json:"md5Checksum"`
 	SHA256      string `json:"sha256Checksum"`
 	QuickXor    string `json:"quickXorHash,omitempty"` // OneDrive's checksum
-	Modified   string `json:"modifiedTime"`
+	Modified    string `json:"modifiedTime"`
 	ResourceKey string `json:"resourceKey"`
 	Trashed     bool   `json:"trashed"`
 	Shortcut    struct {

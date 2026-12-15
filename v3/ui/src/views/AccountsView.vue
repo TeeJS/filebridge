@@ -6,6 +6,7 @@ import { api } from '../api/endpoints'
 import type { Account, WebLoginStatus } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OneDrivePanel from '../components/OneDrivePanel.vue'
+import ServerPanel from '../components/ServerPanel.vue'
 import { formatDateTime } from '../lib/format'
 import { googleFailure } from '../lib/googleResult'
 import type { Tone } from '../lib/format'
@@ -314,7 +315,7 @@ onMounted(() => {
     <div class="page-head">
       <div>
         <h1>Accounts</h1>
-        <p>Sign-ins FileBridge uses to reach your sources. Passwords are never typed into this page.</p>
+        <p>Sign-ins FileBridge uses to reach your sources. Only a file server's own sign-in is entered here; for everything else you sign in on the site itself.</p>
       </div>
     </div>
 
@@ -367,7 +368,7 @@ onMounted(() => {
     </div>
 
     <div
-      v-for="account in (accounts ?? []).filter((item) => item.provider !== 'onedrive')"
+      v-for="account in (accounts ?? []).filter((item) => item.provider !== 'onedrive' && item.provider !== 'unc')"
       :key="account.id"
       class="panel"
     >
@@ -517,6 +518,13 @@ onMounted(() => {
         </template>
       </dl>
     </div>
+
+    <ServerPanel
+      v-for="account in (accounts ?? []).filter((item) => item.provider === 'unc')"
+      :key="account.id"
+      :account="account"
+      @changed="load"
+    />
 
     <OneDrivePanel
       v-if="accounts && (canWrite || accounts.some((item) => item.provider === 'onedrive'))"

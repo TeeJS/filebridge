@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 
@@ -9,7 +10,9 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/netguard"
 	"github.com/TeeJS/filebridge/v3/internal/onedrive"
+	"github.com/TeeJS/filebridge/v3/internal/smbsource"
 	"github.com/TeeJS/filebridge/v3/internal/store"
+	"github.com/TeeJS/filebridge/v3/internal/uncpath"
 )
 
 // sourceAccount names the account record a job signs in with.
@@ -19,13 +22,23 @@ func sourceAccount(job model.JobDraft) string {
 		return job.Web.RuleID
 	case job.Provider == "onedrive":
 		return oneDriveID
+	case job.Provider == "unc":
+		source, _ := uncpath.Parse(job.SourceURL)
+		return serverAccountID(source.Server)
 	}
 	return "google"
 }
 
+// agentMayLink reports whether an agent may bring a new source for a job. A link opens
+// only what was shared; a network path could name anything the saved sign-in can read.
+func agentMayLink(provider string) bool { return provider == "drive" || provider == "onedrive" }
+
 // folderSource reads the folders of a provider. Planning and runs use it the same way
 // whichever it is.
 func (e *Engine) folderSource(provider string) drive.Source {
+	if e.Options.DriveSource == nil && provider == "unc" {
+		return &smbsource.Client{Login: e.serverLogin, Refused: e.serverRefused}
+	}
 	if e.Options.DriveSource != nil || provider != "onedrive" {
 		return e.driveSource()
 	}
@@ -33,8 +46,19 @@ func (e *Engine) folderSource(provider string) drive.Source {
 	return &onedrive.Client{HTTP: e.oneDriveHTTP(netguard.Policy{AnyPublicHost: true}), Token: e.oneDriveToken, ForceToken: e.forceOneDriveToken}
 }
 
+// closeSource ends the connection of a source that keeps one open.
+func closeSource(source drive.Source) {
+	if open, ok := source.(io.Closer); ok {
+		open.Close()
+	}
+}
+
 // folderStart says where in the source a job begins.
 func folderStart(job model.JobDraft) (id, key string, err error) {
+	if job.Provider == "unc" {
+		source, err := uncpath.Parse(job.SourceURL)
+		return source.String(), "", err
+	}
 	if job.Provider == "onedrive" {
 		id, err = onedrive.FolderID(job.SourceURL)
 		return id, "", err

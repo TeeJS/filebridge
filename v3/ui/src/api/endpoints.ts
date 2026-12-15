@@ -119,6 +119,9 @@ export const api = {
   saveOneDriveConfig: (body: { clientId: string; clientSecret: string; redirectUrl: string }): Promise<GoogleConfig> =>
     request('PUT', '/accounts/onedrive/config', body),
   connectOneDrive: (): Promise<{ url: string; expiresAt: string }> => request('POST', '/accounts/onedrive/connect', {}),
+  saveServerLogin: (server: string, body: { user: string; password: string; guest: boolean }): Promise<Account> =>
+    request('PUT', `/accounts/servers/${id(server)}`, body),
+  forgetServerLogin: (server: string): Promise<Ok> => request('DELETE', `/accounts/servers/${id(server)}`, {}),
   disconnectOneDrive: (): Promise<Ok> => request('DELETE', '/accounts/onedrive', {}),
   startWebLogin: (ruleId: string, signal?: AbortSignal): Promise<LoginSession> =>
     request('POST', `/accounts/web/${id(ruleId)}/login`, {}, signal),

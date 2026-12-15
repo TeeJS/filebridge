@@ -147,6 +147,10 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				}
 				entry = target
 			}
+			if entry.MIME == LinkMIME {
+				p.Skips = append(p.Skips, Note{Path: rel, Code: "link", Message: "This is a link or junction on the server. FileBridge does not follow it; use a job for the folder it leads to."})
+				continue
+			}
 			if strings.HasPrefix(entry.MIME, "application/vnd.google-apps.") && entry.MIME != FolderMIME {
 				p.Skips = append(p.Skips, Note{Path: rel, Code: "native", Message: "This exists online only, like a Google document or a OneNote notebook; there is no file to download."})
 				continue

@@ -18,6 +18,7 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/drive"
 	"github.com/TeeJS/filebridge/v3/internal/events"
 	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/smbsource"
 	"github.com/TeeJS/filebridge/v3/internal/store"
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
@@ -40,6 +41,7 @@ type Options struct {
 	SecretFiles                                                    []string
 	GoogleHTTP, OneDriveHTTP                                       *http.Client
 	DriveSource                                                    drive.Source
+	CheckServer                                                    func(context.Context, string, smbsource.Login) error
 	Worker                                                         *browserworker.Client
 	WorkerSpool                                                    string
 	WebMaxFileBytes                                                int64

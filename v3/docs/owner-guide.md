@@ -101,6 +101,13 @@ before the image name.
      account you already have is fine. Make a client secret, note its expiry date, and
      enter the client ID and the secret's Value in Accounts, then Connect. FileBridge only
      asks to read files. A job takes the address of the open folder or a Share link.
+   - Network folders: save the job first, with the folder as `\\server\share\folder`. The
+     server then appears in Accounts; enter its user name and password once, or choose
+     guest. One sign-in serves all jobs on that server, and an account that can only read
+     is enough. If the server's name isn't found, use its IP address in the job. Hidden
+     files are copied; Windows' own files (`Thumbs.db`, `desktop.ini`, system files) and
+     links are not. A share gives no checksums, so a file must have the same size and time
+     before and after it is read. Agents cannot change the folder.
    - Web sites: start a sign-in from Accounts. The page shows the worker's browser
      through a short-lived link. Enter credentials only in that browser, then press
      Finish. The authenticated browser profile is sensitive and stays with the worker;

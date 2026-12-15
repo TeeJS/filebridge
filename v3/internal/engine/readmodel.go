@@ -160,7 +160,7 @@ func (e *Engine) latestRun(ctx context.Context, job model.Job) (model.Job, error
 			if err != nil {
 				return job, err
 			}
-			job.NeedsLogin = account.View.State != "connected" || account.Token == nil
+			job.NeedsLogin = account.View.State != "connected" || (account.Token == nil && job.Provider != "unc")
 		}
 	}
 	if job.Provider == "web" && job.Web != nil {
