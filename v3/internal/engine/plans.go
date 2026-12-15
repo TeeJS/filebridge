@@ -65,6 +65,19 @@ func sameDraft(a, b model.JobDraft) bool {
 	return inputHash(a) == inputHash(b)
 }
 
+// withinAutonomy reports whether a previewed draft is covered by the owner's "may
+// proceed without approval" setting: the job as saved, or a Drive job with only a new
+// folder link or issue month. That is the monthly update an agent does on its own.
+func withinAutonomy(job, previewed model.JobDraft) bool {
+	if job.Authority != "autonomous" {
+		return false
+	}
+	if job.Provider == "drive" {
+		job.SourceURL, job.IssueMonth = previewed.SourceURL, previewed.IssueMonth
+	}
+	return sameDraft(job, previewed)
+}
+
 // effectiveProposal reports an undecided or approved proposal past its expiry as stale,
 // whether or not the stored row has been updated yet.
 func effectiveProposal(view model.Proposal, now time.Time) model.Proposal {

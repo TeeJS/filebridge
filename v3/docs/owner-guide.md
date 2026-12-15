@@ -112,16 +112,19 @@ before the image name.
 
 - **Approval required**: a scheduled or agent-requested run produces a preview in the
   Inbox and waits. Nothing is downloaded until the exact preview is approved and
-  applied. Job/rule/enrollment changes can make it stale. Owner/agent previews expire
-  after 30 minutes; internal scheduled proposals allow seven days for review. Once
-  applied, queued authorization is capped at 30 minutes.
-- **Autonomous**: a scheduled run of that job proceeds without you, within the job as it
-  was saved. A saved edit invalidates older snapshots; fresh previews use the current
-  saved policy. Any source/month/destination override still requires owner approval.
+  applied. Job/rule/enrollment changes can make it stale. Your own previews expire
+  after 30 minutes; scheduled and agent previews give you seven days. Once applied,
+  queued authorization is capped at 30 minutes.
+- **Autonomous** ("Scheduled and agent runs may proceed without approval"): scheduled
+  runs proceed without you. So does an agent that brings a new Google Drive link or issue
+  month for the job: FileBridge saves the link on the job and downloads the files. The
+  destination, filters and a web job's start page stay yours to change. A saved edit
+  invalidates older snapshots; fresh previews use the current saved policy.
 - **Agents** (MCP) act only through credentials you create in Settings, each limited to
   named jobs and scopes. An agent can propose a change to a job and ask for a run; it
-  cannot approve a proposal. Configured autonomous policy may permit applying an
-  unchanged preview without approval. It cannot read account secrets or use the
+  cannot approve a proposal. For hands-off monthly links, set the job to run without
+  approval and give the agent `jobs:read`, `jobs:propose`, `jobs:run` and `runs:read`
+  for that job. It then calls `run_job` with the new link and month. It cannot read account secrets or use the
   management token at MCP. Revocation is checked on new requests, before each file
   and again before destination publication.
 - **Pause all schedules** stops new scheduled planning/queueing. Already queued/running

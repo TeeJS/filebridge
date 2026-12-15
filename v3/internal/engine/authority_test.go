@@ -111,7 +111,7 @@ func TestCredentialRequiresExplicitJobScopeAndScopedConfigHasNoRoots(t *testing.
 	}
 }
 func TestOverrideItemMetadataWaitsForOwnerApproval(t *testing.T) {
-	e, owner, job, _ := setupRun(t, true)
+	e, owner, job, _ := setupRun(t, false)
 	ctx := context.Background()
 	agent, _ := testAgent(t, e, job.ID, "Agent")
 	source := "https://drive.google.com/drive/folders/another123?resourcekey=private-key"

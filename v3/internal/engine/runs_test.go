@@ -426,8 +426,8 @@ func TestEmptyServiceContractUsesArraysAndProviderEnums(t *testing.T) {
 	}
 }
 
-func TestAutonomousOverrideRequiresApprovalAndPlainRunPreservesRevision(t *testing.T) {
-	e, owner, job, _ := setupRun(t, true)
+func TestApprovalJobOverrideRequiresApprovalAndPlainRunPreservesRevision(t *testing.T) {
+	e, owner, job, _ := setupRun(t, false)
 	ctx := context.Background()
 	_, token, err := e.Auth.Create(ctx, "Agent", []string{"jobs:run", "jobs:propose", "proposals:read"}, []string{job.ID}, nil)
 	if err != nil {
@@ -440,7 +440,10 @@ func TestAutonomousOverrideRequiresApprovalAndPlainRunPreservesRevision(t *testi
 		t.Fatal(err)
 	}
 	if _, err = e.ApplyProposal(ctx, agent, proposal.ID); !errors.Is(err, auth.ErrForbidden) {
-		t.Fatalf("autonomous override bypassed approval: %v", err)
+		t.Fatalf("override bypassed approval: %v", err)
+	}
+	if left := time.Until(proposal.ExpiresAt); left < 6*24*time.Hour || left > 7*24*time.Hour {
+		t.Fatalf("the owner has %s to approve an agent's link update, want seven days", left)
 	}
 	decided, err := e.DecideProposal(ctx, owner, proposal.ID, true)
 	if err != nil || decided.DecidedBy != "Owner" || decided.DecidedAt == nil {

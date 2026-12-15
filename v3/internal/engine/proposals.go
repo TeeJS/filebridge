@@ -35,7 +35,8 @@ type proposalRecord struct {
 	PlanFiles, PlanErrors int
 	// PlanDropped is set once the plan was removed because it can no longer be applied.
 	PlanDropped bool
-	// Overrides is true when the previewed draft differs from the job it was made for.
+	// Overrides is true when the previewed draft differs from the job it was made for
+	// in a way the job's own policy does not already allow.
 	Overrides bool
 	// Who approved or rejected, and when.
 	DecidedBy, DeciderID string
@@ -174,10 +175,11 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	}
 	preview := model.Preview{ID: id, JobID: jobID, Revision: job.View.Revision, CreatedAt: now, Counts: counts, Actions: page(planned.Actions, 0, 50), Issues: planned.Issues()}
 	view := model.Proposal{ID: id, JobID: jobID, ExpectedRevision: job.View.Revision, Proposer: p.Name, CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), Status: "pending", SourceURL: draft.SourceURL, PreviousSourceURL: job.View.SourceURL, IssueMonth: draft.IssueMonth, ResolvedDestination: planned.Destination, RequestID: input.RequestID, Preview: preview}
-	if p.Role == "system" {
+	if p.Role == "system" || (p.Role != "admin" && job.View.Authority != "autonomous") {
+		// Nobody is at the screen when a schedule or an agent asks; give the owner a week.
 		view.ExpiresAt = now.Add(7 * 24 * time.Hour)
 	}
-	saved := proposalRecord{View: view, Job: draft, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate, Scheduled: p.Role == "system", PlanFiles: len(planned.Copies), PlanErrors: len(planned.Errors), Overrides: !sameDraft(draft, job.View.JobDraft)}
+	saved := proposalRecord{View: view, Job: draft, ActorID: p.CredentialID, InputHash: hash, RunDate: runDate, Scheduled: p.Role == "system", PlanFiles: len(planned.Copies), PlanErrors: len(planned.Errors), Overrides: !sameDraft(draft, job.View.JobDraft) && !withinAutonomy(job.View.JobDraft, draft)}
 	saved.RootBinding = binding
 	if web != nil {
 		saved.RuleID, saved.RuleHash = web.Rule.ID, web.RuleHash

@@ -38,6 +38,10 @@ const maxConsecutiveFailures = 3
 type RunRequest struct {
 	ExpectedRevision int64  `json:"expectedRevision"`
 	RequestID        string `json:"requestId"`
+	// SourceURL and IssueMonth replace the job's own when given, and are saved on the
+	// job when the run is queued.
+	SourceURL  *string `json:"sourceUrl,omitempty"`
+	IssueMonth *string `json:"issueMonth,omitempty"`
 }
 
 func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string) (model.Run, error) {
@@ -113,9 +117,7 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 		}
 		// proposalCurrent has just confirmed the job is at the revision this preview was made for.
 		unchanged := sameDraft(saved.Job, job.View.JobDraft)
-		// Autonomous permission covers the job exactly as configured. A preview that
-		// overrides the source, month or destination needs a person's approval.
-		autonomous := saved.View.Status == "pending" && job.View.Authority == "autonomous" && unchanged
+		autonomous := saved.View.Status == "pending" && withinAutonomy(job.View.JobDraft, saved.Job)
 		if saved.View.Status != "approved" && !autonomous {
 			return auth.ErrForbidden
 		}
@@ -142,7 +144,7 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 			}
 			return err
 		}
-		// The job's revision moves only when the approved draft actually changes it.
+		// The job's revision moves only when the previewed draft actually changes it.
 		if !unchanged {
 			job.View.JobDraft = saved.Job
 			job.View.Revision++
@@ -208,6 +210,11 @@ func (e *Engine) RunJob(ctx context.Context, p auth.Principal, id string, input 
 	if err := e.require(ctx, p, "jobs:run", id); err != nil {
 		return model.Run{}, err
 	}
+	if input.SourceURL != nil || input.IssueMonth != nil {
+		if err := e.require(ctx, p, "jobs:propose", id); err != nil {
+			return model.Run{}, err
+		}
+	}
 	if p.Role != "admin" {
 		r, err := e.State.Get(ctx, "job", id)
 		if err != nil {
@@ -221,7 +228,7 @@ func (e *Engine) RunJob(ctx context.Context, p auth.Principal, id string, input 
 			return model.Run{}, auth.ErrForbidden
 		}
 	}
-	proposal, err := e.preview(ctx, p, id, model.PreviewRequest{ExpectedRevision: input.ExpectedRevision, RequestID: input.RequestID}, "jobs:run")
+	proposal, err := e.preview(ctx, p, id, model.PreviewRequest{ExpectedRevision: input.ExpectedRevision, RequestID: input.RequestID, SourceURL: input.SourceURL, IssueMonth: input.IssueMonth}, "jobs:run")
 	if err != nil {
 		return model.Run{}, err
 	}
