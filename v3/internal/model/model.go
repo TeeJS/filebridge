@@ -294,6 +294,8 @@ type Inbox struct {
 	SignIns    []Account  `json:"signIns"`
 	Failures   []Run      `json:"failures"`
 	Recoveries []Recovery `json:"recoveries"`
+	// Read lists the "proposal:<id>" and "run:<id>" entries above that the owner has read.
+	Read []string `json:"read"`
 }
 
 func ID() string {

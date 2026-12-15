@@ -137,6 +137,12 @@ before the image name.
 | Run interrupted | The engine stopped or was restored while the run was active | Preview and run again. Published files are kept |
 | Recovery needs review | A file was being put in place when something stopped, and the engine could not prove the result is right, so it touched nothing | See "Recovery reviews" |
 
+The number beside Inbox counts what you have not read. Opening an entry reads it; you can
+also mark entries read or unread, one at a time or all at once. **Dismiss** takes a failed
+run out of the Inbox and leaves it in History; a failed run also goes away by itself once
+the same job succeeds. **Reject** removes a waiting preview. **Clear all…** does both for
+everything listed. Sign-ins and recovery reviews stay, and keep counting, until they are done.
+
 Downloaded bytes are verified before publication. Drive may replace an existing file
 when the approved plan captured that exact prior version; a later edit is preserved
 as a conflict. Web jobs preserve differing existing bytes and can accept verified

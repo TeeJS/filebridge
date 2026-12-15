@@ -37,10 +37,12 @@ export const data = reactive<DataState>({
 export const inboxCount = computed<number>(() => {
   const inbox = data.inbox
   if (!inbox) return 0
+  // Sign-ins and file reviews count until they are done; the rest until they are read.
+  const read = new Set(inbox.read ?? [])
   return (
-    inbox.proposals.filter((p) => p.status === 'pending').length +
+    inbox.proposals.filter((p) => p.status === 'pending' && !read.has(`proposal:${p.id}`)).length +
     inbox.signIns.length +
-    inbox.failures.length +
+    inbox.failures.filter((run) => !read.has(`run:${run.id}`)).length +
     (inbox.recoveries?.length ?? 0)
   )
 })

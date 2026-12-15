@@ -121,8 +121,29 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 			name := pathguard.DriveName(entry.Name)
 			rel := path.Join(relative, name)
 			if entry.MIME == ShortcutMIME {
-				p.Skips = append(p.Skips, Note{Path: rel, Code: "shortcut", Message: "Drive shortcuts are not followed."})
-				continue
+				if matches(exclude, name, rel) {
+					p.Filtered++
+					continue
+				}
+				report(folders, files, rel)
+				target, err := followShortcut(ctx, source, entry)
+				if err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					var driveErr *Error
+					if errors.As(err, &driveErr) && driveErr.Code == "needs_login" {
+						return err
+					}
+					note := Note{Path: rel, Code: "shortcut", Message: "The shortcut could not be followed: " + err.Error()}
+					if driveErr != nil && driveErr.Code == "unavailable" {
+						p.Errors = append(p.Errors, note) // may well work next time
+					} else {
+						p.Skips = append(p.Skips, note)
+					}
+					continue
+				}
+				entry = target
 			}
 			if strings.HasPrefix(entry.MIME, "application/vnd.google-apps.") && entry.MIME != FolderMIME {
 				p.Skips = append(p.Skips, Note{Path: rel, Code: "native", Message: "Google-native document export is not enabled."})
@@ -235,6 +256,28 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 	}
 	err = walk(item, "", map[string]bool{}, 0)
 	return p, err
+}
+
+// followShortcut returns what a shortcut inside the source folder points at, under the
+// shortcut's own name. A folder that leads back to itself is caught by the walk.
+func followShortcut(ctx context.Context, source Source, shortcut File) (File, error) {
+	item := shortcut
+	for hop := 0; item.MIME == ShortcutMIME; hop++ {
+		if hop >= 3 {
+			return File{}, errors.New("it leads through more than three other shortcuts")
+		}
+		key := item.Shortcut.TargetResourceKey
+		target, err := source.Metadata(ctx, item.Shortcut.TargetID, key)
+		if err != nil {
+			return File{}, err
+		}
+		if target.ResourceKey == "" {
+			target.ResourceKey = key
+		}
+		item = target
+	}
+	item.Name = shortcut.Name
+	return item, nil
 }
 func checkExistingName(root *os.Root, target string) error {
 	return nameChecker(root)(target)

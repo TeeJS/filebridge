@@ -413,7 +413,8 @@
         "folders": {
           "root": [ { "id": "s1", "name": "Linked", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "tdir" } ],
           "tdir": [ { "id": "f9", "name": "inner.txt", "content": "IN" } ]
-        }
+        },
+        "meta": { "tdir": { "id": "tdir", "name": "Target folder", "folder": true } }
       },
       "dest": [],
       "expected": {
@@ -421,6 +422,40 @@
         "unchanged": 0, "filtered": 0,
         "skips": [ { "path": "Linked", "kind": "shortcut" } ],
         "errors": []
+      },
+      "expectedV3": {
+        "copies": [ { "rel": "Linked/inner.txt", "driveId": "f9", "reason": "new file" } ],
+        "unchanged": 0, "filtered": 0, "skips": [], "errors": []
+      }
+    },
+    {
+      "id": "D23",
+      "name": "3.0 follows shortcuts: a file under the shortcut's name, a loop, a missing target, an excluded one",
+      "job": { "exclude": ["Unwanted*"] },
+      "drive": {
+        "folders": {
+          "root": [
+            { "id": "f1", "name": "a.txt", "content": "AAA" },
+            { "id": "s1", "name": "MagnaGuard.zip", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "s2" },
+            { "id": "s3", "name": "Back", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "root" },
+            { "id": "s4", "name": "Gone", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "missing" },
+            { "id": "s5", "name": "Unwanted link", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "f7" }
+          ]
+        },
+        "meta": {
+          "s2": { "id": "s2", "name": "Second shortcut", "mimeType": "application/vnd.google-apps.shortcut", "shortcutTarget": "f7" },
+          "f7": { "id": "f7", "name": "original name.zip", "content": "ZIP" }
+        }
+      },
+      "dest": [],
+      "expected": {
+        "copies": [
+          { "rel": "MagnaGuard.zip", "driveId": "f7", "reason": "new file" },
+          { "rel": "a.txt", "driveId": "f1", "reason": "new file" }
+        ],
+        "unchanged": 0, "filtered": 1,
+        "skips": [ { "path": "Gone", "kind": "shortcut" } ],
+        "errors": [ { "path": "Back", "kind": "loop" } ]
       }
     },
     {

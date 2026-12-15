@@ -61,7 +61,9 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | GET /runs | Optional jobId/state plus paging | `Page<Run>` newest first |
 | GET /runs/{id} | Paging for outcomes | `RunDetail` |
 | POST /runs/{id}/cancel | `{}` | `Run`; no per-file pause in pilot |
-| GET /inbox | | `Inbox` |
+| GET /inbox | | `Inbox`; for the owner, failures leave out dismissed ones and those before a later successful run of the same job, and `read` lists `proposal:<id>`/`run:<id>` entries already read |
+| POST /inbox/mark | Admin `{action:"read"\|"unread"\|"dismiss",items:[{kind:"proposal"\|"run",id}]}` | `{ok:true}`; dismissing a proposal rejects it, dismissing a run hides it from the Inbox only |
+| POST /inbox/clear | Admin `{proposalIds,failuresThrough?}` naming what was shown | `{ok:true}`; rejects those proposals and hides failures that ended by then; runs stay in history |
 | POST /recoveries/{id}/reviewed | Admin `{expectedVersion,confirmReviewed:true}` | `{id,reviewedAt,reviewedBy}`; database-only acknowledgement, no filesystem action or root unlatch |
 | GET /accounts | | `Account[]` |
 | PUT /accounts/google/config | Admin `{clientId,clientSecret,redirectUrl}` | `GoogleConfig`; secret never returned |

@@ -98,7 +98,7 @@ This is applied on every platform in 2.0.1, including Linux. Keep that in 3.0: t
 In this order, for the children of one folder:
 1. Drop repeats of the same file **id** silently (Drive lists a multi-parent item once per relationship).
 2. Sort by lower-cased sanitized name. For equal names: an item whose raw name needs no substitution comes first; then a folder before a file; then by id.
-3. Shortcut item: with follow off (pilot default) record a skip (`shortcut`) and continue. Follow on is L.
+3. Shortcut item: with follow off (pilot default) record a skip (`shortcut`) and continue. Follow on is L. **3.0 now always follows** (at most 3 further shortcuts, under the shortcut's own name; a missing target is a `shortcut` skip, a folder leading back to itself a `loop` error).
 4. Google-native item (`application/vnd.google-apps.*` other than folder) with export off: record a skip (`native`). It takes no part in name collisions.
 5. Excluded folder (exclude pattern matches name or relative path): count as filtered, do not descend.
 6. Name collision: key = lower-cased on-disk name. The first item (after the sort in 2) wins. Each later one is a skip (`collision`), not an error.
