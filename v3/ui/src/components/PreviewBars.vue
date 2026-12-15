@@ -5,6 +5,7 @@ import { errorMessage } from '../api/client'
 import type { PreviewActivity } from '../api/types'
 import { cancelPreview, data } from '../stores/data'
 import { canWrite } from '../stores/session'
+import PathText from './PathText.vue'
 
 const now = ref(Date.now())
 const error = ref<{ jobId: string; message: string } | null>(null)
@@ -19,10 +20,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
 })
-
-function what(preview: PreviewActivity): string {
-  return preview.detail ? `${preview.phase} · ${preview.detail}` : preview.phase
-}
 
 function elapsed(preview: PreviewActivity): string {
   const seconds = Math.max(0, Math.floor((now.value - Date.parse(preview.startedAt)) / 1000))
@@ -51,14 +48,15 @@ async function cancel(preview: PreviewActivity): Promise<void> {
     aria-live="off"
   >
     <strong class="name">{{ preview.jobName }}</strong>
-    <span
-      class="what"
-      style="flex: 1 1 22rem"
-      :title="what(preview)"
-    >{{ preview.scheduled ? 'Scheduled · ' : '' }}{{ what(preview) }}</span>
+    <span class="what">
+      <span class="phase">{{ preview.scheduled ? 'Scheduled · ' : '' }}{{ preview.phase }}</span>
+      <PathText
+        v-if="preview.detail"
+        :path="preview.detail"
+      />
+    </span>
     <div
       class="meter unknown"
-      style="flex: 0 1 12rem"
       role="progressbar"
       aria-label="Preview progress"
     >

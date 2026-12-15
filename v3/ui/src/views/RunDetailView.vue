@@ -5,6 +5,7 @@ import { errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { FileOutcome, RunDetail } from '../api/types'
 import PagerBar from '../components/PagerBar.vue'
+import PathText from '../components/PathText.vue'
 import { formatBytes, formatDateTime, isActive, runStateText, runStateTone } from '../lib/format'
 import type { Tone } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
@@ -189,8 +190,8 @@ onBeforeUnmount(() => {
               v-for="outcome in run.outcomes.items"
               :key="outcome.relativePath"
             >
-              <td class="wrap mono">
-                {{ outcome.relativePath }}
+              <td class="path-cell mono">
+                <PathText :path="outcome.relativePath" />
               </td>
               <td :class="'tone-' + outcomeTone(outcome)">
                 {{ outcomeText(outcome) }}

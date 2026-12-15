@@ -9,6 +9,7 @@ import { formatBytes, formatCount, formatDateTime } from '../lib/format'
 import { scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
 import PagerBar from './PagerBar.vue'
+import PathText from './PathText.vue'
 
 const props = defineProps<{ proposal: Proposal }>()
 const emit = defineEmits<{ updated: [proposal: Proposal] }>()
@@ -218,8 +219,8 @@ async function reject(): Promise<void> {
             v-for="item in actions.items"
             :key="item.relativePath"
           >
-            <td class="wrap mono">
-              {{ item.relativePath }}
+            <td class="path-cell mono">
+              <PathText :path="item.relativePath" />
             </td>
             <td :class="item.overwrites ? 'tone-warn' : item.action === 'download' ? 'tone-info' : 'tone-muted'">
               {{ actionText(item) }}
