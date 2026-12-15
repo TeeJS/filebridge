@@ -450,6 +450,36 @@
       "dest": [],
       "expected": {
         "copies": [
+          {
+            "rel": "a.txt",
+            "driveId": "f1",
+            "reason": "new file"
+          }
+        ],
+        "unchanged": 0,
+        "filtered": 0,
+        "skips": [
+          {
+            "path": "Back",
+            "kind": "shortcut"
+          },
+          {
+            "path": "Gone",
+            "kind": "shortcut"
+          },
+          {
+            "path": "MagnaGuard.zip",
+            "kind": "shortcut"
+          },
+          {
+            "path": "Unwanted link",
+            "kind": "shortcut"
+          }
+        ],
+        "errors": []
+      },
+      "expectedV3": {
+        "copies": [
           { "rel": "MagnaGuard.zip", "driveId": "f7", "reason": "new file" },
           { "rel": "a.txt", "driveId": "f1", "reason": "new file" }
         ],
