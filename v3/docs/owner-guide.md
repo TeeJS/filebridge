@@ -110,6 +110,11 @@ before the image name.
    one. A path pasted from Windows is converted; a network
    path (`\\server\share\...`) is refused, because the folder starts inside the storage
    location. For a web job, leave "Most items per run" empty to fetch every new item.
+   On a site that releases its items in drops, set "Drops per run" too: without it, every
+   preview and run opens the page of every drop. With it, only the newest few that still
+   have something new are opened, and older ones follow in later runs. "Seconds between
+   pages and downloads" slows FileBridge down further. Check that the site's terms allow
+   automated downloads; these settings make them gentler, not permitted.
    Under "Which files", **Groups** picks saved sets of patterns from Settings; editing a
    group there changes every job that uses it, and never restarts a web job's history.
 7. **Preview** the job. The preview starts as soon as you open it. Drive lists exact file actions and destinations. Web previews

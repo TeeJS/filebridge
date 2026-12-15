@@ -231,6 +231,54 @@ test('seen items are skipped, itemIds restrict the run, and maxItems 0 fetches n
   assert.equal(end(none).ok, true)
 })
 
+test('a limit on drops opens only the newest unfinished ones', async () => {
+  await signIn()
+  const listing = { itemSelector: 'a.item', collectionSelector: 'a.drop', collectionNameSelector: 'h1', maxScrolls: 0 }
+  const look = async (overrides: Partial<Task>): Promise<{ events: WorkerEvent[]; opened: string[] }> => {
+    site.hits.length = 0
+    const events = await run(task({ kind: 'preview', startUrl: `${site.origin}/drops`, rule: { ...rule(), listing, pathPattern: '{collection}/{item}' }, ...overrides }))
+    assert.equal(end(events).ok, true, JSON.stringify(events))
+    return { events, opened: site.hits.filter((hit) => hit.startsWith('/drops/')) }
+  }
+  const items = (events: WorkerEvent[], type: WorkerEvent['type'] = 'item'): (string | undefined)[] => ofType(events, type).map((event) => event.itemId)
+  const [alpha, beta, big] = ['/projects/alpha', '/projects/beta', '/projects/big']
+
+  const first = await look({ maxCollections: 1 })
+  assert.deepEqual(first.opened, ['/drops/drop-3'])
+  assert.deepEqual(items(first.events), [beta])
+  assert.equal(ofType(first.events, 'item')[0]?.collectionId, '/drops/drop-3')
+  assert.equal(ofType(first.events, 'item')[0]?.relativeFolder, 'Theme of drop-3/Beta')
+  assert.deepEqual(ofType(first.events, 'collection').map((event) => event.done), [false])
+
+  // The newest is finished now. That is found out once, and the next one is opened too.
+  const second = await look({ maxCollections: 1, seenItemIds: [beta] })
+  assert.deepEqual(second.opened, ['/drops/drop-3', '/drops/drop-2'])
+  assert.deepEqual(items(second.events), [alpha, big])
+  assert.deepEqual(ofType(second.events, 'collection').map((event) => event.done), [true, false])
+
+  // A finished older drop is left alone; the newest is looked at again.
+  const third = await look({ maxCollections: 1, seenItemIds: [alpha, beta, big], doneCollectionIds: ['/drops/drop-3', '/drops/drop-2'] })
+  assert.deepEqual(third.opened, ['/drops/drop-3', '/drops/drop-1'])
+
+  const all = await look({ seenItemIds: [beta] })
+  assert.equal(all.opened.length, 3, 'without a limit every drop is opened')
+  assert.equal(ofType(all.events, 'collection').length, 0)
+
+  const crawl = await look({ kind: 'crawl', itemIds: [alpha], collectionIds: ['/drops/drop-2'] })
+  assert.deepEqual(crawl.opened, ['/drops/drop-2'])
+  assert.deepEqual(items(crawl.events, 'item-start'), [alpha])
+})
+
+test('the pauses between pages and between files are kept', async () => {
+  await signIn()
+  const started = Date.now()
+  // Alpha has two files, so one pause falls between them.
+  const events = await run(task({ itemIds: ['/projects/alpha'], limits: { downloadStartMs: 4000, itemMaxMs: 20_000, maxFileBytes: 100_000, itemDelayMs: 0, fileDelayMs: 1500 } }))
+  assert.equal(end(events).ok, true, JSON.stringify(events))
+  assert.equal(ofType(events, 'file-staged').length, 2)
+  assert.ok(Date.now() - started >= 1500, 'the second file did not wait')
+})
+
 test('an empty listing is an error, not a successful empty run', async () => {
   const events = await run(task({ startUrl: `${site.origin}/empty` }))
   assert.equal(ofType(events, 'fatal')[0]?.errorKind, 'no-items')

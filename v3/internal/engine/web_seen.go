@@ -191,6 +191,9 @@ func (e *Engine) ForgetWebSeen(ctx context.Context, p auth.Principal, jobID stri
 				return err
 			}
 		}
+		if err = reopenCollections(ctx, tx, scope); err != nil {
+			return err
+		}
 		stale, err := staleWebPreviews(ctx, tx, jobID)
 		if err != nil {
 			return err

@@ -225,7 +225,15 @@ func (s *streamState) accept(event *Event) error {
 		}
 	}
 
+	if event.CollectionID != "" && !plainIdentity(event.CollectionID) {
+		return outOfContract("a malformed collection identity")
+	}
+
 	switch event.Type {
+	case EventCollection:
+		if s.task.Kind != KindPreview || s.task.MaxCollections <= 0 || event.CollectionID == "" {
+			return outOfContract("a collection that was not asked for")
+		}
 	case EventPhase:
 		if event.Phase == "" {
 			return outOfContract("a phase event with no phase")
@@ -273,8 +281,12 @@ func (s *streamState) accept(event *Event) error {
 	return nil
 }
 
+func plainIdentity(id string) bool {
+	return len(id) <= maxItemIDBytes && strings.HasPrefix(id, "/") && isCleanText(id) && !strings.ContainsAny(id, " ?#\\")
+}
+
 func (s *streamState) checkItemID(id string) error {
-	if len(id) > maxItemIDBytes || !strings.HasPrefix(id, "/") || !isCleanText(id) || strings.ContainsAny(id, " ?#\\") {
+	if !plainIdentity(id) {
 		return outOfContract("a malformed item identity")
 	}
 	if s.only != nil {
