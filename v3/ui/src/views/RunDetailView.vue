@@ -133,6 +133,23 @@ onBeforeUnmount(() => {
         {{ run.error }}
       </div>
       <div
+        v-if="run.issues.length > 0"
+        class="notice bad"
+      >
+        <strong>Not downloaded, because of a problem found before the run started</strong>
+        <ul>
+          <li
+            v-for="(issue, index) in run.issues"
+            :key="index"
+          >
+            <span
+              v-if="issue.path"
+              class="mono"
+            >{{ issue.path }}: </span>{{ issue.message }}
+          </li>
+        </ul>
+      </div>
+      <div
         v-if="run.state === 'cancelled'"
         class="notice"
       >
