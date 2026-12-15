@@ -270,9 +270,9 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	}
 	dirMode := w.DirMode
 	if dirMode == 0 {
-		dirMode = 0755
+		dirMode = FolderMode
 	}
-	if err := w.Root.MkdirAll(path.Dir(spec.RelativePath), dirMode.Perm()); err != nil {
+	if err := MakeFolders(w.Root, path.Dir(spec.RelativePath), dirMode.Perm()); err != nil {
 		return out, err
 	}
 	var token [16]byte
@@ -345,7 +345,7 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	// after publication preserves this metadata along with the verified bytes.
 	fileMode := w.FileMode
 	if fileMode == 0 {
-		fileMode = 0644
+		fileMode = FileMode
 	}
 	stage, err := w.Root.OpenFile(i.stage(), os.O_RDWR, 0)
 	if err != nil {

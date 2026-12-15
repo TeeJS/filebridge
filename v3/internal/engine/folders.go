@@ -13,6 +13,7 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
 	"github.com/TeeJS/filebridge/v3/internal/store"
+	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
 
 // maxFolders bounds one listing; a folder with more says so instead of stalling the page.
@@ -113,7 +114,10 @@ func (e *Engine) CreateFolder(ctx context.Context, p auth.Principal, rootID, par
 		return model.FolderCreated{}, validation(map[string]string{"name": "A folder or file here has the same name in different capitals. Use that one, or choose another name."})
 	}
 	// The same mode a download uses for the folders it makes.
-	err = root.Mkdir(target, 0755)
+	err = root.Mkdir(target, transfer.FolderMode)
+	if err == nil {
+		_ = root.Chmod(target, transfer.FolderMode) // the umask may have cut it down
+	}
 	if errors.Is(err, os.ErrExist) {
 		return model.FolderCreated{}, validation(map[string]string{"name": "This name already exists here."})
 	}
