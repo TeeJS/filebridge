@@ -122,9 +122,15 @@ type requestReader interface {
 func (m *Manager) fromHash(ctx context.Context, hash string) (Principal, error) {
 	return m.lookup(ctx, m.State, hash)
 }
+func (m *Manager) ownerFromHash(hash string) (Principal, bool) {
+	if subtle.ConstantTimeCompare([]byte(hash), []byte(m.adminHash)) != 1 {
+		return Principal{}, false
+	}
+	return Principal{Session: model.Session{Role: "admin", Name: "Owner", Scopes: []string{"*"}, JobIDs: []string{}, InstanceID: m.InstanceID}, CredentialID: "management", TokenHash: hash}, true
+}
 func (m *Manager) lookup(ctx context.Context, reader requestReader, hash string) (Principal, error) {
-	if subtle.ConstantTimeCompare([]byte(hash), []byte(m.adminHash)) == 1 {
-		return Principal{Session: model.Session{Role: "admin", Name: "Owner", Scopes: []string{"*"}, JobIDs: []string{}, InstanceID: m.InstanceID}, CredentialID: "management", TokenHash: hash}, nil
+	if owner, ok := m.ownerFromHash(hash); ok {
+		return owner, nil
 	}
 	r, err := reader.ByRequest(ctx, "credential", hash)
 	if err != nil {

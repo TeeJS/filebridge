@@ -5,7 +5,7 @@ import { ApiFailure, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import { startEvents } from '../api/events'
 import type { Config, Inbox, Job, PreviewActivity, Run } from '../api/types'
-import { signOut } from './session'
+import { sessionEnded } from './session'
 
 interface DataState {
   jobs: Job[]
@@ -166,7 +166,7 @@ export function startData(): void {
       data.connected = false
     },
     onChange: () => scheduleRefresh(),
-    onUnauthorized: () => signOut('The sign-in ended. Enter the access token again.'),
+    onUnauthorized: sessionEnded,
   })
   // Progress numbers move faster than change events need to; poll only while a run is active.
   pollTimer = setInterval(() => {

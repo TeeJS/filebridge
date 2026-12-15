@@ -5,6 +5,7 @@ import { api } from '../api/endpoints'
 import type { AgentCredential, CredentialDraft, SiteRule } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import FilterGroupsPanel from '../components/FilterGroupsPanel.vue'
+import SignInPanel from '../components/SignInPanel.vue'
 import { formatDate, formatDateTime } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
 import { canWrite, session } from '../stores/session'
@@ -540,6 +541,8 @@ onMounted(() => {
           </div>
         </form>
       </section>
+
+      <SignInPanel v-if="canWrite" />
 
       <section
         v-if="canWrite"

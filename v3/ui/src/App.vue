@@ -5,8 +5,10 @@ import PreviewBars from './components/PreviewBars.vue'
 import RunBar from './components/RunBar.vue'
 import { googleResult } from './lib/googleResult'
 import { data, inboxCount, startData, stopData } from './stores/data'
-import { session, signOut } from './stores/session'
+import { errorMessage } from './api/client'
+import { restore, session, signOut } from './stores/session'
 import GoogleResultView from './views/GoogleResultView.vue'
+import SetLoginView from './views/SetLoginView.vue'
 import SignInView from './views/SignInView.vue'
 
 // A Google sign-in returns to a new tab that has no access token. Tell the person what
@@ -21,6 +23,15 @@ watch(
     else if (previous === 'signed_in') stopData()
   },
 )
+void restore()
+
+async function leave(): Promise<void> {
+  try {
+    await signOut()
+  } catch (err) {
+    data.error = `You are still signed in: ${errorMessage(err)}`
+  }
+}
 </script>
 
 <template>
@@ -29,7 +40,15 @@ watch(
     :result="googleCallback"
     @dismiss="googleCallback = null"
   />
+  <div
+    v-else-if="session.status === 'starting'"
+    class="empty"
+    role="status"
+  >
+    Loading…
+  </div>
   <SignInView v-else-if="session.status !== 'signed_in'" />
+  <SetLoginView v-else-if="session.offerLogin" />
   <div
     v-else
     class="shell"
@@ -153,7 +172,7 @@ watch(
         <button
           type="button"
           class="link"
-          @click="signOut()"
+          @click="leave"
         >
           Sign out
         </button>
