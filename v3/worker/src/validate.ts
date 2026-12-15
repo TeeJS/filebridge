@@ -94,6 +94,16 @@ export function ruleIssues(definition: unknown, fixture: URL | null): Issue[] {
     optionalSelector(listing.collectionSelector, 'listing.collectionSelector', issues)
     optionalSelector(listing.collectionItemSelector, 'listing.collectionItemSelector', issues)
     optionalSelector(listing.collectionNameSelector, 'listing.collectionNameSelector', issues)
+    const numbers = listing.collectionNumbers
+    if (numbers !== undefined) {
+      const fits = (v: unknown): boolean =>
+        isObj(v) && text(v.prefix, 200) && v.prefix.startsWith('/') && typeof v.label === 'string' && /^[A-Z]{0,3}$/.test(v.label)
+      if (!Array.isArray(numbers) || numbers.length === 0 || numbers.length > 20 || !numbers.every(fits)) {
+        issues.push({ path: 'listing.collectionNumbers', message: 'List 1 to 20 entries with a "prefix" that starts with / and a "label" of up to three capital letters (may be empty).' })
+      }
+    } else if (typeof definition.pathPattern === 'string' && definition.pathPattern.includes('{number}')) {
+      issues.push({ path: 'pathPattern', message: '{number} needs listing.collectionNumbers.' })
+    }
     const scrolls = listing.maxScrolls
     if (scrolls !== undefined && (typeof scrolls !== 'number' || !Number.isInteger(scrolls) || scrolls < 0 || scrolls > 200)) {
       issues.push({ path: 'listing.maxScrolls', message: 'Use a whole number from 0 to 200.' })
@@ -163,6 +173,10 @@ export function taskIssues(task: unknown, fixture: URL | null): Issue[] {
     if (list !== undefined && (!Array.isArray(list) || !list.every((v) => typeof v === 'string' && v.startsWith('/')))) {
       issues.push({ path: key, message: `${key} is a list of collection paths.` })
     }
+  }
+  const owned = task.ownedCollections
+  if (owned !== undefined && (!Array.isArray(owned) || !owned.every((v) => typeof v === 'string' && /^[A-Z]{0,3}\d{1,9}$/.test(v)))) {
+    issues.push({ path: 'ownedCollections', message: 'ownedCollections is a list of collection numbers.' })
   }
   if (typeof task.runDate !== 'string' || !DATE.test(task.runDate)) issues.push({ path: 'runDate', message: 'Use YYYY-MM-DD.' })
   if (task.issueDate !== undefined && (typeof task.issueDate !== 'string' || !DATE.test(task.issueDate))) {

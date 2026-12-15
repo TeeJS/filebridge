@@ -5,7 +5,7 @@ import { DownloadHub, WorkerError, downloadFromLocalNetwork, downloadHost, insta
 import { POLL_MS, SpoolFull, budgetFor } from './budget.js'
 import type { Lease, SpoolBudget } from './budget.js'
 import type { Config } from './config.js'
-import { filenameKey, parseIssueDate, resolveFolder, sanitizeFilename } from './names.js'
+import { collectionNumber, filenameKey, parseIssueDate, resolveFolder, sanitizeFilename } from './names.js'
 import { localTarget, urlProblem } from './net.js'
 import type { Locator, Rule, Task, WorkerEvent } from './protocol.js'
 import { ProfileLocks, Spool, inspectFile } from './spool.js'
@@ -166,9 +166,9 @@ async function collectionName(page: Page, rule: Rule, linkText: string): Promise
  * still hold something new are opened, in the order the site lists them, which is
  * newest first. Collections known to be finished are left alone, except the newest one:
  * the site may still be adding to it. A crawl names the collections its items are in and
- * opens no others.
+ * opens no others. Returns null when the owner already has every collection listed.
  */
-async function discover(page: Page, task: Task, fixture: URL | null, signal: AbortSignal, emit: TaskDeps['emit']): Promise<Found[]> {
+async function discover(page: Page, task: Task, fixture: URL | null, signal: AbortSignal, emit: TaskDeps['emit']): Promise<Found[] | null> {
   const base = new URL(task.startUrl)
   const listing = task.rule.listing
   const maxScrolls = listing.maxScrolls ?? 20
@@ -196,10 +196,20 @@ async function discover(page: Page, task: Task, fixture: URL | null, signal: Abo
     const seen = new Set(task.seenItemIds)
     const cap = wanted ? undefined : task.maxCollections
     const idOf = (link: Link): string => identity(link.href, base)?.itemId ?? ''
-    const links = await collectLinks(page, listing.collectionSelector, maxScrolls, signal, (soFar) => {
+    const owned = new Set(task.ownedCollections ?? [])
+    const numbers = listing.collectionNumbers
+    const ignored = (id: string): boolean => {
+      if (!numbers) return false
+      const number = collectionNumber(numbers, id)
+      return number === '' || owned.has(number)
+    }
+    const all = await collectLinks(page, listing.collectionSelector, maxScrolls, signal, (soFar) => {
       if (wanted) return [...wanted].every((id) => soFar.some((link) => idOf(link) === id))
-      return cap !== undefined && soFar.filter((link) => !finished.has(idOf(link))).length >= cap + EXTRA_COLLECTIONS
+      return cap !== undefined && soFar.filter((link) => !finished.has(idOf(link)) && !ignored(idOf(link))).length >= cap + EXTRA_COLLECTIONS
     })
+    const links = all.filter((link) => !ignored(idOf(link)))
+    // Every drop on the page is one the owner has: nothing to do, and no fault.
+    if (all.length > 0 && links.length === 0 && owned.size > 0) return null
     let opened = 0
     let unfinished = 0
     for (const [position, collection] of links.entries()) {
@@ -282,6 +292,7 @@ function folderFor(task: Task, item: Found, name: string, issueDate: string | nu
   return resolveFolder(task.rule.pathPattern, {
     site: task.rule.name,
     collection: item.collection,
+    number: collectionNumber(task.rule.listing.collectionNumbers, item.collectionId ?? ''),
     item: name,
     date: issueDate ?? task.issueDate ?? task.runDate,
   })
@@ -540,8 +551,8 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
 
     emit({ type: 'phase', taskId: id, phase: 'listing' })
     const found = await discover(page, task, config.fixtureOrigin, signal, emit)
-    if (found.length === 0) throw new WorkerError('no-items', 'The site listed no items. The page layout may have changed.')
-    const chosen = select(found, task, emit)
+    if (found?.length === 0) throw new WorkerError('no-items', 'The site listed no items. The page layout may have changed.')
+    const chosen = select(found ?? [], task, emit)
 
     let failures = 0
     for (const [position, item] of chosen.entries()) {

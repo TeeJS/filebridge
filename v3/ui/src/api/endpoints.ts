@@ -29,6 +29,7 @@ import type {
   RunDetail,
   RunState,
   Session,
+  OwnedDrops,
   SeenPage,
   SiteRule,
   WebLoginStatus,
@@ -67,6 +68,9 @@ export const api = {
   job: (jobId: string): Promise<Job> => request('GET', `/jobs/${id(jobId)}`),
   seenItems: (jobId: string, params: Paging = {}): Promise<SeenPage> =>
     request('GET', `/jobs/${id(jobId)}/seen${query({ ...params })}`),
+  ownedDrops: (jobId: string): Promise<OwnedDrops> => request('GET', `/jobs/${id(jobId)}/owned`),
+  saveOwnedDrops: (jobId: string, body: { expectedRevision: number; scope: string; numbers: string[] }): Promise<{ owned: number; stalePreviews: number }> =>
+    request('PUT', `/jobs/${id(jobId)}/owned`, body),
   forgetSeen: (jobId: string, body: ForgetSeenInput): Promise<ForgetSeenResult> =>
     request('POST', `/jobs/${id(jobId)}/seen/forget`, body),
   importSeen: (jobId: string, body: ImportSeenInput): Promise<ImportSeenResult> =>

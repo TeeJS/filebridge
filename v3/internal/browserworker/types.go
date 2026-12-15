@@ -27,11 +27,19 @@ type RuleAuth struct {
 }
 
 type RuleListing struct {
-	ItemSelector           string `json:"itemSelector"`
-	CollectionSelector     string `json:"collectionSelector,omitempty"`
-	CollectionItemSelector string `json:"collectionItemSelector,omitempty"`
-	CollectionNameSelector string `json:"collectionNameSelector,omitempty"`
-	MaxScrolls             *int   `json:"maxScrolls,omitempty"`
+	ItemSelector           string             `json:"itemSelector"`
+	CollectionSelector     string             `json:"collectionSelector,omitempty"`
+	CollectionItemSelector string             `json:"collectionItemSelector,omitempty"`
+	CollectionNameSelector string             `json:"collectionNameSelector,omitempty"`
+	CollectionNumbers      []CollectionNumber `json:"collectionNumbers,omitempty"`
+	MaxScrolls             *int               `json:"maxScrolls,omitempty"`
+}
+
+// CollectionNumber says how to read {number} from a collection's path: the digits after
+// Prefix, with Label in front. "/drops/extra-drop-" and "E" make E11.
+type CollectionNumber struct {
+	Prefix string `json:"prefix"`
+	Label  string `json:"label"`
 }
 
 type RuleItem struct {
@@ -91,6 +99,8 @@ type Task struct {
 	// still hold something new a preview may open. DoneCollectionIDs are finished.
 	MaxCollections    int      `json:"maxCollections,omitempty"`
 	DoneCollectionIDs []string `json:"doneCollectionIds,omitempty"`
+	// OwnedCollections are numbers of collections that are never opened.
+	OwnedCollections []string `json:"ownedCollections,omitempty"`
 	// CollectionIDs are the only collections a crawl opens, when given.
 	CollectionIDs []string `json:"collectionIds,omitempty"`
 	RunDate       string   `json:"runDate"`

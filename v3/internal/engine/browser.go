@@ -46,7 +46,8 @@ type webPlan struct {
 type webSeen struct {
 	ItemID, IssuePeriod, RuleHash string
 	RunID                         string
-	Files                         []model.FileOutcome
+	CollectionID                  string `json:",omitempty"`
+	Files                       []model.FileOutcome
 	CompletedAt                   time.Time
 }
 
@@ -282,6 +283,11 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	if draft.Web.MaxCollections != nil && rule.Definition.Listing.CollectionSelector != "" {
 		task.MaxCollections = *draft.Web.MaxCollections
 		if task.DoneCollectionIDs, err = e.doneCollections(ctx, plan.Scope); err != nil {
+			return common, nil, err
+		}
+	}
+	if len(rule.Definition.Listing.CollectionNumbers) > 0 {
+		if task.OwnedCollections, _, err = ownedCollections(ctx, e.State, plan.Scope); err != nil {
 			return common, nil, err
 		}
 	}

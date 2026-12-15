@@ -270,6 +270,27 @@ test('a limit on drops opens only the newest unfinished ones', async () => {
   assert.deepEqual(items(crawl.events, 'item-start'), [alpha])
 })
 
+test('drops the owner has are never opened, and the number names the folder', async () => {
+  await signIn()
+  const listing = { itemSelector: 'main a.item', collectionSelector: 'a.drop', collectionNameSelector: 'h1', collectionNumbers: [{ prefix: '/drops/drop-', label: '' }], maxScrolls: 0 }
+  const numbered = { ...rule(), listing, pathPattern: '#{number} - {collection}/{item}' }
+  const look = async (ownedCollections: string[]): Promise<{ events: WorkerEvent[]; opened: string[] }> => {
+    site.hits.length = 0
+    const events = await run(task({ kind: 'preview', startUrl: `${site.origin}/drops`, rule: numbered, maxCollections: 1, ownedCollections }))
+    assert.equal(end(events).ok, true, JSON.stringify(events))
+    return { events, opened: site.hits.filter((hit) => hit.startsWith('/drops/')) }
+  }
+  const second = await look(['3'])
+  assert.deepEqual(second.opened, ['/drops/drop-2'], 'the newest is skipped too when the owner has it')
+  assert.equal(ofType(second.events, 'item')[0]?.relativeFolder, '#2 - Theme of drop-2/Alpha Ring Set')
+  const none = await look(['1', '2', '3'])
+  assert.deepEqual(none.opened, [])
+  assert.equal(ofType(none.events, 'item').length, 0)
+
+  const missing = await call('POST', '/v1/rules/validate', { definition: { ...numbered, listing: { ...listing, collectionNumbers: undefined } } })
+  assert.match(await missing.text(), /collectionNumbers/)
+})
+
 test('the pauses between pages and between files are kept', async () => {
   await signIn()
   const started = Date.now()
