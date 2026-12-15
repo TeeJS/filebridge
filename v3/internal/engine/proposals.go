@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"regexp"
 	"time"
@@ -63,16 +62,15 @@ func (e *Engine) Preview(ctx context.Context, p auth.Principal, jobID string, in
 
 // planPreview reads the source and works out what a run would do.
 func (e *Engine) planPreview(ctx context.Context, p auth.Principal, jobID, scope string, draft model.JobDraft, root *os.Root, runDate time.Time) (drive.Plan, *webPlan, error) {
-	if draft.Provider == "drive" {
-		folderID, err := model.DriveFolderID(draft.SourceURL)
+	if draft.Provider != "web" {
+		folderID, key, err := folderStart(draft)
 		if err != nil {
 			return drive.Plan{}, nil, err
 		}
 		if draft, err = withFilterGroups(ctx, e.State, draft); err != nil {
 			return drive.Plan{}, nil, err
 		}
-		sourceURL, _ := url.Parse(draft.SourceURL)
-		planned, err := drive.PlanDrive(e.driveProgress(ctx, jobID), e.driveSource(), root, draft, folderID, sourceURL.Query().Get("resourcekey"), runDate)
+		planned, err := drive.PlanDrive(e.driveProgress(ctx, jobID), e.folderSource(draft.Provider), root, draft, folderID, key, runDate)
 		return planned, nil, err
 	}
 	if err := e.claimWebPreview(ctx, p, jobID, scope); err != nil {

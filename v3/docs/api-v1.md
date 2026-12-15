@@ -76,6 +76,9 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | POST /inbox/mark | Admin `{action:"read"\|"unread"\|"dismiss",items:[{kind:"proposal"\|"run",id}]}` | `{ok:true}`; dismissing a proposal rejects it, dismissing a run hides it from the Inbox only |
 | POST /inbox/clear | Admin `{proposalIds,failuresThrough?}` naming what was shown | `{ok:true}`; rejects those proposals and hides failures that ended by then; runs stay in history |
 | POST /recoveries/{id}/reviewed | Admin `{expectedVersion,confirmReviewed:true}` | `{id,reviewedAt,reviewedBy}`; database-only acknowledgement, no filesystem action or root unlatch |
+| PUT /accounts/onedrive/config | Admin `{clientId,clientSecret,redirectUrl}`; like Google's, callback `/api/v1/oauth/onedrive/callback` | the saved settings without the secret |
+| POST /accounts/onedrive/connect | Admin | `{url,expiresAt}` for a personal Microsoft account |
+| DELETE /accounts/onedrive | Admin | `{ok:true}`; forgets the sign-in here. Microsoft has no way for an app to withdraw a personal account's permission |
 | GET /accounts | | `Account[]` |
 | PUT /accounts/google/config | Admin `{clientId,clientSecret,redirectUrl}` | `GoogleConfig`; secret never returned |
 | POST /accounts/google/connect | Admin `{}` | `{url:string,expiresAt:string}` for a new tab |

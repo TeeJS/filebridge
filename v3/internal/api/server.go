@@ -54,7 +54,8 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	public.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"status": "ok", "version": model.Version})
 	})
-	public.HandleFunc("GET "+callbackPath, s.oauthCallback)
+	public.HandleFunc("GET "+callbackPath, s.oauthCallback(callbackPath, "google", "googleError", e.CompleteGoogle))
+	public.HandleFunc("GET "+engine.OneDriveCallback, s.oauthCallback(engine.OneDriveCallback, "onedrive", "oneDriveError", e.CompleteOneDrive))
 	public.HandleFunc("GET /api/v1/login", s.loginState)
 	public.HandleFunc("POST /api/v1/login", s.login)
 	public.HandleFunc("POST /api/v1/logout", s.logout)
@@ -241,6 +242,26 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	})
 	route("DELETE /api/v1/accounts/google", func(p auth.Principal, r *http.Request) (any, error) {
 		return ok{true}, e.DisconnectGoogle(r.Context(), p)
+	})
+	route("PUT /api/v1/accounts/onedrive/config", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.GoogleConfigInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveOneDriveConfig(r.Context(), p, input)
+	})
+	secured.HandleFunc("POST /api/v1/accounts/onedrive/connect", func(w http.ResponseWriter, r *http.Request) {
+		p := r.Context().Value(principalKey{}).(auth.Principal)
+		value, err := e.ConnectOneDrive(r.Context(), p)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: value.BrowserBinding, Path: engine.OneDriveCallback, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 600})
+		writeJSON(w, 200, value)
+	})
+	route("DELETE /api/v1/accounts/onedrive", func(p auth.Principal, r *http.Request) (any, error) {
+		return ok{true}, e.DisconnectOneDrive(r.Context(), p)
 	})
 	route("GET /api/v1/filters", func(p auth.Principal, r *http.Request) (any, error) { return e.FilterGroups(r.Context(), p) })
 	saveFilter := func(p auth.Principal, r *http.Request) (any, error) {
@@ -451,32 +472,40 @@ func (s *Server) failed(remote string) bool {
 	s.failures[host] = entry
 	return entry.Count > 20
 }
-func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("error") != "" {
-		http.Redirect(w, r, "/accounts?googleError=cancelled", http.StatusSeeOther)
-		return
-	}
-	cookie, err := r.Cookie(oauthCookie)
-	if err != nil {
-		http.Redirect(w, r, "/accounts?googleError=browser_mismatch", http.StatusSeeOther)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Path: callbackPath, Value: "", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-	if err = s.Engine.CompleteGoogle(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"), cookie.Value); err != nil {
-		code := "failed"
-		var service *engine.Error
-		if errors.As(err, &service) {
-			if service.Code == "needs_login" {
-				code = "access_missing"
-			}
-			if service.Code == "oauth_account_changed" {
-				code = "account_changed"
-			}
+
+// oauthCallback finishes a sign-in at Google or Microsoft and returns to Accounts with
+// only a fixed word about the outcome.
+func (s *Server) oauthCallback(path, account, failure string, complete func(ctx context.Context, state, code, binding string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		failed := func(code string) {
+			http.Redirect(w, r, "/accounts?"+failure+"="+code, http.StatusSeeOther)
 		}
-		http.Redirect(w, r, "/accounts?googleError="+code, http.StatusSeeOther)
-		return
+		if r.URL.Query().Get("error") != "" {
+			failed("cancelled")
+			return
+		}
+		cookie, err := r.Cookie(oauthCookie)
+		if err != nil {
+			failed("browser_mismatch")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: oauthCookie, Path: path, Value: "", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		if err = complete(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"), cookie.Value); err != nil {
+			code := "failed"
+			var service *engine.Error
+			if errors.As(err, &service) {
+				if service.Code == "needs_login" {
+					code = "access_missing"
+				}
+				if service.Code == "oauth_account_changed" {
+					code = "account_changed"
+				}
+			}
+			failed(code)
+			return
+		}
+		http.Redirect(w, r, "/accounts?connected="+account, http.StatusSeeOther)
 	}
-	http.Redirect(w, r, "/accounts?connected=google", http.StatusSeeOther)
 }
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	p := r.Context().Value(principalKey{}).(auth.Principal)

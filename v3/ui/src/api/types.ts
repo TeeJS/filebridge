@@ -2,7 +2,7 @@
 // tests; frontend components must not invent endpoint fields or state names.
 export interface ApiError { error: { code: string; message: string; fields?: Record<string, string> } }
 export interface Page<T> { items: T[]; total: number; offset: number; limit: number }
-export type Provider = 'drive' | 'web'
+export type Provider = 'drive' | 'onedrive' | 'web'
 export type Authority = 'approval' | 'autonomous'
 export type RunState = 'queued' | 'running' | 'interrupted' | 'succeeded' | 'failed' | 'cancelled' | 'needs_login'
 export type ProposalState = 'pending' | 'approved' | 'applied' | 'rejected' | 'stale'
@@ -124,6 +124,7 @@ export interface Config {
   workerAvailable: boolean
   webhookConfigured: boolean
   google: GoogleConfig
+  oneDrive: GoogleConfig
   scopes: string[]
 }
 export interface RecoveryIssue { id: string; version: number; runId: string; rootId: string; relativePath: string; message: string; updatedAt: string; artifactPaths: string[] }

@@ -72,7 +72,7 @@ func (e *Engine) previewStep(jobID string, update func(*model.PreviewActivity)) 
 
 // driveProgress reports a Drive scan as it walks folders.
 func (e *Engine) driveProgress(ctx context.Context, jobID string) context.Context {
-	e.previewStep(jobID, func(view *model.PreviewActivity) { view.Phase = "Opening the Drive folder" })
+	e.previewStep(jobID, func(view *model.PreviewActivity) { view.Phase = "Opening the folder" })
 	return drive.WithProgress(ctx, func(folders, files int, folder string) {
 		if folder == "" {
 			folder = "top folder"

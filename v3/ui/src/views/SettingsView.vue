@@ -95,7 +95,7 @@ function newRuleIdProblem(id: string): string {
   if (!RULE_ID.test(id)) {
     return 'Use 2 to 40 characters: lower-case letters, digits and hyphens, starting with a letter or digit.'
   }
-  if (id === 'google') return '“google” is reserved for the Google Drive account.'
+  if (id === 'google' || id === 'onedrive') return `“${id}” is reserved for that account.`
   if (rules.value.some((rule) => rule.id === id)) return 'A rule with this ID already exists. Edit that rule instead.'
   return ''
 }
@@ -648,8 +648,8 @@ onMounted(() => {
               v-if="draft.scopes.includes('jobs:propose')"
               class="hint"
             >
-              With jobs:propose, this token can bring a new Google Drive link for a job. FileBridge
-              reads that folder with your Google account. With jobs:run as well, a job set to run
+              With jobs:propose, this token can bring a new Google Drive or OneDrive link for a job. FileBridge
+              reads that folder with your connected account. With jobs:run as well, a job set to run
               without approval takes the new link and downloads on its own; any other job waits for
               your approval for up to seven days.
             </span>

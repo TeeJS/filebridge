@@ -108,7 +108,7 @@ export function isActive(run: Run): boolean {
 }
 
 export function providerText(job: Pick<Job, 'provider'>): string {
-  return job.provider === 'drive' ? 'Google Drive' : 'Web'
+  return { drive: 'Google Drive', onedrive: 'OneDrive', web: 'Web' }[job.provider]
 }
 
 export function destinationText(job: Pick<JobDraft, 'destinationRootId' | 'relativeDestination'>, config: Config | null): string {

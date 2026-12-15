@@ -199,12 +199,20 @@ func (e *Engine) ConnectGoogle(ctx context.Context, p auth.Principal) (ConnectRe
 		return ConnectResult{}, err
 	}
 	state := oauthState{Principal: p, Verifier: oauth2.GenerateVerifier(), BindingHash: auth.Hash(binding), ExpiresAt: time.Now().UTC().Add(10 * time.Minute), ClientID: v.ClientID, RedirectURL: v.RedirectURL}
-	r, err := store.Encode("oauth_state", auth.Hash(raw), state)
-	if err != nil {
+	if err = e.saveOAuthState(ctx, raw, state); err != nil {
 		return ConnectResult{}, err
 	}
+	return ConnectResult{URL: googleOAuth(v).AuthCodeURL(raw, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.S256ChallengeOption(state.Verifier)), ExpiresAt: state.ExpiresAt, BrowserBinding: binding}, nil
+}
+
+// saveOAuthState keeps one open sign-in request and drops those that have ended.
+func (e *Engine) saveOAuthState(ctx context.Context, raw string, state oauthState) error {
+	r, err := store.Encode("oauth_state", auth.Hash(raw), state)
+	if err != nil {
+		return err
+	}
 	r.State = "pending"
-	if err = e.State.Update(ctx, func(tx *store.Tx) error {
+	return e.State.Update(ctx, func(tx *store.Tx) error {
 		rows, err := tx.Scan(ctx, store.Query{Kind: "oauth_state", Limit: 100000})
 		if err != nil {
 			return err
@@ -228,10 +236,7 @@ func (e *Engine) ConnectGoogle(ctx context.Context, p auth.Principal) (ConnectRe
 		}
 		_, err = tx.Put(ctx, r, 0)
 		return err
-	}); err != nil {
-		return ConnectResult{}, err
-	}
-	return ConnectResult{URL: googleOAuth(v).AuthCodeURL(raw, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.S256ChallengeOption(state.Verifier)), ExpiresAt: state.ExpiresAt, BrowserBinding: binding}, nil
+	})
 }
 func (e *Engine) CompleteGoogle(ctx context.Context, rawState, code, binding string) error {
 	if rawState == "" || len(rawState) > 200 || code == "" || len(code) > 8192 || binding == "" || len(binding) > 200 {

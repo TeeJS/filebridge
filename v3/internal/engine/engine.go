@@ -38,7 +38,7 @@ type Options struct {
 	ManagementToken, DataDirectory, TimeZone, WorkerURL, PublicURL string
 	Roots                                                          []model.Root
 	SecretFiles                                                    []string
-	GoogleHTTP                                                     *http.Client
+	GoogleHTTP, OneDriveHTTP                                       *http.Client
 	DriveSource                                                    drive.Source
 	Worker                                                         *browserworker.Client
 	WorkerSpool                                                    string
@@ -332,15 +332,19 @@ func (e *Engine) Config(ctx context.Context, p auth.Principal) (model.Config, er
 	if err != nil {
 		return model.Config{}, err
 	}
+	oneDrive, err := e.oneDriveConfig(ctx)
+	if err != nil {
+		return model.Config{}, err
+	}
 	roots := e.rootViews()
 	scopes := auth.GrantableScopes
 	if p.Role != "admin" {
-		google = model.GoogleConfig{}
+		google, oneDrive = model.GoogleConfig{}, model.GoogleConfig{}
 		scopes = []string{}
 		roots = []model.Root{}
 	}
 	health, healthErr := e.workerHealth(ctx)
-	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: healthErr == nil && health.BrowserAvailable, WebhookConfigured: saved.WebhookURL != "", Google: google, Scopes: scopes}, nil
+	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: healthErr == nil && health.BrowserAvailable, WebhookConfigured: saved.WebhookURL != "", Google: google, OneDrive: oneDrive, Scopes: scopes}, nil
 }
 
 type ConfigPatch struct {

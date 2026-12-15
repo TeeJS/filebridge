@@ -116,6 +116,10 @@ export const api = {
     request('PUT', '/accounts/google/config', body),
   connectGoogle: (): Promise<{ url: string; expiresAt: string }> => request('POST', '/accounts/google/connect', {}),
   disconnectGoogle: (): Promise<Ok> => request('DELETE', '/accounts/google', {}),
+  saveOneDriveConfig: (body: { clientId: string; clientSecret: string; redirectUrl: string }): Promise<GoogleConfig> =>
+    request('PUT', '/accounts/onedrive/config', body),
+  connectOneDrive: (): Promise<{ url: string; expiresAt: string }> => request('POST', '/accounts/onedrive/connect', {}),
+  disconnectOneDrive: (): Promise<Ok> => request('DELETE', '/accounts/onedrive', {}),
   startWebLogin: (ruleId: string, signal?: AbortSignal): Promise<LoginSession> =>
     request('POST', `/accounts/web/${id(ruleId)}/login`, {}, signal),
   /** Reads a sign-in in progress; it does not finish it. */

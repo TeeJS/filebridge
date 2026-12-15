@@ -16,6 +16,9 @@ type idleBody struct {
 	closeErr        error
 }
 
+// WatchIdle ends a download that stops delivering for longer than timeout.
+func WatchIdle(body io.ReadCloser, timeout time.Duration) io.ReadCloser { return watchIdle(body, timeout) }
+
 func watchIdle(body io.ReadCloser, timeout time.Duration) *idleBody {
 	value := &idleBody{body: body, timeout: timeout}
 	value.mu.Lock()
