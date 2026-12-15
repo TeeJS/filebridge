@@ -182,7 +182,7 @@ onMounted(async () => {
     </div>
     <form
       v-else
-      class="form"
+      class="form wide"
       @submit.prevent="save"
     >
       <div

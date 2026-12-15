@@ -63,7 +63,8 @@ code, .mono { font-family: Consolas, "SF Mono", Menlo, monospace; font-size: 0.9
 
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .content { flex: 1; overflow: auto; padding: 1.75rem 1.25rem 1.5rem; }
-.page { max-width: 80rem; }
+/* Wide enough to fill a 1920x1080 window beside the rail. */
+.page { max-width: 110rem; }
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; flex-wrap: wrap; }
 .page-head p { color: var(--muted); margin: 0.2rem 0 0; }
 
@@ -102,6 +103,14 @@ th { text-align: left; color: var(--muted); font-weight: 600; padding: 0.75rem 1
 td { padding: 0.8rem 1rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
 tr:last-child td { border-bottom: none; }
 td.wrap { overflow-wrap: anywhere; }
+/* A path keeps one line and gives up its folders first; see PathText. */
+.path { display: flex; min-width: 0; white-space: nowrap; }
+.path-dir { flex: 0 1000 auto; min-width: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--muted); }
+.path-file { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+td.path-cell { width: 55%; max-width: 14rem; }
+table.jobs td.path-cell { width: 40%; }
+table.jobs .name { width: max-content; max-width: 20rem; }
+table.jobs .actions { flex-wrap: nowrap; }
 td.num, th.num { text-align: right; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 .sub { color: var(--muted); font-size: 0.9rem; }
@@ -132,7 +141,8 @@ details.menu > div button:hover:not(:disabled), details.menu > div a:hover { bac
 
 /* Forms */
 .form { display: grid; gap: 1rem; max-width: 46rem; }
-.field { display: grid; gap: 0.3rem; }
+/* start: a short field beside one with a long hint keeps its own height. */
+.field { display: grid; gap: 0.3rem; align-content: start; }
 .field > label, .field > .label { font-weight: 600; }
 .field .hint { color: var(--muted); font-size: 0.9rem; }
 .field .error { color: var(--red); font-size: 0.9rem; }
@@ -147,6 +157,12 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
 .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1rem; }
 fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem; margin: 0; display: grid; gap: 1rem; }
 legend { padding: 0 0.4rem; font-weight: 700; }
+/* A long form in two columns, read down the left and then the right. */
+@media (min-width: 1400px) {
+  .form.wide { display: block; columns: 2; column-gap: 1.5rem; max-width: 100rem; }
+  .form.wide > * { break-inside: avoid; margin-bottom: 1rem; }
+  .form.wide > .notice, .form.wide > .actions { column-span: all; }
+}
 
 /* Stats */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
@@ -162,9 +178,11 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
   display: flex; align-items: center; gap: 1.25rem; margin: 0 0.75rem 0.75rem; padding: 0.8rem 1.1rem;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
 }
-.runbar .name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.runbar .what { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 22rem; }
+.runbar .name { flex: 0 1 auto; min-width: 0; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runbar .what { display: flex; gap: 0.5rem; min-width: 0; white-space: nowrap; flex: 1 1 22rem; }
+.runbar .phase { flex: none; color: var(--muted); }
 .runbar .amount { color: var(--muted); white-space: nowrap; }
+.runbar .meter { flex: 0 1 16rem; }
 .meter { flex: 1; min-width: 4rem; height: 0.6rem; background: var(--surface2); border-radius: 999px; overflow: hidden; }
 .meter > i { display: block; height: 100%; background: var(--blue-strong); border-radius: 999px; }
 .meter.unknown > i { width: 30%; animation: slide 1.6s linear infinite; }
@@ -206,7 +224,15 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
   .table-wrap:has(> table.stack) { overflow: visible; }
   .actions { flex-wrap: wrap; }
   .runbar { flex-wrap: wrap; gap: 0.6rem; }
-  .runbar .meter { flex-basis: 100%; }
+  .runbar .name { max-width: 100%; }
+  .runbar .what, .runbar .meter { flex: 1 1 100%; }
+  .runbar .what { flex-wrap: wrap; white-space: normal; }
+  /* No tooltip to rely on here, and height is free: show the whole path. */
+  .path { display: inline; white-space: normal; overflow-wrap: anywhere; }
+  .path-dir { white-space: normal; }
+  td.path-cell, table.jobs td.path-cell { width: auto; max-width: none; }
+  table.jobs .name { width: auto; max-width: none; }
+  table.jobs .actions { flex-wrap: wrap; }
   table.stack thead { display: none; }
   table.stack tr { display: block; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
   table.stack tr:last-child { border-bottom: none; }

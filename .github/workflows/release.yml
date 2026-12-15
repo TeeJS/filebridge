@@ -14,7 +14,8 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    # v3.* tags build the FileBridge 3 container images (their own workflow), not this app.
+    tags: ['v*', '!v3.*']
   workflow_dispatch:
     inputs:
       dry_run:

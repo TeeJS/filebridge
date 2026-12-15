@@ -4,6 +4,7 @@ import { errorMessage, newRequestId } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Job, LoginSession, PreviewActivity } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import PathText from '../components/PathText.vue'
 import {
   destinationText,
   formatDate,
@@ -191,7 +192,7 @@ async function confirmDelete(): Promise<void> {
     </div>
 
     <div class="table-wrap">
-      <table class="stack">
+      <table class="stack jobs">
         <thead>
           <tr><th>Job</th><th>Destination</th><th>Schedule</th><th>Last run</th><th>Actions</th></tr>
         </thead>
@@ -210,10 +211,10 @@ async function confirmDelete(): Promise<void> {
                 </template>
               </div>
             </td>
-            <td class="wrap">
-              {{ destinationText(job, data.config) }}
+            <td class="path-cell">
+              <PathText :path="destinationText(job, data.config)" />
             </td>
-            <td>
+            <td class="nowrap">
               {{ scheduleText(job.schedule) }}
               <div
                 v-if="job.enabled && job.nextRunAt"
@@ -233,6 +234,7 @@ async function confirmDelete(): Promise<void> {
               >Sign-in required</span>
               <RouterLink
                 v-else-if="job.lastRun"
+                class="nowrap"
                 :class="'tone-' + runStateTone(job.lastRun.state)"
                 :to="{ name: 'run', params: { id: job.lastRun.id } }"
               >

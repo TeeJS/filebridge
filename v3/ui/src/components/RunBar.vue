@@ -6,6 +6,7 @@ import { api } from '../api/endpoints'
 import { formatBytes, runStateText } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
+import PathText from './PathText.vue'
 
 const run = computed(() => data.activeRuns.find((r) => r.state === 'running') ?? data.activeRuns[0] ?? null)
 const waiting = computed(() => Math.max(0, data.activeRuns.length - 1))
@@ -25,7 +26,7 @@ const what = computed(() => {
   if (!r) return ''
   const p = r.progress
   if (!p) return runStateText(r.state)
-  return p.relativePath ? `${p.phase} · ${p.relativePath}` : p.phase
+  return p.phase
 })
 
 const amount = computed(() => {
@@ -65,10 +66,13 @@ async function cancel(): Promise<void> {
       :to="{ name: 'run', params: { id: run.id } }"
       :title="run.jobName"
     >{{ run.jobName }}</RouterLink>
-    <span
-      class="what"
-      :title="what"
-    >{{ what }}</span>
+    <span class="what">
+      <span class="phase">{{ what }}</span>
+      <PathText
+        v-if="run.progress?.relativePath"
+        :path="run.progress.relativePath"
+      />
+    </span>
     <div
       class="meter"
       :class="{ unknown: percent === null }"
