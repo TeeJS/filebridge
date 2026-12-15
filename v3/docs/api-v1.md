@@ -40,7 +40,7 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | --- | --- | --- |
 | GET /health | Public, no secrets | `{status:'ok',version:string}` |
 | GET /session | Bearer or sign-in cookie | `Session` |
-| GET /login | Public | `{configured,signedIn}`; which sign-in form to show |
+| GET /login | Public | `{configured,signedIn,username?}`; which sign-in form to show. `username` only for a browser that is signed in |
 | POST /login | Public, same origin, `{username,password}` | `{ok:true}` and the cookie; 401 `wrong_login`, limited like invalid tokens |
 | POST /logout | Same origin | `{ok:true}`; ends this browser's sign-in |
 | PUT /login | Admin `{username,password}` | `{ok:true}` and a cookie; ends every earlier sign-in |
