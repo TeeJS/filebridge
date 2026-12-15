@@ -6,12 +6,14 @@ export interface Rule {
   id: string
   name: string
   hosts: string[]
-  auth: { loginUrl: string; signedInSelector: string; loggedOutUrlIncludes: string[]; hosts: string[] }
+  // auth.hosts and downloadHosts are accepted from older rules and ignored: the browser
+  // may go to any public address, never to a local network one.
+  auth: { loginUrl: string; signedInSelector: string; loggedOutUrlIncludes: string[]; hosts?: string[] }
   listing: { itemSelector: string; collectionSelector?: string; collectionItemSelector?: string; maxScrolls?: number }
   // dateSelector: element on the item page whose datetime attribute or text gives the issue date.
   item: { nameSelector?: string; dateSelector?: string; prepare: Locator[]; download: Locator; downloadRows?: string }
   pathPattern: string
-  downloadHosts: string[]
+  downloadHosts?: string[]
 }
 export interface Task {
   protocol: 1
@@ -20,7 +22,7 @@ export interface Task {
   profile: string
   startUrl: string
   rule: Rule
-  allowedHosts: { navigate: string[]; download: string[] }
+  allowedHosts?: { navigate: string[]; download: string[] }
   seenItemIds: string[]
   // When present, fetch only these already-previewed item identities.
   itemIds?: string[]

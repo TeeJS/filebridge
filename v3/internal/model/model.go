@@ -377,17 +377,8 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 			fields["sourceUrl"] = err.Error()
 		}
 	}
-	if len(j.AllowedHosts) == 0 {
-		fields["allowedHosts"] = "Configure at least one permitted source hostname."
-	}
-	for _, host := range j.AllowedHosts {
-		if host == "" || strings.ContainsAny(host, "/:@* \\?#") || strings.Trim(host, ".") != host {
-			fields["allowedHosts"] = "Use exact hostnames without a scheme, path, wildcard or port."
-		}
-	}
-	if u != nil && !HostAllowed(u.Hostname(), j.AllowedHosts) {
-		fields["sourceUrl"] = "The source hostname is outside this job's allowed hosts."
-	}
+	// AllowedHosts is kept on stored jobs but limits nothing any more: a Drive job's
+	// source is checked above, and a web job's browser may go to any public address.
 	if _, err := LoadTimeZone(j.Schedule.TimeZone); err != nil {
 		fields["schedule.timeZone"] = "Choose an IANA time zone, such as America/Denver."
 	}

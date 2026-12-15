@@ -1,5 +1,5 @@
-// Host allow-listing and address checks. The browser only ever gets addresses this
-// module has resolved and found public; every other name fails to resolve.
+// Address checks. The browser may go anywhere public; it may never reach a private
+// or local network address (the server, the LAN, other containers).
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 
@@ -102,17 +102,13 @@ export function isHostname(value: string): boolean {
   return HOSTNAME.test(value) && isIP(value) === 0
 }
 
-export function hostAllowed(host: string, allowed: readonly string[]): boolean {
-  const wanted = host.toLowerCase()
-  return allowed.some((entry) => entry.toLowerCase() === wanted)
-}
-
 /**
- * Returns null when the URL may be used, otherwise the reason. Normal mode accepts only
- * HTTPS on the default port to an allow-listed host, with no embedded credentials.
- * Fixture mode additionally accepts the one configured local origin, and nothing else local.
+ * Returns null when the address may be opened, otherwise the reason. Any public web
+ * address is fine (http or https, any port); there are no host lists. What is refused:
+ * other schemes, embedded passwords, and an IP address on a private or local network.
+ * A host name is checked against the network by localTarget when it is requested.
  */
-export function urlProblem(raw: string, allowed: readonly string[], fixture: URL | null): string | null {
+export function urlProblem(raw: string, fixture: URL | null): string | null {
   let url: URL
   try {
     url = new URL(raw)
@@ -121,54 +117,41 @@ export function urlProblem(raw: string, allowed: readonly string[], fixture: URL
   }
   if (url.username !== '' || url.password !== '') return 'URL contains credentials'
   if (fixture && url.origin === fixture.origin) return null
-  if (url.protocol !== 'https:') return 'only HTTPS is allowed'
-  if (url.port !== '') return 'custom ports are not allowed'
-  if (!isHostname(url.hostname)) return 'host is not a plain DNS name'
-  if (!hostAllowed(url.hostname, allowed)) return 'host is not on the allow-list'
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'only web addresses are allowed'
+  const host = url.hostname.replace(/^\[|\]$/g, '')
+  if (host === '') return 'no host'
+  if (isIP(host) !== 0 && !isPublicAddress(host)) return 'a local network address'
   return null
 }
 
-export type Pins = Map<string, string>
-
-/**
- * Resolves each allowed host once and refuses the whole set if any answer is not a
- * public address. In fixture mode the only acceptable host is the fixture's own.
- */
 export type Resolve = (host: string) => Promise<{ address: string; family: number }[]>
 
 const systemResolve: Resolve = (host) => lookup(host, { all: true })
 
-/** The resolve argument exists so tests can supply answers; production always uses the system resolver. */
-export async function pinHosts(hosts: readonly string[], fixture: URL | null, resolve: Resolve = systemResolve): Promise<Pins> {
-  const pins: Pins = new Map()
-  const unique = [...new Set(hosts.map((h) => h.toLowerCase()))]
-  if (fixture) {
-    for (const host of unique) {
-      if (host !== fixture.hostname) throw new Error('fixture mode permits only the fixture host')
-    }
-    return pins
+/**
+ * True when the address points into a private or local network: the server itself,
+ * the LAN, other containers. That is the one network rule; everything public is
+ * allowed. A name that does not resolve is left to the browser, which will fail on it.
+ * `cache` holds answers per host for one browser session.
+ */
+export async function localTarget(
+  raw: string,
+  fixture: URL | null,
+  cache: Map<string, Promise<boolean>> = new Map(),
+  resolve: Resolve = systemResolve,
+): Promise<boolean> {
+  if (urlProblem(raw, fixture) !== null) return true
+  const url = new URL(raw)
+  if (fixture && url.origin === fixture.origin) return false
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (isIP(host) !== 0) return !isPublicAddress(host)
+  let answer = cache.get(host)
+  if (!answer) {
+    answer = resolve(host).then(
+      (answers) => answers.some((entry) => !isPublicAddress(entry.address)),
+      () => false,
+    )
+    cache.set(host, answer)
   }
-  for (const host of unique) {
-    if (!isHostname(host)) throw new Error('allow-list entry is not a plain DNS name')
-    const answers = await resolve(host)
-    if (answers.length === 0) throw new Error('an allowed host did not resolve')
-    if (!answers.every((answer) => isPublicAddress(answer.address))) {
-      throw new Error('an allowed host resolves to a non-public address')
-    }
-    const chosen = answers.find((answer) => answer.family === 4) ?? answers[0]
-    if (!chosen) throw new Error('an allowed host did not resolve')
-    pins.set(host, chosen.address)
-  }
-  return pins
-}
-
-/** Chromium --host-resolver-rules value: pinned hosts first, then everything else unresolvable. */
-export function resolverRules(pins: Pins, fixture: URL | null): string {
-  const rules: string[] = []
-  for (const [host, address] of pins) {
-    rules.push(`MAP ${host} ${isIP(address) === 6 ? `[${address}]` : address}`)
-  }
-  if (fixture) rules.push(`EXCLUDE ${fixture.hostname}`)
-  rules.push('MAP * ~NOTFOUND')
-  return rules.join(', ')
+  return answer
 }

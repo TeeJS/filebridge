@@ -186,17 +186,10 @@ func uniqueHosts(groups ...[]string) []string {
 	}
 	return out
 }
-func permittedHosts(rule browserworker.Rule, draft model.JobDraft) browserworker.AllowedHosts {
-	filter := func(hosts []string) []string {
-		out := []string{}
-		for _, host := range uniqueHosts(hosts) {
-			if model.HostAllowed(host, draft.AllowedHosts) {
-				out = append(out, host)
-			}
-		}
-		return out
-	}
-	return browserworker.AllowedHosts{Navigate: filter(uniqueHosts(rule.Hosts, rule.Auth.Hosts)), Download: filter(rule.DownloadHosts)}
+// permittedHosts is sent for older workers, which still read it. Current workers ignore
+// it: they may go anywhere public and never into the local network.
+func permittedHosts(rule browserworker.Rule) browserworker.AllowedHosts {
+	return browserworker.AllowedHosts{Navigate: uniqueHosts(rule.Hosts, rule.Auth.Hosts), Download: uniqueHosts(rule.DownloadHosts)}
 }
 func webScope(jobID string, draft model.JobDraft, rule browserworker.Rule) string {
 	// Retain old ledgers. Only an owner change to source/path/filter/explicit
@@ -211,7 +204,7 @@ func webScope(jobID string, draft model.JobDraft, rule browserworker.Rule) strin
 	}{Source: draft.SourceURL, Root: draft.DestinationRootID, Path: draft.RelativeDestination, Period: draft.IssueMonth, Rule: rule.ID, Pattern: rule.PathPattern, SiteName: siteName, Include: draft.Include, Exclude: draft.Exclude}))
 }
 func (e *Engine) webTask(plan webPlan, kind string, ids, seen []string) browserworker.Task {
-	return browserworker.Task{Protocol: 1, TaskID: model.ID(), Kind: kind, Profile: plan.Profile, StartURL: plan.Draft.SourceURL, Rule: plan.Rule, AllowedHosts: permittedHosts(plan.Rule, plan.Draft), SeenItemIDs: seen, ItemIDs: ids, MaxItems: plan.Draft.Web.MaxItems, RunDate: plan.RunDate, IssueDate: plan.IssueDate, Limits: plan.Limits}
+	return browserworker.Task{Protocol: 1, TaskID: model.ID(), Kind: kind, Profile: plan.Profile, StartURL: plan.Draft.SourceURL, Rule: plan.Rule, AllowedHosts: permittedHosts(plan.Rule), SeenItemIDs: seen, ItemIDs: ids, MaxItems: plan.Draft.Web.MaxItems, RunDate: plan.RunDate, IssueDate: plan.IssueDate, Limits: plan.Limits}
 }
 func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDraft, runDate time.Time) (drive.Plan, *webPlan, error) {
 	common := drive.Plan{Actions: []model.PreviewAction{}, Copies: []drive.Copy{}, Errors: []drive.Note{}, Skips: []drive.Note{}}
@@ -219,10 +212,11 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	if err != nil {
 		return common, nil, err
 	}
-	allowed := permittedHosts(rule.Definition, draft)
+	// The start page picks the rule; it is not a limit on where the browser goes or
+	// where files come from (the worker only refuses local network addresses).
 	u, _ := url.Parse(draft.SourceURL)
-	if !model.HostAllowed(u.Hostname(), rule.Definition.Hosts) || len(allowed.Download) == 0 {
-		return common, nil, validation(map[string]string{"allowedHosts": "Allow the source and required download hosts from the chosen site rule."})
+	if !model.HostAllowed(u.Hostname(), rule.Definition.Hosts) {
+		return common, nil, validation(map[string]string{"sourceUrl": "The start page must be on the site rule's site (its \"hosts\")."})
 	}
 	common.Destination, err = draft.ResolveDestination(runDate)
 	if err != nil {

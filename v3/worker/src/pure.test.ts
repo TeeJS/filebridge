@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { filenameKey, parseIssueDate, patternIssues, resolveFolder, sanitizeFilename, sanitizeSegment } from './names.js'
-import { isHostname, isPublicAddress, pinHosts, resolverRules, urlProblem } from './net.js'
+import { isHostname, isPublicAddress, localTarget, urlProblem } from './net.js'
 import type { Rule, Task } from './protocol.js'
 import { loginIssues, ruleIssues, taskIssues } from './validate.js'
 import { novncDir } from './login.js'
@@ -104,54 +104,54 @@ test('host names are exact DNS names only', () => {
   }
 })
 
-test('urlProblem enforces HTTPS, default port, no credentials and the allow-list', () => {
-  const allowed = ['example.com']
-  assert.equal(urlProblem('https://example.com/a?b=1', allowed, null), null)
-  assert.notEqual(urlProblem('http://example.com/', allowed, null), null)
-  assert.notEqual(urlProblem('https://example.com:8443/', allowed, null), null)
-  assert.notEqual(urlProblem('https://user:pw@example.com/', allowed, null), null)
-  assert.notEqual(urlProblem('https://evil.example.org/', allowed, null), null)
-  assert.notEqual(urlProblem('https://127.0.0.1/', allowed, null), null)
-  assert.notEqual(urlProblem('http://127.0.0.1:4599/', allowed, null), null)
-  assert.notEqual(urlProblem('file:///etc/passwd', allowed, null), null)
+test('urlProblem allows any public web address and refuses local IPs, credentials and other schemes', () => {
+  assert.equal(urlProblem('https://example.com/a?b=1', null), null)
+  assert.equal(urlProblem('http://example.com/', null), null)
+  assert.equal(urlProblem('https://example.com:8443/', null), null)
+  assert.equal(urlProblem('https://evil.example.org/', null), null)
+  assert.equal(urlProblem('https://93.184.216.34/', null), null)
+  assert.notEqual(urlProblem('https://user:pw@example.com/', null), null)
+  assert.notEqual(urlProblem('https://127.0.0.1/', null), null)
+  assert.notEqual(urlProblem('http://192.168.1.25:17331/', null), null)
+  assert.notEqual(urlProblem('http://[::1]/', null), null)
+  assert.notEqual(urlProblem('file:///etc/passwd', null), null)
   // Fixture mode adds exactly one local origin and nothing else local.
-  assert.equal(urlProblem('http://127.0.0.1:4599/projects', allowed, fixture), null)
-  assert.notEqual(urlProblem('http://127.0.0.1:4600/', allowed, fixture), null)
-  assert.notEqual(urlProblem('http://localhost:4599/', allowed, fixture), null)
+  assert.equal(urlProblem('http://127.0.0.1:4599/projects', fixture), null)
+  assert.notEqual(urlProblem('http://127.0.0.1:4600/', fixture), null)
 })
 
-test('fixture mode pins nothing and refuses any other host', async () => {
-  const pins = await pinHosts(['127.0.0.1'], fixture)
-  assert.equal(pins.size, 0)
-  await assert.rejects(pinHosts(['example.com'], fixture))
-  await assert.rejects(pinHosts(['not a host'], null))
-})
-
-test('pinning refuses a host with any non-public answer and prefers IPv4', async () => {
+test('localTarget refuses any name that resolves into a local network', async () => {
   const answers: Record<string, { address: string; family: number }[]> = {
     'good.example.com': [
       { address: '2606:2800:220:1::1', family: 6 },
       { address: '93.184.216.34', family: 4 },
     ],
-    'v6only.example.com': [{ address: '2606:2800:220:1::2', family: 6 }],
     'rebind.example.com': [
       { address: '93.184.216.34', family: 4 },
       { address: '192.168.1.10', family: 4 },
     ],
     'inside.example.com': [{ address: '10.0.0.5', family: 4 }],
-    'empty.example.com': [],
+    'localhost': [{ address: '127.0.0.1', family: 4 }],
   }
   const asked: string[] = []
   const resolve = async (host: string): Promise<{ address: string; family: number }[]> => {
     asked.push(host)
-    return answers[host] ?? []
+    const found = answers[host]
+    if (!found) throw new Error('ENOTFOUND')
+    return found
   }
-  const pins = await pinHosts(['good.example.com', 'GOOD.example.com', 'v6only.example.com'], null, resolve)
-  assert.deepEqual([...pins], [['good.example.com', '93.184.216.34'], ['v6only.example.com', '2606:2800:220:1::2']])
-  assert.deepEqual(asked, ['good.example.com', 'v6only.example.com'])
-  for (const host of ['rebind.example.com', 'inside.example.com', 'empty.example.com']) {
-    await assert.rejects(pinHosts(['good.example.com', host], null, resolve), host)
+  const cache = new Map<string, Promise<boolean>>()
+  assert.equal(await localTarget('https://good.example.com/a', null, cache, resolve), false)
+  assert.equal(await localTarget('https://GOOD.example.com/b', null, cache, resolve), false)
+  assert.deepEqual(asked, ['good.example.com'])
+  for (const host of ['rebind.example.com', 'inside.example.com', 'localhost']) {
+    assert.equal(await localTarget(`https://${host}/`, null, cache, resolve), true, host)
   }
+  // A name that does not resolve is left to the browser, which fails on it.
+  assert.equal(await localTarget('https://missing.example.com/', null, cache, resolve), false)
+  assert.equal(await localTarget('http://10.1.2.3/', null, cache, resolve), true)
+  assert.equal(await localTarget('http://127.0.0.1:4599/x', fixture, cache, resolve), false)
+  assert.equal(await localTarget('http://127.0.0.1:4600/x', fixture, cache, resolve), true)
 })
 
 test('issue dates are read only from unambiguous forms', () => {
@@ -174,15 +174,6 @@ test('issue dates are read only from unambiguous forms', () => {
   for (const [text, expected] of cases) assert.equal(parseIssueDate(text), expected, text)
 })
 
-test('resolver rules end by making every other name unresolvable', () => {
-  const pins = new Map([
-    ['example.com', '93.184.216.34'],
-    ['v6.example.com', '2606:2800:220:1::1'],
-  ])
-  assert.equal(resolverRules(pins, null), 'MAP example.com 93.184.216.34, MAP v6.example.com [2606:2800:220:1::1], MAP * ~NOTFOUND')
-  assert.equal(resolverRules(new Map(), fixture), 'EXCLUDE 127.0.0.1, MAP * ~NOTFOUND')
-})
-
 test('a well-formed rule and task pass; malformed ones name the field', () => {
   assert.deepEqual(ruleIssues(rule(), null), [])
   assert.deepEqual(taskIssues(task(), null), [])
@@ -191,20 +182,30 @@ test('a well-formed rule and task pass; malformed ones name the field', () => {
   assert.ok(paths(ruleIssues(rule({ hosts: ['*.example.com'] }), null)).includes('hosts[0]'))
   assert.ok(paths(ruleIssues(rule({ pathPattern: '../{item}' }), null)).includes('pathPattern'))
   assert.ok(paths(ruleIssues({ ...rule(), item: { prepare: [{ by: 'xpath', selector: '//a' }], download: { by: 'css', selector: '' } } }, null)).includes('item.prepare[0].by'))
-  assert.ok(paths(ruleIssues(rule({ auth: { ...rule().auth, loginUrl: 'https://elsewhere.example.org/login' } }), null)).includes('auth.loginUrl'))
+  // A sign-in may start on any public site (Patreon, an admin subdomain), never on the local network.
+  assert.deepEqual(ruleIssues(rule({ auth: { ...rule().auth, loginUrl: 'https://elsewhere.example.org/login' } }), null), [])
+  assert.ok(paths(ruleIssues(rule({ auth: { ...rule().auth, loginUrl: 'http://192.168.1.25/login' } }), null)).includes('auth.loginUrl'))
+  // Rules without the old host lists are fine.
+  const withoutHostLists: Record<string, unknown> = { ...rule(), auth: { loginUrl: 'https://example.com/login', signedInSelector: '#account', loggedOutUrlIncludes: [] } }
+  delete withoutHostLists.downloadHosts
+  assert.deepEqual(ruleIssues(withoutHostLists, null), [])
   assert.ok(paths(ruleIssues('nope', null)).includes(''))
 
   assert.ok(paths(taskIssues(task({ taskId: 'ABC' }), null)).includes('taskId'))
   assert.ok(paths(taskIssues(task({ profile: '../x' }), null)).includes('profile'))
-  assert.ok(paths(taskIssues(task({ startUrl: 'https://other.example.org/' }), null)).includes('startUrl'))
+  assert.deepEqual(taskIssues(task({ startUrl: 'https://other.example.org/' }), null), [])
   assert.ok(paths(taskIssues(task({ startUrl: 'http://127.0.0.1:4599/projects' }), null)).includes('startUrl'))
+  const withoutAllowedHosts: Record<string, unknown> = { ...task() }
+  delete withoutAllowedHosts.allowedHosts
+  assert.deepEqual(taskIssues(withoutAllowedHosts, null), [])
   assert.ok(paths(taskIssues(task({ maxItems: -1 }), null)).includes('maxItems'))
   assert.ok(paths(taskIssues(task({ runDate: '2026-13-01' }), null)).includes('runDate'))
   assert.ok(paths(taskIssues({ ...task(), stagingDir: '/tmp', limits: { downloadStartMs: 1, itemMaxMs: 1, maxFileBytes: 0, itemDelayMs: -1 } }, null)).includes('limits.maxFileBytes'))
 })
 
-test('a login request must start on one of the rule hosts', () => {
+test('a login request may start on any public site, never the local network', () => {
   assert.deepEqual(loginIssues({ profile: 'example', startUrl: 'https://example.com/projects', rule: rule() }, null), [])
-  assert.ok(loginIssues({ profile: 'example', startUrl: 'https://auth.example.net/', rule: rule() }, null).length > 0)
+  assert.deepEqual(loginIssues({ profile: 'example', startUrl: 'https://auth.example.net/', rule: rule() }, null), [])
+  assert.ok(loginIssues({ profile: 'example', startUrl: 'http://10.0.0.5/', rule: rule() }, null).length > 0)
   assert.ok(loginIssues({ profile: 'x', startUrl: 'https://example.com/', rule: rule() }, null).length > 0)
 })

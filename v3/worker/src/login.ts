@@ -12,7 +12,6 @@ import path from 'node:path'
 import type { BrowserContext } from 'playwright'
 import { WorkerError, installGuard, openContext } from './browser.js'
 import type { Config } from './config.js'
-import { pinHosts } from './net.js'
 import type { LoginRequest, LoginSession } from './protocol.js'
 import type { ProfileLocks } from './spool.js'
 
@@ -126,8 +125,6 @@ export class LoginSessions {
     }
     this.live = session
     try {
-      const hosts = [...request.rule.hosts, ...request.rule.auth.hosts]
-      const pins = await pinHosts(hosts, this.config.fixtureOrigin)
       const display = this.config.display
       session.processes.push(spawn('Xvfb', [display, '-screen', '0', '1280x900x24', '-nolisten', 'tcp'], { stdio: 'ignore' }))
       session.processes.push(
@@ -136,9 +133,11 @@ export class LoginSessions {
         }),
       )
       await waitForPort(this.config.vncPort, 10_000)
-      const context = await openContext(this.config, { profile: request.profile, pins, scratchDir: scratch, headless: false, display })
+      const context = await openContext(this.config, { profile: request.profile, scratchDir: scratch, headless: false, display })
       session.context = context
-      await installGuard(context, hosts, this.config.fixtureOrigin, () => undefined)
+      // Any public site may take part in a sign-in (Patreon, Google, Cloudflare checks);
+      // only the local network is off limits.
+      await installGuard(context, this.config.fixtureOrigin, () => undefined)
       // A sign-in session never accepts files.
       const refuse = (page: import('playwright').Page): void => {
         page.on('download', (download) => void download.cancel().catch(() => undefined))

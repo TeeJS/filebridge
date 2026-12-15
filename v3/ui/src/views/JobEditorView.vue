@@ -315,20 +315,6 @@ onMounted(async () => {
             class="error"
           >{{ fields['web.maxItems'] }}</span>
         </div>
-        <div class="field">
-          <label for="job-hosts">Allowed hosts</label>
-          <textarea
-            id="job-hosts"
-            v-model="form.allowedHosts"
-            spellcheck="false"
-            :disabled="readOnly"
-          />
-          <span class="hint">One host name per line. Downloads from any other host are refused.</span>
-          <span
-            v-if="fields.allowedHosts"
-            class="error"
-          >{{ fields.allowedHosts }}</span>
-        </div>
       </fieldset>
 
       <fieldset>

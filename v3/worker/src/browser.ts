@@ -4,12 +4,10 @@ import { chromium } from 'playwright'
 import type { BrowserContext, Download, Page } from 'playwright'
 import { cacheBytes } from './budget.js'
 import type { Config } from './config.js'
-import { hostAllowed, resolverRules, urlProblem } from './net.js'
-import type { Pins } from './net.js'
+import { localTarget } from './net.js'
 
 export interface OpenOptions {
   profile: string
-  pins: Pins
   /** Directory for in-progress downloads and the throwaway HTTP cache. */
   scratchDir: string
   headless: boolean
@@ -32,12 +30,11 @@ export async function openContext(config: Config, options: OpenOptions): Promise
     serviceWorkers: 'block',
     env,
     args: [
-      `--host-resolver-rules=${resolverRules(options.pins, config.fixtureOrigin)}`,
       // Cookies and sign-in state stay in the profile; the HTTP cache does not.
       `--disk-cache-dir=${path.join(options.scratchDir, 'cache')}`,
       // The cache shares the spool's disk; the budget counts this much for every live task.
       `--disk-cache-size=${cacheBytes(config)}`,
-      // Keep every connection on paths the resolver rules and the route guard cover.
+      // Keep every connection on paths the route guard covers.
       '--disable-quic',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--disable-background-networking',
@@ -49,23 +46,24 @@ export async function openContext(config: Config, options: OpenOptions): Promise
 }
 
 /**
- * Aborts every request that is not HTTPS to an allow-listed host (or the fixture
- * origin). Reports each refused host once; never reports a full URL.
+ * Aborts every request into a private or local network (the server, the LAN, other
+ * containers). Everything public goes through. Reports each refused host once; never
+ * reports a full URL.
  */
 export async function installGuard(
   context: BrowserContext,
-  allowed: readonly string[],
   fixture: URL | null,
   onBlocked: (host: string) => void,
 ): Promise<void> {
   const reported = new Set<string>()
+  const answers = new Map<string, Promise<boolean>>()
   await context.route('**/*', async (route) => {
     const raw = route.request().url()
     if (raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('about:')) {
       await route.continue()
       return
     }
-    if (urlProblem(raw, allowed, fixture) === null) {
+    if (!(await localTarget(raw, fixture, answers))) {
       await route.continue()
       return
     }
@@ -82,9 +80,9 @@ export async function installGuard(
     await route.abort('blockedbyclient')
   })
   // Context-level routes also cover popup pages. WebSockets need their own guard.
-  await context.routeWebSocket(/.*/, (socket) => {
+  await context.routeWebSocket(/.*/, async (socket) => {
     const raw = socket.url().replace(/^ws(s?):/i, 'http$1:')
-    if (urlProblem(raw, allowed, fixture) === null) {
+    if (!(await localTarget(raw, fixture, answers))) {
       socket.connectToServer()
       return
     }
@@ -155,14 +153,9 @@ export class DownloadHub {
   }
 }
 
-export function downloadHostAllowed(download: Download, allowed: readonly string[], fixture: URL | null): boolean {
-  try {
-    const url = new URL(download.url())
-    if (fixture && url.origin === fixture.origin) return true
-    return url.protocol === 'https:' && url.port === '' && hostAllowed(url.hostname, allowed)
-  } catch {
-    return false
-  }
+/** A download may come from any public server, never from a private or local one. */
+export async function downloadFromLocalNetwork(download: Download, fixture: URL | null): Promise<boolean> {
+  return localTarget(download.url(), fixture)
 }
 
 export function downloadHost(download: Download): string {

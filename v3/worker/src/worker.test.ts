@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
-import { openContext } from './browser.js'
+import { installGuard, openContext } from './browser.js'
 import type { Config } from './config.js'
 import { startFixtureSite } from './fixture-site.js'
 import type { FixtureSite } from './fixture-site.js'
@@ -145,8 +145,8 @@ test('an invalid task is refused as JSON before any stream opens', async () => {
   const body = (await response.json()) as { error: { code: string; issues: { path: string }[] } }
   assert.equal(body.error.code, 'validation')
   assert.ok(body.error.issues.some((issue) => issue.path === 'startUrl'))
-  // A task cannot name a private target other than the fixture, even in fixture mode.
-  const other = await call('POST', '/v1/tasks', task({ allowedHosts: { navigate: ['localhost'], download: [] } }))
+  // A task cannot start on a private address other than the fixture, even in fixture mode.
+  const other = await call('POST', '/v1/tasks', { ...task(), startUrl: 'http://10.0.0.5/projects' })
   assert.equal(other.status, 400)
 })
 
@@ -181,7 +181,7 @@ test('preview lists items, clicks nothing and leaves no spool', async () => {
   assert.equal(end(events).ok, true)
   assert.equal(site.hits.slice(before).some((hit) => hit.startsWith('/files/')), false, 'preview requested no file')
   assert.equal(existsSync(path.join(config.stagingDir, t.taskId)), false)
-  // The other-origin link on the listing is not an item.
+  // The other-origin link on the listing points into the local network (localhost), so it is not an item.
   assert.equal(items.some((item) => String(item.itemId).includes('elsewhere')), false)
 })
 
@@ -270,7 +270,7 @@ test('a download that never starts fails the item', async () => {
   assert.equal(done?.errorKind, 'download-not-started')
 })
 
-test('a file from a host outside the allow-list is blocked and reported by host only', async () => {
+test('a file from a local network address is blocked and reported by host only', async () => {
   const { events, done } = await failing('offhost')
   assert.equal(done?.ok, false)
   assert.ok(ofType(events, 'blocked-request').some((event) => event.finalUrlHost === 'localhost'))
@@ -321,21 +321,24 @@ test('a second task on a busy profile is refused without touching it', async () 
   assert.equal(busy.length, 1)
 })
 
-test('the browser resolves only pinned names; every other name fails to resolve', async () => {
-  // No request guard here, so this proves the resolver rules alone. The pin points a made-up
-  // name at the fake site; production pins come only from pinHosts, which refuses local addresses.
-  const scratchDir = path.join(root, 'dns-scratch')
+test('the request guard blocks the local network and nothing else', async () => {
+  // The fake site is the one local origin allowed in fixture mode. The same server under
+  // another name (localhost) or another local port is refused, as the LAN is in production.
+  const scratchDir = path.join(root, 'guard-scratch')
   await mkdir(path.join(scratchDir, 'downloads'), { recursive: true })
-  const context = await openContext(config, { profile: 'dns-proof', pins: new Map([['pinned.test', '127.0.0.1']]), scratchDir, headless: true })
+  const context = await openContext(config, { profile: 'guard-proof', scratchDir, headless: true })
+  const blocked: string[] = []
   try {
+    await installGuard(context, config.fixtureOrigin, (host) => blocked.push(host))
     const page = context.pages()[0] ?? (await context.newPage())
     const port = new URL(site.origin).port
-    const response = await page.goto(`http://pinned.test:${port}/login`)
+    const response = await page.goto(`${site.origin}/login`)
     assert.equal(response?.status(), 200)
     assert.equal(await page.locator('h1').textContent(), 'Sign in')
-    for (const name of ['unlisted.test', 'example.com', 'pinned.test.evil.test']) {
-      await assert.rejects(page.goto(`http://${name}:${port}/login`), /ERR_NAME_NOT_RESOLVED/, name)
+    for (const address of [`http://localhost:${port}/login`, 'http://127.0.0.1:1/', 'http://10.0.0.5/', 'http://192.168.1.25:17331/']) {
+      await assert.rejects(page.goto(address), /ERR_BLOCKED_BY_CLIENT/, address)
     }
+    assert.ok(blocked.includes('localhost'))
   } finally {
     await context.close()
   }

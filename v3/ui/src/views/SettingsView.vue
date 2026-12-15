@@ -60,11 +60,10 @@ const RULE_TEMPLATE = {
   protocol: 1,
   name: '',
   hosts: [],
-  auth: { loginUrl: '', signedInSelector: '', loggedOutUrlIncludes: [], hosts: [] },
+  auth: { loginUrl: '', signedInSelector: '', loggedOutUrlIncludes: [] },
   listing: { itemSelector: '' },
   item: { prepare: [], download: { by: 'role', role: 'link', name: '' } },
   pathPattern: '{site}/{yyyy}-{mm}/{item}',
-  downloadHosts: [],
 }
 
 function closeRuleForm(): void {

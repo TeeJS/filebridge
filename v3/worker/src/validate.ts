@@ -1,6 +1,6 @@
 // Structural checks for rules, tasks and login requests. Nothing here starts a browser.
 import { patternIssues } from './names.js'
-import { hostAllowed, isHostname, urlProblem } from './net.js'
+import { isHostname, urlProblem } from './net.js'
 import type { Locator, LoginRequest, Rule, Task } from './protocol.js'
 
 export interface Issue {
@@ -64,18 +64,20 @@ export function ruleIssues(definition: unknown, fixture: URL | null): Issue[] {
     issues.push({ path: 'id', message: 'Use 2 to 40 lower-case letters, digits or hyphens.' })
   }
   if (!text(definition.name, 120)) issues.push({ path: 'name', message: 'Enter a name of at most 120 characters.' })
-  const hosts = hostList(definition.hosts, 'hosts', issues, fixture)
-  hostList(definition.downloadHosts, 'downloadHosts', issues, fixture)
+  // "hosts" names the site a rule is for; it is not a limit on where the browser goes.
+  hostList(definition.hosts, 'hosts', issues, fixture)
+  // Kept only so older rules still load; neither list limits anything any more.
+  if (definition.downloadHosts != null) hostList(definition.downloadHosts, 'downloadHosts', issues, fixture, true)
 
   const auth = definition.auth
   if (!isObj(auth)) {
     issues.push({ path: 'auth', message: 'auth is required.' })
   } else {
-    const authHosts = hostList(auth.hosts, 'auth.hosts', issues, fixture, true)
+    if (auth.hosts != null) hostList(auth.hosts, 'auth.hosts', issues, fixture, true)
     if (typeof auth.loginUrl !== 'string') {
       issues.push({ path: 'auth.loginUrl', message: 'Enter the sign-in page address.' })
     } else {
-      const problem = urlProblem(auth.loginUrl, [...hosts, ...authHosts], fixture)
+      const problem = urlProblem(auth.loginUrl, fixture)
       if (problem) issues.push({ path: 'auth.loginUrl', message: `Sign-in address refused: ${problem}.` })
     }
     if (!text(auth.signedInSelector)) issues.push({ path: 'auth.signedInSelector', message: 'Enter a selector that exists only when signed in.' })
@@ -135,17 +137,11 @@ export function taskIssues(task: unknown, fixture: URL | null): Issue[] {
   if (typeof task.profile !== 'string' || !PROFILE_ID.test(task.profile)) issues.push({ path: 'profile', message: 'Use 2 to 40 lower-case letters, digits or hyphens.' })
   for (const issue of ruleIssues(task.rule, fixture)) issues.push({ path: issue.path === '' ? 'rule' : `rule.${issue.path}`, message: issue.message })
 
-  let navigate: string[] = []
-  if (!isObj(task.allowedHosts)) {
-    issues.push({ path: 'allowedHosts', message: 'allowedHosts is required.' })
-  } else {
-    navigate = hostList(task.allowedHosts.navigate, 'allowedHosts.navigate', issues, fixture)
-    hostList(task.allowedHosts.download, 'allowedHosts.download', issues, fixture)
-  }
+  // allowedHosts from older engines is accepted and ignored.
   if (typeof task.startUrl !== 'string') {
     issues.push({ path: 'startUrl', message: 'Enter the start address.' })
   } else {
-    const problem = urlProblem(task.startUrl, navigate, fixture)
+    const problem = urlProblem(task.startUrl, fixture)
     if (problem) issues.push({ path: 'startUrl', message: `Start address refused: ${problem}.` })
   }
   if (!Array.isArray(task.seenItemIds) || !task.seenItemIds.every((v) => typeof v === 'string')) {
@@ -178,8 +174,7 @@ export function loginIssues(request: unknown, fixture: URL | null): Issue[] {
   if (typeof request.profile !== 'string' || !PROFILE_ID.test(request.profile)) issues.push({ path: 'profile', message: 'Use 2 to 40 lower-case letters, digits or hyphens.' })
   for (const issue of ruleIssues(request.rule, fixture)) issues.push({ path: issue.path === '' ? 'rule' : `rule.${issue.path}`, message: issue.message })
   if (issues.length === 0 && isObj(request.rule)) {
-    const rule = request.rule as unknown as Rule
-    const problem = typeof request.startUrl === 'string' ? urlProblem(request.startUrl, rule.hosts, fixture) : 'missing'
+    const problem = typeof request.startUrl === 'string' ? urlProblem(request.startUrl, fixture) : 'missing'
     if (problem) issues.push({ path: 'startUrl', message: `Start address refused: ${problem}.` })
   }
   return issues
@@ -199,5 +194,3 @@ export function asRule(value: unknown): Rule {
 export function describeLocator(locator: Locator): string {
   return locator.by === 'css' ? `css ${locator.selector}` : `${locator.role} "${locator.name}"`
 }
-
-export { hostAllowed }

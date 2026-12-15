@@ -23,7 +23,7 @@ type RuleAuth struct {
 	LoginURL             string   `json:"loginUrl"`
 	SignedInSelector     string   `json:"signedInSelector"`
 	LoggedOutURLIncludes []string `json:"loggedOutUrlIncludes"`
-	Hosts                []string `json:"hosts"`
+	Hosts                []string `json:"hosts,omitempty"`
 }
 
 type RuleListing struct {
@@ -51,7 +51,8 @@ type Rule struct {
 	Listing       RuleListing `json:"listing"`
 	Item          RuleItem    `json:"item"`
 	PathPattern   string      `json:"pathPattern"`
-	DownloadHosts []string    `json:"downloadHosts"`
+	// DownloadHosts and Auth.Hosts are read from older rules and limit nothing.
+	DownloadHosts []string `json:"downloadHosts,omitempty"`
 }
 
 type AllowedHosts struct {

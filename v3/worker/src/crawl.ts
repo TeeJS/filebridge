@@ -1,12 +1,12 @@
 // Runs one preview or crawl task. The engine owns the ledger and the destination;
 // this module only lists items, stages verified downloads and reports what happened.
 import type { BrowserContext, Download, Locator as PwLocator, Page } from 'playwright'
-import { DownloadHub, WorkerError, downloadHost, downloadHostAllowed, installGuard, openContext, toWorkerError } from './browser.js'
+import { DownloadHub, WorkerError, downloadFromLocalNetwork, downloadHost, installGuard, openContext, toWorkerError } from './browser.js'
 import { POLL_MS, SpoolFull, budgetFor } from './budget.js'
 import type { Lease, SpoolBudget } from './budget.js'
 import type { Config } from './config.js'
 import { filenameKey, parseIssueDate, resolveFolder, sanitizeFilename } from './names.js'
-import { pinHosts, urlProblem } from './net.js'
+import { localTarget, urlProblem } from './net.js'
 import type { Locator, Rule, Task, WorkerEvent } from './protocol.js'
 import { ProfileLocks, Spool, inspectFile } from './spool.js'
 
@@ -118,7 +118,11 @@ async function collectLinks(page: Page, selector: string, maxScrolls: number, si
   return [...found.values()]
 }
 
-/** The provider-origin path of a link, or null when it points somewhere else. */
+/**
+ * The identity of an item link. On the job's own site it is the path, as in 2.0.1's
+ * ledger; an item on another site (a model by someone else, for example) is
+ * "//host/path", so it can never collide with a path on the job's site.
+ */
 function identity(href: string, base: URL): { itemId: string; url: string } | null {
   let url: URL
   try {
@@ -126,23 +130,26 @@ function identity(href: string, base: URL): { itemId: string; url: string } | nu
   } catch {
     return null
   }
-  if (url.origin !== base.origin) return null
-  const itemId = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname
-  return { itemId, url: url.origin + url.pathname }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  const path = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname
+  if (url.origin === base.origin) return { itemId: path, url: url.origin + url.pathname }
+  return { itemId: `//${url.host}${path}`, url: url.origin + url.pathname }
 }
 
-async function discover(page: Page, task: Task, signal: AbortSignal): Promise<Found[]> {
+async function discover(page: Page, task: Task, fixture: URL | null, signal: AbortSignal): Promise<Found[]> {
   const base = new URL(task.startUrl)
   const listing = task.rule.listing
   const maxScrolls = listing.maxScrolls ?? 20
   const items = new Map<string, Found>()
+  const answers = new Map<string, Promise<boolean>>()
 
-  const addItems = (links: { href: string; text: string }[], collection: string): void => {
+  // Items may be on any public site; a link into the local network is never an item.
+  const addItems = async (links: { href: string; text: string }[], collection: string): Promise<void> => {
     for (const link of links) {
       const id = identity(link.href, base)
-      if (id && id.itemId !== base.pathname && !items.has(id.itemId)) {
-        items.set(id.itemId, { itemId: id.itemId, url: id.url, linkText: link.text, collection })
-      }
+      if (!id || id.itemId === base.pathname || items.has(id.itemId)) continue
+      if (await localTarget(id.url, fixture, answers)) continue
+      items.set(id.itemId, { itemId: id.itemId, url: id.url, linkText: link.text, collection })
     }
   }
 
@@ -154,10 +161,10 @@ async function discover(page: Page, task: Task, signal: AbortSignal): Promise<Fo
       if (!id) continue
       await goto(page, id.url)
       await requireSignedIn(page, task.rule)
-      addItems(await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal), collection.text)
+      await addItems(await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal), collection.text)
     }
   } else {
-    addItems(await collectLinks(page, listing.itemSelector, maxScrolls, signal), '')
+    await addItems(await collectLinks(page, listing.itemSelector, maxScrolls, signal), '')
   }
   return [...items.values()]
 }
@@ -347,10 +354,10 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
       const download = await pending
       try {
         if (loggedOutByUrl(page, task.rule)) throw new NeedsLogin()
-        if (!downloadHostAllowed(download, task.allowedHosts.download, config.fixtureOrigin)) {
+        if (await downloadFromLocalNetwork(download, config.fixtureOrigin)) {
           emit({ type: 'blocked-request', taskId: task.taskId, itemId: item.itemId, finalUrlHost: downloadHost(download) })
           await download.cancel().catch(() => undefined)
-          throw new WorkerError('download-host', 'The file is served from a host that is not allowed for downloads.')
+          throw new WorkerError('download-host', 'The file is served from a local network address, which is never allowed.')
         }
         await finish(download, deadline, task, deps, lease)
 
@@ -443,12 +450,6 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
   try {
     check(signal)
     emit({ type: 'phase', taskId: id, phase: 'starting' })
-    const navigateHosts = task.allowedHosts.navigate
-    const allHosts = [...navigateHosts, ...task.allowedHosts.download]
-    const pins = await pinHosts(allHosts, config.fixtureOrigin).catch((err: unknown) => {
-      throw new WorkerError('host-check', err instanceof Error ? err.message : 'host check failed')
-    })
-
     await spool.prepare(id).catch(() => {
       throw new WorkerError('task-exists', 'A spool for this task id already exists. Task ids are used once.')
     })
@@ -462,10 +463,10 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     await budget.refresh().catch(() => {
       throw new WorkerError('spool_full', 'The download spool could not be measured, so the task was not started.')
     })
-    context = await openContext(config, { profile: task.profile, pins, scratchDir: spool.scratchDir(id), headless: config.headless })
+    context = await openContext(config, { profile: task.profile, scratchDir: spool.scratchDir(id), headless: config.headless })
     signal.addEventListener('abort', abortContext, { once: true })
     check(signal)
-    await installGuard(context, allHosts, config.fixtureOrigin, (host) => emit({ type: 'blocked-request', taskId: id, finalUrlHost: host }))
+    await installGuard(context, config.fixtureOrigin, (host) => emit({ type: 'blocked-request', taskId: id, finalUrlHost: host }))
     const hub = new DownloadHub(context)
     const page = context.pages()[0] ?? (await context.newPage())
 
@@ -474,7 +475,7 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     await requireSignedIn(page, task.rule)
 
     emit({ type: 'phase', taskId: id, phase: 'listing' })
-    const found = await discover(page, task, signal)
+    const found = await discover(page, task, config.fixtureOrigin, signal)
     if (found.length === 0) throw new WorkerError('no-items', 'The site listed no items. The page layout may have changed.')
     const chosen = select(found, task, emit)
 
@@ -485,8 +486,8 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
       if (position > 0) await sleep(task.limits.itemDelayMs, signal)
       check(signal)
       try {
-        const problem = urlProblem(item.url, navigateHosts, config.fixtureOrigin)
-        if (problem) throw new WorkerError('navigation-host', 'The item address is not allowed.')
+        const problem = urlProblem(item.url, config.fixtureOrigin)
+        if (problem) throw new WorkerError('navigation-host', `The item address is not allowed: ${problem}.`)
         // A preview only needs the item page when the name or date comes from it.
         const visit = task.kind === 'crawl' || task.rule.item.nameSelector !== undefined || task.rule.item.dateSelector !== undefined
         if (visit) {

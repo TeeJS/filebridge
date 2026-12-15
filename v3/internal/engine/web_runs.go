@@ -136,9 +136,6 @@ func (e *Engine) publishWebItem(ctx context.Context, run runRecord, plan webPlan
 		if _, err = e.Options.Worker.VerifyArtifact(ctx, taskID, file); err != nil {
 			return workerFailure(err)
 		}
-		if !model.HostAllowed(file.FinalURLHost, taskDownloadHosts(plan)) {
-			return fail("unavailable", "A staged file came from a download host outside this job's policy.")
-		}
 		targets[i] = path.Join(plan.Destination, item.Folder, file.Filename)
 		if pathguard.Relative(targets[i]) != nil {
 			return fail("unavailable", "A source file has an unsafe destination path.")
@@ -242,7 +239,6 @@ func (e *Engine) publishWebItem(ctx context.Context, run runRecord, plan webPlan
 		return err
 	})
 }
-func taskDownloadHosts(plan webPlan) []string { return permittedHosts(plan.Rule, plan.Draft).Download }
 func (e *Engine) checkWebDispatch(ctx context.Context, run runRecord) error {
 	return e.State.Update(ctx, func(tx *store.Tx) error {
 		row, err := tx.Get(ctx, "run", run.View.ID)
