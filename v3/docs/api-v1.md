@@ -20,6 +20,7 @@ Destination enrollment is offline owner authority. No REST or MCP route creates 
 
 | Scope | Tools |
 | --- | --- |
+| any | how_to_use |
 | jobs:read | list_jobs, get_job |
 | jobs:propose | preview_job_update |
 | proposals:read | list_pending_proposals, get_preview_actions |
