@@ -100,7 +100,7 @@ func TestMCPToolHintsTellClientsWhatChangesThings(t *testing.T) {
 	}
 	// Tools that start, change or stop a transfer must be marked destructive and not read-only.
 	destructive := map[string]bool{"run_job": true, "apply_job_update": true, "cancel_run": true}
-	readOnly := map[string]bool{"list_jobs": true, "get_job": true, "list_pending_proposals": true, "get_preview_actions": true, "get_run_status": true, "list_runs": true, "list_accounts": true}
+	readOnly := map[string]bool{"how_to_use": true, "list_jobs": true, "get_job": true, "list_pending_proposals": true, "get_preview_actions": true, "get_run_status": true, "list_runs": true, "list_accounts": true}
 	seen := map[string]bool{}
 	for _, tool := range listed.Tools {
 		seen[tool.Name] = true
