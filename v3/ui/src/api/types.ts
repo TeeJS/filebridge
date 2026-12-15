@@ -126,6 +126,8 @@ export interface SeenItem { id: string; version: number; itemId: string; issuePe
 export interface SeenPage extends Page<SeenItem> { jobId: string; jobRevision: number; scope: string }
 export interface ForgetSeenInput { expectedRevision: number; scope: string; entries: { id: string; version: number }[]; requestId: string; confirmForget: true }
 export interface ForgetSeenResult { jobId: string; forgotten: number; stalePreviews: number; at: string; by: string }
+export interface ImportSeenInput { expectedRevision: number; scope: string; items: { itemId: string; at?: string }[] }
+export interface ImportSeenResult { jobId: string; imported: number; alreadyFetched: number; skipped: number; stalePreviews: number; at: string; by: string }
 export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[]; recoveries?: RecoveryIssue[] }
 export interface LoginSession { id: string; url: string; expiresAt: string }
 export interface WebLoginStatus { state: 'waiting' | 'connected' | 'expired' | 'failed'; message?: string }

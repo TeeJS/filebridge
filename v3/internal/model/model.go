@@ -266,6 +266,17 @@ type WebSeenForget struct {
 	At            time.Time `json:"at"`
 	By            string    `json:"by"`
 }
+// WebSeenImport reports a 2.0 history import: how many items were newly marked
+// as fetched, how many already were, and how many entries could not be used.
+type WebSeenImport struct {
+	JobID          string    `json:"jobId"`
+	Imported       int       `json:"imported"`
+	AlreadyFetched int       `json:"alreadyFetched"`
+	Skipped        int       `json:"skipped"`
+	StalePreviews  int       `json:"stalePreviews"`
+	At             time.Time `json:"at"`
+	By             string    `json:"by"`
+}
 type Inbox struct {
 	Proposals  []Proposal `json:"proposals"`
 	SignIns    []Account  `json:"signIns"`

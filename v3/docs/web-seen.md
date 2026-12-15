@@ -25,3 +25,11 @@ Selected active entries become retained encrypted tombstones, with a separate ow
 ```
 
 Select 1–50 distinct exact-version entries. A changed job/context, stale selection, active queued/running run or preview in flight is refused. The transaction either retires the whole selection and invalidates all outstanding previews, or leaves all entries and previews unchanged. Retry the same request ID with identical input after a lost response; it returns the original `{jobId,forgotten,stalePreviews,at,by}` receipt, even if a later run completed the item again. Reusing an ID for different input is refused. No file deletion, root enrollment or download approval can be supplied through this endpoint.
+
+## Importing FileBridge 2.0 history
+
+FileBridge 2.0 kept a seen file per web job, `seen-<job>.json`, in its data folder (`%APPDATA%\FileBridge` on Windows). To stop 3.0 from downloading what 2.0 already fetched, open the 3.0 job's **Fetched items**, choose **Import 2.0 history…** and pick that file. The page reads it in the browser, shows how many items it found and the first few addresses, and imports only after **Import** is pressed. Progress is shown and **Stop** ends the import after the current batch.
+
+2.0 keyed each item by its page's URL path, which is the item ID 3.0 uses, so the entries carry straight across (a trailing `/` is dropped, as the 3.0 worker does). Each imported item is marked fetched for the job's current configuration with its 2.0 fetch time; its Run column reads **From 2.0**. Items already marked are left alone, so importing the same file again is safe and finishes an import that was stopped. Entries that are not URL paths are counted as skipped. 2.0's finished-collection entries are not imported: 3.0 tracks items only. Importing changes no files and starts no download; previews waiting for the job become stale.
+
+`POST /api/v1/jobs/{id}/seen/import` requires the owner bearer and `{"expectedRevision": 1, "scope": "scope from the displayed page", "items": [{"itemId": "/projects/name", "at": "2025-03-14T09:00:00Z"}]}` with 1–10,000 items (`at` is optional). It returns `{jobId,imported,alreadyFetched,skipped,stalePreviews,at,by}`. A changed job/context, an active queued/running run or a preview in flight is refused, as is an import that would leave more than 10,000 fetched items, which previews cannot handle.
