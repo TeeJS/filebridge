@@ -245,6 +245,125 @@ func TestSeenForgetRefusesWhileActualWorkerPreviewIsInFlight(t *testing.T) {
 	}
 }
 
+func TestImportV2SeenSkipsImportedItemsAndIsSafeToRepeat(t *testing.T) {
+	e, owner, job, fixture, _ := setupWeb(t)
+	ctx := context.Background()
+	_, scope, err := webSeenContext(ctx, e.State, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := webPreview(t, e, owner, job, "preview-before-import")
+	if len(waiting.Preview.Actions.Items) != 1 {
+		t.Fatal("fixture item was not offered before import", waiting)
+	}
+	fetched := time.Date(2025, 3, 14, 9, 0, 0, 0, time.UTC)
+	input := ImportWebSeenInput{ExpectedRevision: job.Revision, Scope: scope, Items: []ImportedSeenItem{
+		{ItemID: "/projects/model/", At: &fetched}, // 2.0 kept the page's own path; 3.0 drops the trailing slash
+		{ItemID: "/projects/model"},                // the same item twice counts once
+		{ItemID: "/projects/other"},
+		{ItemID: "not a path"},
+		{ItemID: `\projects\windows`},
+	}}
+	result, err := e.ImportWebSeen(ctx, owner, job.ID, input)
+	if err != nil || result.Imported != 2 || result.AlreadyFetched != 0 || result.Skipped != 2 || result.StalePreviews != 1 || result.By != "Owner" {
+		t.Fatalf("import result: %+v %v", result, err)
+	}
+	row, _ := e.State.Get(ctx, "proposal", waiting.ID)
+	if row.State != "stale" {
+		t.Fatal("a preview made before the import can still be applied", row.State)
+	}
+	seen, err := e.ListWebSeen(ctx, owner, job.ID, 0, 50)
+	if err != nil || seen.Total != 2 {
+		t.Fatal("imported items not listed", seen, err)
+	}
+	for _, item := range seen.Items {
+		if item.RunID != ImportedRunID {
+			t.Fatal("imported item not marked as from 2.0", item)
+		}
+		if item.ItemID == "/projects/model" && (item.IssuePeriod != "2025-03" || !item.CompletedAt.Equal(fetched)) {
+			t.Fatal("2.0 fetch time not kept", item)
+		}
+	}
+	again, err := e.ImportWebSeen(ctx, owner, job.ID, input)
+	if err != nil || again.Imported != 0 || again.AlreadyFetched != 2 || again.Skipped != 2 || again.StalePreviews != 0 {
+		t.Fatalf("repeating the import changed history: %+v %v", again, err)
+	}
+	fresh := webPreview(t, e, owner, job, "preview-after-import")
+	if len(fresh.Preview.Actions.Items) != 0 {
+		t.Fatal("an imported item was offered again", fresh)
+	}
+	fixture.mu.Lock()
+	last := fixture.tasks[len(fixture.tasks)-1]
+	fixture.mu.Unlock()
+	if len(last.SeenItemIDs) != 2 {
+		t.Fatal("the worker was not told about imported items", last.SeenItemIDs)
+	}
+	// An item forgotten after import can be imported again.
+	forget := ForgetWebSeenInput{ExpectedRevision: job.Revision, Scope: scope, RequestID: "forget-imported", ConfirmForget: true}
+	for _, item := range seen.Items {
+		forget.Entries = append(forget.Entries, SeenEntryVersion{ID: item.ID, Version: item.Version})
+	}
+	if _, err = e.ForgetWebSeen(ctx, owner, job.ID, forget); err != nil {
+		t.Fatal(err)
+	}
+	if result, err = e.ImportWebSeen(ctx, owner, job.ID, input); err != nil || result.Imported != 2 {
+		t.Fatalf("forgotten items could not be imported again: %+v %v", result, err)
+	}
+}
+
+func TestImportV2SeenRefusals(t *testing.T) {
+	e, owner, job, _, _ := setupWeb(t)
+	ctx := context.Background()
+	_, scope, _ := webSeenContext(ctx, e.State, job.ID)
+	input := ImportWebSeenInput{ExpectedRevision: job.Revision, Scope: scope, Items: []ImportedSeenItem{{ItemID: "/projects/model"}}}
+	_, token, _ := e.Auth.Create(ctx, "Scoped web reader", []string{"jobs:read", "jobs:run", "runs:read"}, []string{job.ID}, nil)
+	agent, _ := e.Auth.Authenticate(ctx, "Bearer "+token)
+	if _, err := e.ImportWebSeen(ctx, agent, job.ID, input); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("agent imported history: %v", err)
+	}
+	for _, change := range []func(*ImportWebSeenInput){
+		func(v *ImportWebSeenInput) { v.ExpectedRevision++ },
+		func(v *ImportWebSeenInput) { v.Scope = "different-context" },
+		func(v *ImportWebSeenInput) { v.Items = nil },
+		func(v *ImportWebSeenInput) { v.Items = make([]ImportedSeenItem, maxSeenItems+1) },
+	} {
+		value := input
+		change(&value)
+		if _, err := e.ImportWebSeen(ctx, owner, job.ID, value); err == nil {
+			t.Fatalf("unsafe import accepted: revision %d scope %q items %d", value.ExpectedRevision, value.Scope, len(value.Items))
+		}
+	}
+	restoreFixtureRow(t, e.State, "run", "active-run", job.ID, "running", runRecord{View: model.Run{ID: "active-run", JobID: job.ID, State: "running"}})
+	if _, err := e.ImportWebSeen(ctx, owner, job.ID, input); err == nil {
+		t.Fatal("import ran beside active work")
+	}
+	if rows, _ := e.State.Scan(ctx, store.Query{Kind: "web_seen"}); rows.Total != 0 {
+		t.Fatal("a refused import changed history", rows.Total)
+	}
+}
+
+func TestImportedItemIDMatchesWorkerIdentity(t *testing.T) {
+	for raw, want := range map[string]string{
+		"/projects/a":       "/projects/a",
+		"/projects/a/":      "/projects/a",
+		" /projects/a ":     "/projects/a",
+		"/":                 "/",
+		"//":                "/",
+		"//cdn.example/x/":  "//cdn.example/x",
+		"projects/a":        "",
+		"/projects/a?x=1":   "",
+		"/projects/a#top":   "",
+		"/projects/a b":     "",
+		`\projects\a`:       "",
+		"/projects/​a": "",
+		"":                  "",
+	} {
+		if got := importedItemID(raw); got != want {
+			t.Errorf("importedItemID(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
 func TestSeenListDoesNotRequireDestinationOrWorker(t *testing.T) {
 	e, owner, job, _, _ := setupWeb(t)
 	ctx := context.Background()

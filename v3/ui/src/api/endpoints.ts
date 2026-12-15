@@ -8,6 +8,8 @@ import type {
   ForgetSeenInput,
   ForgetSeenResult,
   GoogleConfig,
+  ImportSeenInput,
+  ImportSeenResult,
   Inbox,
   Job,
   JobDraft,
@@ -53,6 +55,8 @@ export const api = {
     request('GET', `/jobs/${id(jobId)}/seen${query({ ...params })}`),
   forgetSeen: (jobId: string, body: ForgetSeenInput): Promise<ForgetSeenResult> =>
     request('POST', `/jobs/${id(jobId)}/seen/forget`, body),
+  importSeen: (jobId: string, body: ImportSeenInput): Promise<ImportSeenResult> =>
+    request('POST', `/jobs/${id(jobId)}/seen/import`, body),
   createJob: (job: JobDraft): Promise<Job> => request('POST', '/jobs', job),
   updateJob: (jobId: string, expectedRevision: number, job: JobDraft): Promise<Job> =>
     request('PUT', `/jobs/${id(jobId)}`, { expectedRevision, job }),

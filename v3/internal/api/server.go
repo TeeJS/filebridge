@@ -91,6 +91,13 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		}
 		return e.ForgetWebSeen(r.Context(), p, r.PathValue("id"), input)
 	})
+	route("POST /api/v1/jobs/{id}/seen/import", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.ImportWebSeenInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.ImportWebSeen(r.Context(), p, r.PathValue("id"), input)
+	})
 	route("POST /api/v1/jobs", func(p auth.Principal, r *http.Request) (any, error) {
 		var input model.JobDraft
 		if err := decode(r, &input); err != nil {

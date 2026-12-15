@@ -3,7 +3,10 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
 	"github.com/TeeJS/filebridge/v3/internal/events"
@@ -164,14 +167,8 @@ func (e *Engine) ForgetWebSeen(ctx context.Context, p auth.Principal, jobID stri
 		if job.View.Revision != input.ExpectedRevision || scope != input.Scope {
 			return store.ErrConflict
 		}
-		for _, state := range []string{"queued", "running"} {
-			runs, err := tx.Scan(ctx, store.Query{Kind: "run", JobID: jobID, State: state, Limit: 1})
-			if err != nil {
-				return err
-			}
-			if runs.Total > 0 {
-				return fail("revision_conflict", "Cancel or finish active work before forgetting fetched items.")
-			}
+		if err = noActiveRuns(ctx, tx, jobID, "Cancel or finish active work before forgetting fetched items."); err != nil {
+			return err
 		}
 		entries := []model.WebSeenItem{}
 		for _, selected := range input.Entries {
@@ -194,35 +191,9 @@ func (e *Engine) ForgetWebSeen(ctx context.Context, p auth.Principal, jobID stri
 				return err
 			}
 		}
-		stale := 0
-		for _, status := range []string{"pending", "approved"} {
-			rows, err := tx.Scan(ctx, store.Query{Kind: "proposal", JobID: jobID, State: status, Limit: 100000})
-			if err != nil {
-				return err
-			}
-			if rows.Total > len(rows.Items) {
-				return fail("unavailable", "The outstanding preview index exceeds the supported review limit; no entries were removed.")
-			}
-			for _, row := range rows.Items {
-				proposal, err := store.Decode[proposalRecord](row)
-				if err != nil {
-					return err
-				}
-				if err = dropPlan(ctx, tx, row.ID); err != nil {
-					return err
-				}
-				proposal.PlanDropped, proposal.View.Status = true, "stale"
-				proposal.View.StaleReason = "Fetched-item history changed; create a fresh preview."
-				next, err := store.Encode("proposal", row.ID, proposal)
-				if err != nil {
-					return err
-				}
-				next.JobID, next.State = row.JobID, "stale"
-				if _, err = tx.Put(ctx, next, row.Version); err != nil {
-					return err
-				}
-				stale++
-			}
+		stale, err := staleWebPreviews(ctx, tx, jobID)
+		if err != nil {
+			return err
 		}
 		view = model.WebSeenForget{JobID: jobID, Forgotten: len(entries), StalePreviews: stale, At: time.Now().UTC(), By: owner.Name}
 		audit, err := store.Encode("web_seen_forget", id, webSeenForgetAudit{View: view, Scope: scope, Hash: hash, CredentialID: owner.CredentialID, Entries: entries})
@@ -234,6 +205,188 @@ func (e *Engine) ForgetWebSeen(ctx context.Context, p auth.Principal, jobID stri
 		return err
 	})
 	if err == nil {
+		e.Events.Publish(events.Change{Kind: "job", ID: jobID, JobID: jobID})
+	}
+	return view, err
+}
+
+// noActiveRuns refuses a history change while the job has queued or running work.
+func noActiveRuns(ctx context.Context, tx *store.Tx, jobID, message string) error {
+	for _, state := range []string{"queued", "running"} {
+		runs, err := tx.Scan(ctx, store.Query{Kind: "run", JobID: jobID, State: state, Limit: 1})
+		if err != nil {
+			return err
+		}
+		if runs.Total > 0 {
+			return fail("revision_conflict", message)
+		}
+	}
+	return nil
+}
+
+// staleWebPreviews marks the job's outstanding previews stale after its
+// fetched-item history changed, and returns how many it marked.
+func staleWebPreviews(ctx context.Context, tx *store.Tx, jobID string) (int, error) {
+	stale := 0
+	for _, status := range []string{"pending", "approved"} {
+		rows, err := tx.Scan(ctx, store.Query{Kind: "proposal", JobID: jobID, State: status, Limit: 100000})
+		if err != nil {
+			return 0, err
+		}
+		if rows.Total > len(rows.Items) {
+			return 0, fail("unavailable", "The outstanding preview index exceeds the supported review limit; nothing was changed.")
+		}
+		for _, row := range rows.Items {
+			proposal, err := store.Decode[proposalRecord](row)
+			if err != nil {
+				return 0, err
+			}
+			if err = dropPlan(ctx, tx, row.ID); err != nil {
+				return 0, err
+			}
+			proposal.PlanDropped, proposal.View.Status = true, "stale"
+			proposal.View.StaleReason = "Fetched-item history changed; create a fresh preview."
+			next, err := store.Encode("proposal", row.ID, proposal)
+			if err != nil {
+				return 0, err
+			}
+			next.JobID, next.State = row.JobID, "stale"
+			if _, err = tx.Put(ctx, next, row.Version); err != nil {
+				return 0, err
+			}
+			stale++
+		}
+	}
+	return stale, nil
+}
+
+// ImportedRunID marks fetched-item records that came from a FileBridge 2.0
+// seen-ledger rather than from a 3.0 run.
+const ImportedRunID = "imported-v2"
+
+// maxSeenItems matches the preview's limit on the retained seen index.
+const maxSeenItems = 10000
+
+type ImportedSeenItem struct {
+	ItemID string     `json:"itemId"`
+	At     *time.Time `json:"at,omitempty"`
+}
+type ImportWebSeenInput struct {
+	ExpectedRevision int64              `json:"expectedRevision"`
+	Scope            string             `json:"scope"`
+	Items            []ImportedSeenItem `json:"items"`
+}
+
+// importedItemID turns a 2.0 ledger key (a URL path) into the identity the 3.0
+// worker reports for the same page, or "" when the key cannot be one.
+func importedItemID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if len(id) > 1 {
+		id = strings.TrimRight(id, "/")
+		if id == "" {
+			id = "/"
+		}
+	}
+	if !strings.HasPrefix(id, "/") || len(id) > 2048 || !utf8.ValidString(id) || strings.ContainsAny(id, " ?#\\") {
+		return ""
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) {
+			return ""
+		}
+	}
+	return id
+}
+
+// ImportWebSeen marks items from a FileBridge 2.0 seen-ledger as already fetched
+// for the job's current configuration, so 3.0 does not download them again. It
+// changes no files and starts no download. Items already fetched are left alone,
+// so importing the same ledger twice changes nothing.
+func (e *Engine) ImportWebSeen(ctx context.Context, p auth.Principal, jobID string, input ImportWebSeenInput) (model.WebSeenImport, error) {
+	var view model.WebSeenImport
+	if err := e.admin(ctx, p); err != nil {
+		return view, err
+	}
+	if input.ExpectedRevision < 1 || input.Scope == "" || len(input.Items) < 1 || len(input.Items) > maxSeenItems {
+		return view, fail("validation", "Import 1 to 10,000 items with the displayed configuration and revision.")
+	}
+	release, err := e.beginPreview(jobID, p)
+	if err != nil {
+		return view, err
+	}
+	defer release()
+	now := time.Now().UTC()
+	err = e.State.Update(ctx, func(tx *store.Tx) error {
+		view = model.WebSeenImport{}
+		owner, err := e.Auth.RevalidateTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if owner.Role != "admin" {
+			return auth.ErrForbidden
+		}
+		job, scope, err := webSeenContext(ctx, tx, jobID)
+		if err != nil {
+			return err
+		}
+		if job.View.Revision != input.ExpectedRevision || scope != input.Scope {
+			return store.ErrConflict
+		}
+		if err = noActiveRuns(ctx, tx, jobID, "Cancel or finish active work before importing fetched items."); err != nil {
+			return err
+		}
+		existing, err := tx.Scan(ctx, store.Query{Kind: "web_seen", JobID: scope, State: "complete", Limit: 1})
+		if err != nil {
+			return err
+		}
+		total := existing.Total
+		done := map[string]bool{}
+		for _, item := range input.Items {
+			itemID := importedItemID(item.ItemID)
+			if itemID == "" {
+				view.Skipped++
+				continue
+			}
+			if done[itemID] {
+				continue
+			}
+			done[itemID] = true
+			id := model.RequestKey(scope, itemID)
+			old, err := tx.Get(ctx, "web_seen", id)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if err == nil && old.State == "complete" {
+				view.AlreadyFetched++
+				continue
+			}
+			if total >= maxSeenItems {
+				return fail("validation", "This job would remember more than 10,000 fetched items, which previews cannot handle; nothing was imported.")
+			}
+			at := now
+			if item.At != nil && !item.At.IsZero() && item.At.Before(now) {
+				at = item.At.UTC()
+			}
+			next, err := store.Encode("web_seen", id, webSeen{ItemID: itemID, IssuePeriod: at.Format("2006-01"), RunID: ImportedRunID, CompletedAt: at})
+			if err != nil {
+				return err
+			}
+			next.JobID, next.State = scope, "complete"
+			if _, err = tx.Put(ctx, next, old.Version); err != nil {
+				return err
+			}
+			total++
+			view.Imported++
+		}
+		if view.Imported > 0 {
+			if view.StalePreviews, err = staleWebPreviews(ctx, tx, jobID); err != nil {
+				return err
+			}
+		}
+		view.JobID, view.At, view.By = jobID, now, owner.Name
+		return nil
+	})
+	if err == nil && view.Imported > 0 {
 		e.Events.Publish(events.Change{Kind: "job", ID: jobID, JobID: jobID})
 	}
 	return view, err
