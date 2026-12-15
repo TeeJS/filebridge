@@ -359,6 +359,7 @@ state directory and every backup must be treated as readable by whoever has it.
 | Destination unavailable | Not mounted, not enrolled, or marker mismatch | Settings shows which. See "Destinations" |
 | Web job: "spool full" | The spool limit or the free-space reserve was reached | See "Spool size" in `deploy/README.md`. Published items are kept |
 | Web job: "transfer-unsupported" | The spool is not one file system with hard links | Fix the spool location; see `deploy/README.md` |
+| Drive file failed: "destination does not support safe no-replace publication ... a hard link was refused" | The destination's file system has neither a no-replace rename nor hard links (on Unraid user shares FileBridge uses hard links) | On Unraid, turn on Settings > Global Share Settings > Tunable (support Hard Links), then run the job again |
 | The page says the address is not allowed | The browser reached the engine by another name than `FILEBRIDGE_PUBLIC_URL` | Use the public address; the proxy must pass the Host header unchanged |
 | Signed out after reload | By design; the token is kept in memory only | Sign in again |
 

@@ -45,6 +45,18 @@ jobs:
         working-directory: v3
       - run: go vet ./internal/...
         working-directory: v3
+      - name: File publication on a FUSE mount, as on an Unraid user share
+        if: runner.os == 'Linux'
+        working-directory: v3
+        run: |
+          # Unraid's /mnt/user (shfs) has no renameat2(RENAME_NOREPLACE); the writer must
+          # still publish there. The transfer tests write into t.TempDir(), so pointing
+          # TMPDIR at a bindfs mount runs the real writer on FUSE end to end.
+          sudo apt-get update -qq && sudo apt-get install -y -qq bindfs
+          mkdir -p "$RUNNER_TEMP/fuse-disk" "$RUNNER_TEMP/fuse"
+          sudo bindfs -u "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/fuse-disk" "$RUNNER_TEMP/fuse"
+          stat -f -c %T "$RUNNER_TEMP/fuse"
+          TMPDIR="$RUNNER_TEMP/fuse" go test -count=1 ./internal/transfer
       - run: go test ./cmd/filebridge
         working-directory: v3
       - run: go build ./cmd/filebridge
