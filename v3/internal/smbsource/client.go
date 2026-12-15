@@ -240,8 +240,10 @@ func (c *Client) Open(ctx context.Context, wanted drive.File) (io.ReadCloser, er
 		err = body.check()
 	}
 	if err != nil {
+		// Closing the body cancels reading, so ask whether it stalled before that.
+		stalled := ctx.Err() == nil && reading.Err() != nil
 		body.Close()
-		if ctx.Err() == nil && reading.Err() != nil {
+		if stalled {
 			err = errStalled
 		}
 		return nil, err
