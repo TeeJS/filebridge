@@ -1,17 +1,21 @@
-// User-started sign-in sessions. A headed browser runs on a private X display and is
-// shown through noVNC. No password passes through this code, and no download is accepted.
+// User-started sign-in sessions. Ordinary Chromium, with no automation attached, runs on a
+// private X display and is shown through noVNC. When the person chooses Finish, it is
+// closed and the sign-in is checked with the same kind of browser a run uses. No password
+// passes through this code, and nothing a sign-in saves is kept.
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { BrowserContext } from 'playwright'
 import { WorkerError, installGuard, openContext } from './browser.js'
 import type { Config } from './config.js'
+import type { BrowserContext } from 'playwright'
+import { startGuardProxy, startPlainBrowser } from './plain-browser.js'
+import type { GuardProxy, PlainBrowser } from './plain-browser.js'
 import type { LoginRequest, LoginSession } from './protocol.js'
 import type { ProfileLocks } from './spool.js'
 
@@ -23,7 +27,13 @@ export type LoginState = 'waiting' | 'connected' | 'expired' | 'failed'
 interface Live {
   id: string
   request: LoginRequest
-  context: BrowserContext | null
+  browser: PlainBrowser | null
+  proxy: GuardProxy | null
+  /** Set while Finish checks the sign-in; the visible browser is closed then. */
+  checking: boolean
+  /** The check or reopening under way. It has the profile open, so ending waits for it. */
+  work: Promise<unknown>
+  checkContext: BrowserContext | null
   processes: ChildProcess[]
   scratch: string
   expiresAt: number
@@ -116,7 +126,11 @@ export class LoginSessions {
     const session: Live = {
       id,
       request,
-      context: null,
+      browser: null,
+      proxy: null,
+      checking: false,
+      work: Promise.resolve(),
+      checkContext: null,
       processes: [],
       scratch,
       expiresAt: Date.now() + LEASE_MS,
@@ -133,22 +147,8 @@ export class LoginSessions {
         }),
       )
       await waitForPort(this.config.vncPort, 10_000)
-      const context = await openContext(this.config, { profile: request.profile, scratchDir: scratch, headless: false, display })
-      session.context = context
-      // Any public site may take part in a sign-in (Patreon, Google, Cloudflare checks);
-      // only the local network is off limits.
-      await installGuard(context, this.config.fixtureOrigin, () => undefined)
-      // A sign-in session never accepts files.
-      const refuse = (page: import('playwright').Page): void => {
-        page.on('download', (download) => void download.cancel().catch(() => undefined))
-      }
-      for (const page of context.pages()) refuse(page)
-      context.on('page', refuse)
-      context.on('close', () => {
-        if (this.live?.id === id) void this.finish(id, 'failed', 'The sign-in browser was closed.')
-      })
-      const page = context.pages()[0] ?? (await context.newPage())
-      await page.goto(request.rule.auth.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+      session.proxy = await startGuardProxy(this.config.fixtureOrigin)
+      await this.show(session, request.rule.auth.loginUrl)
     } catch (err) {
       await this.finish(id, 'failed', 'The sign-in browser could not be started.')
       if (err instanceof WorkerError) throw err
@@ -157,58 +157,90 @@ export class LoginSessions {
     return { id, path: `/v1/interactive/${id}/`, expiresAt: new Date(session.expiresAt).toISOString() }
   }
 
-  /** Looks for the signed-in marker on the pages already open. Never navigates. */
-  private async probeOpenPages(session: Live): Promise<boolean> {
-    if (!session.context) return false
-    const rule = session.request.rule
-    for (const page of session.context.pages()) {
-      try {
-        const host = new URL(page.url()).hostname
-        const onSite = rule.hosts.includes(host) || (this.config.fixtureOrigin !== null && host === this.config.fixtureOrigin.hostname)
-        if (!onSite) continue
-        if (rule.auth.loggedOutUrlIncludes.some((fragment) => page.url().includes(fragment))) continue
-        if ((await page.locator(rule.auth.signedInSelector).count()) > 0) return true
-      } catch {
-        // A page that is navigating cannot be probed right now.
-      }
+  /** Opens the browser the person sees. */
+  private async show(session: Live, url: string): Promise<void> {
+    const profileDir = path.join(this.config.profileDir, session.request.profile)
+    await mkdir(profileDir, { recursive: true })
+    if (!session.proxy) return
+    const browser = await startPlainBrowser({ profileDir, url, proxyPort: session.proxy.port, scratchDir: session.scratch, display: this.config.display })
+    // The session may have ended while the browser was starting.
+    if (this.live !== session) {
+      await browser.stop()
+      return
     }
-    return false
+    session.browser = browser
+    browser.child.once('exit', () => {
+      // Closed by the person, or crashed; FileBridge clears session.browser first.
+      if (this.live === session && session.browser === browser) void this.finish(session.id, 'failed', 'The sign-in browser was closed.')
+    })
+  }
+
+  /** Loads the start page with the saved profile and looks for the signed-in marker. */
+  private async signedIn(session: Live): Promise<boolean> {
+    const rule = session.request.rule
+    const context = await openContext(this.config, { profile: session.request.profile, scratchDir: session.scratch, headless: true })
+    session.checkContext = context
+    try {
+      // Cancelled or expired while the browser was starting.
+      if (this.live !== session) return false
+      await installGuard(context, this.config.fixtureOrigin, () => undefined)
+      const page = context.pages()[0] ?? (await context.newPage())
+      await page.goto(session.request.startUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 })
+      if (rule.auth.loggedOutUrlIncludes.some((fragment) => page.url().includes(fragment))) return false
+      return await page
+        .locator(rule.auth.signedInSelector)
+        .first()
+        .waitFor({ state: 'attached', timeout: 12_000 })
+        .then(() => true, () => false)
+    } finally {
+      session.checkContext = null
+      await context.close().catch(() => undefined)
+    }
   }
 
   async status(id: string): Promise<{ state: LoginState; message?: string } | null> {
-    const session = this.live?.id === id ? this.live : null
-    if (!session) return this.ended.get(id) ?? null
-    if (await this.probeOpenPages(session)) return { state: 'connected' }
-    return { state: 'waiting' }
+    // Nothing watches the visible browser, so only Finish can tell that it is signed in.
+    if (this.live?.id === id) return { state: 'waiting' }
+    return this.ended.get(id) ?? null
   }
 
-  /** Confirms the sign-in by loading the start page, then closes the browser and frees the profile. */
+  /**
+   * Closes the visible browser, which saves its cookies, and checks the sign-in. Signed in:
+   * the session ends. Otherwise the browser opens again for the person to carry on.
+   */
   async complete(id: string): Promise<{ state: LoginState; message?: string } | null> {
     const session = this.live?.id === id ? this.live : null
     if (!session) return this.ended.get(id) ?? null
-    if (!session.context) return { state: 'waiting', message: 'The sign-in browser is still starting.' }
-    const rule = session.request.rule
-    const page = await session.context.newPage()
-    try {
-      await page.goto(session.request.startUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
-      const loggedOut = rule.auth.loggedOutUrlIncludes.some((fragment) => page.url().includes(fragment))
-      const marker = loggedOut
-        ? false
-        : await page
-            .locator(rule.auth.signedInSelector)
-            .first()
-            .waitFor({ state: 'attached', timeout: 15_000 })
-            .then(() => true, () => false)
-      if (!marker) {
-        await page.close().catch(() => undefined)
-        return { state: 'waiting', message: 'The site still shows its sign-in page. Finish signing in, then try again.' }
-      }
-    } catch {
-      await page.close().catch(() => undefined)
-      return { state: 'waiting', message: 'The site could not be checked. Try again in a moment.' }
+    if (!session.browser) {
+      return { state: 'waiting', message: session.checking ? 'The sign-in is still being checked.' : 'The sign-in browser is still starting.' }
     }
-    await this.finish(id, 'connected')
-    return { state: 'connected' }
+    const browser = session.browser
+    session.browser = null
+    session.checking = true
+    let message = 'The site still shows its sign-in page. Finish signing in, then try again.'
+    let connected = false
+    try {
+      const check = browser.stop().then(() => this.signedIn(session))
+      session.work = check.catch(() => undefined)
+      connected = await check
+    } catch {
+      message = 'The site could not be checked. Try again in a moment.'
+    }
+    if (this.live !== session) return this.ended.get(id) ?? null
+    if (connected) {
+      await this.finish(id, 'connected')
+      return { state: 'connected' }
+    }
+    try {
+      const reopen = this.show(session, session.request.startUrl)
+      session.work = reopen.catch(() => undefined)
+      await reopen
+    } catch {
+      await this.finish(id, 'failed', 'The sign-in browser could not be reopened.')
+      return this.ended.get(id) ?? null
+    }
+    session.checking = false
+    return { state: 'waiting', message }
   }
 
   async abandon(id: string): Promise<void> {
@@ -229,7 +261,12 @@ export class LoginSessions {
       const oldest = this.ended.keys().next().value
       if (oldest !== undefined) this.ended.delete(oldest)
     }
-    await session.context?.close().catch(() => undefined)
+    const browser = session.browser
+    session.browser = null
+    await browser?.stop()
+    await session.checkContext?.close().catch(() => undefined)
+    await session.work
+    await session.proxy?.close()
     for (const child of session.processes.reverse()) child.kill('SIGTERM')
     await rm(session.scratch, { recursive: true, force: true }).catch(() => undefined)
     this.locks.release(session.request.profile, id)

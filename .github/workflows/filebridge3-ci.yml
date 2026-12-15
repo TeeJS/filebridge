@@ -152,6 +152,21 @@ jobs:
           echo "$health" | sed -E 's/"[^"]*[Tt]oken[^"]*":"[^"]*"/"token":"<hidden>"/g'
           echo "$health" | grep -q '"browserAvailable":true'
           echo "$health" | grep -q '"interactiveAvailable":true'
+      - name: A site sign-in opens and finishes in the real worker image
+        run: |
+          token="$(sudo cat "$FILEBRIDGE_APPDATA/worker/worker.token")"
+          call() {
+            docker run --rm --network container:filebridge3-engine curlimages/curl:latest -sS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$@"
+          }
+          # A public page stands in for a site that already shows its signed-in marker.
+          request='{"profile":"ci-sign-in","startUrl":"https://example.com/","rule":{"protocol":1,"id":"ci-sign-in","name":"CI sign-in","hosts":["example.com"],"auth":{"loginUrl":"https://example.com/","signedInSelector":"p","loggedOutUrlIncludes":[]},"listing":{"itemSelector":"a.item","maxScrolls":1},"item":{"nameSelector":"h1","prepare":[],"download":{"by":"css","selector":"a.download"}},"pathPattern":"{site}/{item}"}}'
+          opened="$(call -d "$request" http://worker:17332/v1/login-sessions)"
+          echo "$opened"
+          id="$(echo "$opened" | jq -er .id)"
+          sleep 5
+          docker top filebridge3-worker -eo pid,uid,args | grep -m 1 -- '--proxy-server'
+          call "http://worker:17332/v1/login-sessions/$id/status" | tee /dev/stderr | jq -e '.state == "waiting"'
+          call -X POST "http://worker:17332/v1/login-sessions/$id/complete" | tee /dev/stderr | jq -e '.state == "connected"'
       - name: Restart keeps the installation and does not print the token again
         run: |
           $COMPOSE down
