@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { WorkerError, installGuard, openContext } from './browser.js'
 import type { Config } from './config.js'
+import type { BrowserContext } from 'playwright'
 import { startGuardProxy, startPlainBrowser } from './plain-browser.js'
 import type { GuardProxy, PlainBrowser } from './plain-browser.js'
 import type { LoginRequest, LoginSession } from './protocol.js'
@@ -30,6 +31,9 @@ interface Live {
   proxy: GuardProxy | null
   /** Set while Finish checks the sign-in; the visible browser is closed then. */
   checking: boolean
+  /** The check or reopening under way. It has the profile open, so ending waits for it. */
+  work: Promise<unknown>
+  checkContext: BrowserContext | null
   processes: ChildProcess[]
   scratch: string
   expiresAt: number
@@ -125,6 +129,8 @@ export class LoginSessions {
       browser: null,
       proxy: null,
       checking: false,
+      work: Promise.resolve(),
+      checkContext: null,
       processes: [],
       scratch,
       expiresAt: Date.now() + LEASE_MS,
@@ -173,17 +179,21 @@ export class LoginSessions {
   private async signedIn(session: Live): Promise<boolean> {
     const rule = session.request.rule
     const context = await openContext(this.config, { profile: session.request.profile, scratchDir: session.scratch, headless: true })
+    session.checkContext = context
     try {
+      // Cancelled or expired while the browser was starting.
+      if (this.live !== session) return false
       await installGuard(context, this.config.fixtureOrigin, () => undefined)
       const page = context.pages()[0] ?? (await context.newPage())
-      await page.goto(session.request.startUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+      await page.goto(session.request.startUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 })
       if (rule.auth.loggedOutUrlIncludes.some((fragment) => page.url().includes(fragment))) return false
       return await page
         .locator(rule.auth.signedInSelector)
         .first()
-        .waitFor({ state: 'attached', timeout: 15_000 })
+        .waitFor({ state: 'attached', timeout: 12_000 })
         .then(() => true, () => false)
     } finally {
+      session.checkContext = null
       await context.close().catch(() => undefined)
     }
   }
@@ -210,8 +220,9 @@ export class LoginSessions {
     let message = 'The site still shows its sign-in page. Finish signing in, then try again.'
     let connected = false
     try {
-      await browser.stop()
-      connected = await this.signedIn(session)
+      const check = browser.stop().then(() => this.signedIn(session))
+      session.work = check.catch(() => undefined)
+      connected = await check
     } catch {
       message = 'The site could not be checked. Try again in a moment.'
     }
@@ -221,7 +232,9 @@ export class LoginSessions {
       return { state: 'connected' }
     }
     try {
-      await this.show(session, session.request.startUrl)
+      const reopen = this.show(session, session.request.startUrl)
+      session.work = reopen.catch(() => undefined)
+      await reopen
     } catch {
       await this.finish(id, 'failed', 'The sign-in browser could not be reopened.')
       return this.ended.get(id) ?? null
@@ -251,6 +264,8 @@ export class LoginSessions {
     const browser = session.browser
     session.browser = null
     await browser?.stop()
+    await session.checkContext?.close().catch(() => undefined)
+    await session.work
     await session.proxy?.close()
     for (const child of session.processes.reverse()) child.kill('SIGTERM')
     await rm(session.scratch, { recursive: true, force: true }).catch(() => undefined)

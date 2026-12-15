@@ -471,7 +471,8 @@ onMounted(() => {
           <span class="sub"> · open until {{ formatDateTime(webLogin.expiresAt) }}, in this browser only.</span>
         </p>
         <p>
-          Sign in to the site on that page, then come back here and choose Finish sign-in. FileBridge checks the
+          Sign in to the site on that page. Once the site shows you as signed in, come back here and choose Finish
+          sign-in. FileBridge checks the
           site itself; the account is not marked as signed in until that check passes.
         </p>
         <p
