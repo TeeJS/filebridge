@@ -156,7 +156,7 @@ func PrepareRestoredState(ctx context.Context, state *store.Store, expectedInsta
 		for _, row := range accounts {
 			var account model.Account
 			var google googleAccount
-			if row.ID == "google" {
+			if row.ID == "google" || row.ID == oneDriveID {
 				value, err := store.Decode[googleAccount](row)
 				if err != nil {
 					return err
@@ -171,7 +171,7 @@ func PrepareRestoredState(ctx context.Context, state *store.Store, expectedInsta
 				account = value.View
 			}
 			account.State, account.Message, account.LastCheckedAt = "needs_login", "State was restored. Verify client settings and sign in again.", &report.At
-			if row.ID == "google" {
+			if row.ID == "google" || row.ID == oneDriveID {
 				google.View, google.Token = account, nil
 				if err = putRestoredRecord(ctx, tx, row, google, "needs_login"); err != nil {
 					return err
@@ -184,11 +184,15 @@ func PrepareRestoredState(ctx context.Context, state *store.Store, expectedInsta
 			}
 			report.Accounts++
 		}
-		google, err := restoreRows(ctx, tx, "google_config")
+		clients, err := restoreRows(ctx, tx, "google_config")
 		if err != nil {
 			return err
 		}
-		for _, row := range google {
+		microsoft, err := restoreRows(ctx, tx, oneDriveConfigKind)
+		if err != nil {
+			return err
+		}
+		for _, row := range append(clients, microsoft...) {
 			value, err := store.Decode[googleSettings](row)
 			if err != nil {
 				return err

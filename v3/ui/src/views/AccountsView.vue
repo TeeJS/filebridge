@@ -5,6 +5,7 @@ import { ApiFailure, errorFields, errorMessage, isAbort } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Account, WebLoginStatus } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import OneDrivePanel from '../components/OneDrivePanel.vue'
 import { formatDateTime } from '../lib/format'
 import { googleFailure } from '../lib/googleResult'
 import type { Tone } from '../lib/format'
@@ -366,7 +367,7 @@ onMounted(() => {
     </div>
 
     <div
-      v-for="account in accounts ?? []"
+      v-for="account in (accounts ?? []).filter((item) => item.provider !== 'onedrive')"
       :key="account.id"
       class="panel"
     >
@@ -516,6 +517,12 @@ onMounted(() => {
         </template>
       </dl>
     </div>
+
+    <OneDrivePanel
+      v-if="accounts && (canWrite || accounts.some((item) => item.provider === 'onedrive'))"
+      :account="accounts.find((item) => item.provider === 'onedrive') ?? null"
+      @changed="load"
+    />
 
     <form
       v-if="canWrite && data.config"

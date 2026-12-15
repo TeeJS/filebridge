@@ -193,12 +193,7 @@ func (e *Engine) processClaims(ctx context.Context, clock func() time.Time) erro
 }
 
 // scheduleAccount names the account record a job signs in with.
-func scheduleAccount(job jobRecord) string {
-	if job.View.Provider == "web" && job.View.Web != nil && job.View.Web.RuleID != "" {
-		return job.View.Web.RuleID
-	}
-	return "google"
-}
+func scheduleAccount(job jobRecord) string { return sourceAccount(job.View.JobDraft) }
 
 // accountVersion is the stored version of an account record, or 0 when there is none.
 func accountVersion(ctx context.Context, tx *store.Tx, id string) (int64, error) {

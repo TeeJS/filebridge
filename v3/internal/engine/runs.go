@@ -538,7 +538,11 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 	if err != nil {
 		return e.finish(closing, id, "failed", "The approved plan for this run could not be read; create a fresh preview.") != nil
 	}
-	source := e.driveSource()
+	provider, err := e.jobProvider(ctx, run.View.JobID)
+	if err != nil {
+		return e.finish(closing, id, "failed", "The job of this run could not be read.") != nil
+	}
+	source := e.folderSource(provider)
 	_, writer, _, err := e.rootWithBinding(run.DestinationRootID, &run.RootBinding)
 	if err != nil {
 		return e.finish(closing, id, "failed", safeMessage(err)) != nil
@@ -601,7 +605,7 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 		var result transfer.Result
 		if openErr == nil {
 			size, _ := copy.File.ByteSize()
-			result, openErr = writer.Write(ctx, transfer.Spec{RunID: id, RootID: run.DestinationRootID, RelativePath: copy.RelativePath, ExpectedBytes: size, ExpectedMD5: copy.File.MD5, ExpectedSHA256: copy.File.SHA256, Destination: copy.Destination, ModifiedAt: copy.File.ModifiedAt(), RootBinding: run.RootBinding, BeforePublish: func(check context.Context) error { return e.checkPublication(check, run) }}, body)
+			result, openErr = writer.Write(ctx, transfer.Spec{RunID: id, RootID: run.DestinationRootID, RelativePath: copy.RelativePath, ExpectedBytes: size, ExpectedMD5: copy.File.MD5, ExpectedSHA256: copy.File.SHA256, ExpectedQuickXor: copy.File.QuickXor, Destination: copy.Destination, ModifiedAt: copy.File.ModifiedAt(), RootBinding: run.RootBinding, BeforePublish: func(check context.Context) error { return e.checkPublication(check, run) }}, body)
 			body.Close()
 			e.recoverPublicationRefusal(ctx, run, writer, openErr)
 		}

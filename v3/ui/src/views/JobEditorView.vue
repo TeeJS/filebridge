@@ -122,8 +122,8 @@ function buildDraft(): JobDraft {
     allowedHosts: splitLines(form.allowedHosts),
     schedule,
     compare: { ...form.compare },
-    // Drive only; the control is hidden for a web job, so a value left over from Drive is not sent.
-    subfolderFromSource: form.provider === 'drive' && form.subfolderFromSource,
+    // Folder sources only; the control is hidden for a web job, so a leftover value is not sent.
+    subfolderFromSource: form.provider !== 'web' && form.subfolderFromSource,
     include: splitLines(form.include),
     exclude: splitLines(form.exclude),
     includeGroups: [...form.includeGroups],
@@ -251,6 +251,9 @@ onMounted(async () => {
           <option value="drive">
             Google Drive folder
           </option>
+          <option value="onedrive">
+            OneDrive folder (personal account)
+          </option>
           <option value="web">
             Web site (signed-in download)
           </option>
@@ -262,7 +265,7 @@ onMounted(async () => {
       </div>
 
       <div class="field">
-        <label for="job-source">{{ form.provider === 'drive' ? 'Drive folder link' : 'Start page address' }}</label>
+        <label for="job-source">{{ { drive: 'Drive folder link', onedrive: 'OneDrive folder link', web: 'Start page address' }[form.provider] }}</label>
         <input
           id="job-source"
           v-model="form.sourceUrl"
@@ -273,7 +276,11 @@ onMounted(async () => {
           :disabled="readOnly"
         >
         <span
-          v-if="form.provider === 'drive'"
+          v-if="form.provider === 'onedrive'"
+          class="hint"
+        >The address of the open folder in OneDrive, or a link made with Share. Connect OneDrive in Accounts first.</span>
+        <span
+          v-if="form.provider !== 'web'"
           class="hint"
         >For a link that changes each month, paste the new one here, or let an agent bring it.</span>
         <span
@@ -419,7 +426,7 @@ onMounted(async () => {
           >{{ fields.issueMonth }}</span>
         </div>
         <label
-          v-if="form.provider === 'drive'"
+          v-if="form.provider !== 'web'"
           class="check"
         >
           <input
@@ -551,7 +558,7 @@ onMounted(async () => {
             </option>
           </select>
           <span
-            v-if="form.authority === 'autonomous' && form.provider === 'drive'"
+            v-if="form.authority === 'autonomous' && form.provider !== 'web'"
             class="hint"
           >An agent may also bring a new folder link or issue month for this job. FileBridge saves it here and downloads the files.</span>
           <span
@@ -639,7 +646,7 @@ onMounted(async () => {
           that already exists with different content is kept, not replaced, and that item is reported for review.
         </p>
         <div
-          v-if="form.provider === 'drive'"
+          v-if="form.provider !== 'web'"
           class="field"
         >
           <label for="job-mode">Download</label>
@@ -657,7 +664,7 @@ onMounted(async () => {
           </select>
         </div>
         <div
-          v-if="form.provider === 'drive' && form.compare.mode === 'changed'"
+          v-if="form.provider !== 'web' && form.compare.mode === 'changed'"
           class="field"
         >
           <span class="label">A file counts as changed when it differs in</span>

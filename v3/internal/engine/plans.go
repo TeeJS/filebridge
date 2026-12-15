@@ -66,13 +66,13 @@ func sameDraft(a, b model.JobDraft) bool {
 }
 
 // withinAutonomy reports whether a previewed draft is covered by the owner's "may
-// proceed without approval" setting: the job as saved, or a Drive job with only a new
-// folder link or issue month. That is the monthly update an agent does on its own.
+// proceed without approval" setting: the job as saved, or a Google Drive or OneDrive job
+// with only a new folder link or issue month. That is the monthly update an agent does on its own.
 func withinAutonomy(job, previewed model.JobDraft) bool {
 	if job.Authority != "autonomous" {
 		return false
 	}
-	if job.Provider == "drive" {
+	if job.Provider != "web" {
 		job.SourceURL, job.IssueMonth = previewed.SourceURL, previewed.IssueMonth
 	}
 	return sameDraft(job, previewed)

@@ -69,7 +69,7 @@ func (e *Engine) SaveRule(ctx context.Context, p auth.Principal, id string, defi
 	if err := e.admin(ctx, p); err != nil {
 		return model.SiteRule{}, err
 	}
-	if !ruleID.MatchString(id) || id == "google" {
+	if !ruleID.MatchString(id) || id == "google" || id == oneDriveID {
 		return model.SiteRule{}, validation(map[string]string{"definition.id": "Use a unique lower-case site rule ID of 2 to 40 characters."})
 	}
 	var rule browserworker.Rule

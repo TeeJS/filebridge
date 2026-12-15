@@ -107,10 +107,8 @@ func (e *Engine) permittedSources(ctx context.Context, p auth.Principal, scope s
 		if err != nil {
 			return nil, err
 		}
-		if job.View.Provider == "drive" {
-			out["google"] = true
-		} else if job.View.Web != nil {
-			out[job.View.Web.RuleID] = true
+		if job.View.Provider != "web" || job.View.Web != nil {
+			out[sourceAccount(job.View.JobDraft)] = true
 		}
 	}
 	return out, nil
@@ -151,8 +149,8 @@ func (e *Engine) latestRun(ctx context.Context, job model.Job) (model.Job, error
 		job.LastRun = &value.View
 		job.NeedsLogin = value.View.State == "needs_login"
 	}
-	if job.Provider == "drive" {
-		row, err := e.State.Get(ctx, "account", "google")
+	if job.Provider != "web" {
+		row, err := e.State.Get(ctx, "account", sourceAccount(job.JobDraft))
 		if errors.Is(err, store.ErrNotFound) {
 			job.NeedsLogin = true
 		} else if err != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/TeeJS/filebridge/v3/internal/onedrivelink"
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
 	"github.com/robfig/cron/v3"
 )
@@ -293,6 +294,7 @@ type Config struct {
 	WorkerAvailable   bool         `json:"workerAvailable"`
 	WebhookConfigured bool         `json:"webhookConfigured"`
 	Google            GoogleConfig `json:"google"`
+	OneDrive          GoogleConfig `json:"oneDrive"`
 	Scopes            []string     `json:"scopes"`
 }
 type Recovery struct {
@@ -413,6 +415,9 @@ func (j *JobDraft) Defaults(zone string) {
 	if j.Provider == "drive" && len(j.AllowedHosts) == 0 {
 		j.AllowedHosts = []string{"drive.google.com"}
 	}
+	if j.AllowedHosts == nil {
+		j.AllowedHosts = []string{}
+	}
 	if j.Provider == "web" && j.Web == nil {
 		j.Web = &WebOptions{}
 	}
@@ -423,8 +428,8 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	if strings.TrimSpace(j.Name) == "" || len(j.Name) > 160 {
 		fields["name"] = "Enter a name of at most 160 characters."
 	}
-	if j.Provider != "drive" && j.Provider != "web" {
-		fields["provider"] = "Choose Google Drive or Web."
+	if j.Provider != "drive" && j.Provider != "onedrive" && j.Provider != "web" {
+		fields["provider"] = "Choose Google Drive, OneDrive or Web."
 	}
 	if j.Authority != "approval" && j.Authority != "autonomous" {
 		fields["authority"] = "Choose approval or bounded autonomous operation."
@@ -455,6 +460,11 @@ func (j JobDraft) Validate(roots []Root) map[string]string {
 	}
 	if j.Provider == "drive" {
 		if _, err := DriveFolderID(j.SourceURL); err != nil {
+			fields["sourceUrl"] = err.Error()
+		}
+	}
+	if j.Provider == "onedrive" {
+		if _, err := onedrivelink.FolderID(j.SourceURL); err != nil {
 			fields["sourceUrl"] = err.Error()
 		}
 	}
