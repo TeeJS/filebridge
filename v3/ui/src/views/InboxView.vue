@@ -3,11 +3,11 @@
 import { computed, ref } from 'vue'
 import { errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
-import type { Account, LoginSession, Proposal, RecoveryIssue } from '../api/types'
+import type { Account, InboxItem, LoginSession, Proposal, RecoveryIssue } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ProposalPanel from '../components/ProposalPanel.vue'
 import { formatBytes, formatCount, formatDateTime, runStateText } from '../lib/format'
-import { data, scheduleRefresh } from '../stores/data'
+import { data, refresh, scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
 
 const openId = ref('')
@@ -32,6 +32,71 @@ const nothing = computed(
     failures.value.length === 0 &&
     recoveries.value.length === 0,
 )
+
+const read = computed(() => new Set(data.inbox?.read ?? []))
+const markable = computed<InboxItem[]>(() => [
+  ...proposals.value.map((proposal): InboxItem => ({ kind: 'proposal', id: proposal.id })),
+  ...failures.value.map((run): InboxItem => ({ kind: 'run', id: run.id })),
+])
+const unread = computed(() => markable.value.filter((item) => !isRead(item.kind, item.id)))
+/** What Clear all will remove, fixed when the question is asked. */
+const clearing = ref<{ proposalIds: string[]; failures: number; failuresThrough?: string } | null>(null)
+const clearError = ref('')
+
+function isRead(kind: InboxItem['kind'], id: string): boolean {
+  return read.value.has(`${kind}:${id}`)
+}
+
+async function mark(action: 'read' | 'unread' | 'dismiss', items: InboxItem[]): Promise<void> {
+  if (items.length === 0) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api.markInbox(action, items)
+    await refresh()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** Opening an entry reads it. Failing to record that must not get in the way. */
+function markOpened(kind: InboxItem['kind'], id: string): void {
+  if (!canWrite.value || isRead(kind, id)) return
+  api.markInbox('read', [{ kind, id }]).then(scheduleRefresh, () => undefined)
+}
+
+function review(proposal: Proposal): void {
+  openId.value = openId.value === proposal.id ? '' : proposal.id
+  if (openId.value) markOpened('proposal', proposal.id)
+}
+
+function askClear(): void {
+  const ended = failures.value.map((run) => run.finishedAt ?? run.createdAt).sort((a, b) => Date.parse(b) - Date.parse(a))
+  clearError.value = ''
+  clearing.value = {
+    proposalIds: proposals.value.map((proposal) => proposal.id),
+    failures: ended.length,
+    ...(ended[0] ? { failuresThrough: ended[0] } : {}),
+  }
+}
+
+async function clearAll(): Promise<void> {
+  const plan = clearing.value
+  if (!plan || busy.value) return
+  busy.value = true
+  clearError.value = ''
+  try {
+    await api.clearInbox({ proposalIds: plan.proposalIds, ...(plan.failuresThrough ? { failuresThrough: plan.failuresThrough } : {}) })
+    clearing.value = null
+    await refresh()
+  } catch (err) {
+    clearError.value = errorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
 
 function rootLabel(rootId: string): string {
   return data.config?.roots.find((root) => root.id === rootId)?.label ?? rootId
@@ -85,6 +150,25 @@ async function recordReview(): Promise<void> {
         <h1>Inbox</h1>
         <p>Items that are waiting for you.</p>
       </div>
+      <div
+        v-if="canWrite && markable.length > 0"
+        class="actions"
+      >
+        <button
+          type="button"
+          :disabled="busy || unread.length === 0"
+          @click="mark('read', unread)"
+        >
+          Mark all read
+        </button>
+        <button
+          type="button"
+          :disabled="busy"
+          @click="askClear"
+        >
+          Clear all…
+        </button>
+      </div>
     </div>
 
     <div
@@ -126,21 +210,45 @@ async function recordReview(): Promise<void> {
           style="margin-bottom: 0"
         >
           <div>
-            <div class="name">
-              {{ jobName(proposal) }}
+            <div :class="{ name: !isRead('proposal', proposal.id) }">
+              <span
+                v-if="!isRead('proposal', proposal.id)"
+                class="dot warn"
+                role="img"
+                aria-label="Unread"
+              />{{ jobName(proposal) }}
             </div>
             <div class="sub">
               {{ formatCount(proposal.preview.counts.files) }} files · {{ formatBytes(proposal.preview.counts.bytes) }} ·
               proposed by {{ proposal.proposer }} · {{ formatDateTime(proposal.createdAt) }}
             </div>
           </div>
-          <button
-            type="button"
-            :aria-expanded="openId === proposal.id"
-            @click="openId = openId === proposal.id ? '' : proposal.id"
-          >
-            {{ openId === proposal.id ? 'Hide' : 'Review' }}
-          </button>
+          <div class="actions">
+            <button
+              type="button"
+              :aria-expanded="openId === proposal.id"
+              @click="review(proposal)"
+            >
+              {{ openId === proposal.id ? 'Hide' : 'Review' }}
+            </button>
+            <template v-if="canWrite">
+              <button
+                type="button"
+                :disabled="busy"
+                @click="mark(isRead('proposal', proposal.id) ? 'unread' : 'read', [{ kind: 'proposal', id: proposal.id }])"
+              >
+                {{ isRead('proposal', proposal.id) ? 'Mark unread' : 'Mark read' }}
+              </button>
+              <button
+                type="button"
+                title="Rejects this preview and removes it from the Inbox"
+                :disabled="busy"
+                @click="mark('dismiss', [{ kind: 'proposal', id: proposal.id }])"
+              >
+                Reject
+              </button>
+            </template>
+          </div>
         </div>
         <div
           v-if="openId === proposal.id"
@@ -208,19 +316,53 @@ async function recordReview(): Promise<void> {
       <h2>Failed runs</h2>
       <div class="table-wrap">
         <table class="stack">
-          <thead><tr><th>Job</th><th>When</th><th>Result</th><th>Reason</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Job</th><th>When</th><th>Result</th><th>Reason</th><th v-if="canWrite">
+                Actions
+              </th>
+            </tr>
+          </thead>
           <tbody>
             <tr
               v-for="run in failures"
               :key="run.id"
             >
-              <td><RouterLink :to="{ name: 'run', params: { id: run.id } }">{{ run.jobName }}</RouterLink></td>
+              <td>
+                <span
+                  v-if="!isRead('run', run.id)"
+                  class="dot warn"
+                  role="img"
+                  aria-label="Unread"
+                /><RouterLink
+                  :to="{ name: 'run', params: { id: run.id } }"
+                  @click="markOpened('run', run.id)"
+                >{{ run.jobName }}</RouterLink>
+              </td>
               <td>{{ formatDateTime(run.finishedAt ?? run.createdAt) }}</td>
               <td class="tone-bad">
                 {{ runStateText(run.state) }}
               </td>
               <td class="wrap">
                 {{ run.error ?? '' }}
+              </td>
+              <td v-if="canWrite">
+                <div class="actions">
+                  <button
+                    type="button"
+                    :disabled="busy"
+                    @click="mark(isRead('run', run.id) ? 'unread' : 'read', [{ kind: 'run', id: run.id }])"
+                  >
+                    {{ isRead('run', run.id) ? 'Mark unread' : 'Mark read' }}
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="busy"
+                    @click="mark('dismiss', [{ kind: 'run', id: run.id }])"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -269,6 +411,32 @@ async function recordReview(): Promise<void> {
         </table>
       </div>
     </section>
+    <ConfirmDialog
+      v-if="clearing"
+      title="Clear the Inbox?"
+      message="Failed runs stay in History and no files are changed. Sign-ins and files kept for review stay here until they are done."
+      confirm-label="Clear all"
+      cancel-label="Go back"
+      :busy="busy"
+      @cancel="clearing = null"
+      @confirm="clearAll"
+    >
+      <ul>
+        <li v-if="clearing.proposalIds.length > 0">
+          {{ clearing.proposalIds.length }} waiting {{ clearing.proposalIds.length === 1 ? 'preview' : 'previews' }} will be <strong>rejected</strong>. Nothing from them is downloaded; run the job again for a new one.
+        </li>
+        <li v-if="clearing.failures > 0">
+          {{ clearing.failures }} failed {{ clearing.failures === 1 ? 'run' : 'runs' }} will be removed from the Inbox.
+        </li>
+      </ul>
+      <div
+        v-if="clearError"
+        class="notice bad"
+        role="alert"
+      >
+        {{ clearError }}
+      </div>
+    </ConfirmDialog>
     <ConfirmDialog
       v-if="reviewing"
       title="Record recovery review"

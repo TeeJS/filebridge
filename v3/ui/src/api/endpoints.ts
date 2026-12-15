@@ -11,6 +11,7 @@ import type {
   ImportSeenInput,
   ImportSeenResult,
   Inbox,
+  InboxItem,
   Job,
   JobDraft,
   LoginSession,
@@ -91,6 +92,10 @@ export const api = {
   cancelRun: (runId: string): Promise<Run> => request('POST', `/runs/${id(runId)}/cancel`, {}),
 
   inbox: (): Promise<Inbox> => request('GET', '/inbox'),
+  markInbox: (action: 'read' | 'unread' | 'dismiss', items: InboxItem[]): Promise<Ok> =>
+    request('POST', '/inbox/mark', { action, items }),
+  clearInbox: (body: { proposalIds: string[]; failuresThrough?: string }): Promise<Ok> =>
+    request('POST', '/inbox/clear', body),
   reviewRecovery: (recoveryId: string, expectedVersion: number): Promise<RecoveryReview> =>
     request('POST', `/recoveries/${id(recoveryId)}/reviewed`, { expectedVersion, confirmReviewed: true }),
 

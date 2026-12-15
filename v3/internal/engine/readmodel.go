@@ -40,7 +40,7 @@ func (e *Engine) EventVisible(ctx context.Context, p auth.Principal, change even
 		return err == nil && allowed[change.ID]
 	case "settings":
 		return current.HasScope("jobs:read")
-	case "recovery":
+	case "recovery", "inbox":
 		return current.Role == "admin"
 	default:
 		return false

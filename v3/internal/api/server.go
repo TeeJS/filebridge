@@ -178,6 +178,20 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		return e.CancelRun(r.Context(), p, r.PathValue("id"))
 	})
 	route("GET /api/v1/inbox", func(p auth.Principal, r *http.Request) (any, error) { return e.Inbox(r.Context(), p) })
+	route("POST /api/v1/inbox/mark", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.InboxMarkInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return ok{true}, e.MarkInbox(r.Context(), p, input)
+	})
+	route("POST /api/v1/inbox/clear", func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.InboxClearInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return ok{true}, e.ClearInbox(r.Context(), p, input)
+	})
 	route("POST /api/v1/recoveries/{id}/reviewed", func(p auth.Principal, r *http.Request) (any, error) {
 		var input struct {
 			ExpectedVersion int64 `json:"expectedVersion"`

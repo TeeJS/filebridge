@@ -351,7 +351,7 @@ func (e *Engine) CancelRun(ctx context.Context, p auth.Principal, id string) (mo
 	return view, err
 }
 func (e *Engine) Inbox(ctx context.Context, p auth.Principal) (model.Inbox, error) {
-	out := model.Inbox{Proposals: []model.Proposal{}, SignIns: []model.Account{}, Failures: []model.Run{}, Recoveries: []model.Recovery{}}
+	out := model.Inbox{Proposals: []model.Proposal{}, SignIns: []model.Account{}, Failures: []model.Run{}, Recoveries: []model.Recovery{}, Read: []string{}}
 	if p.HasScope("proposals:read") {
 		proposals, err := e.ListProposals(ctx, p, "", "pending", 0, 200)
 		if err != nil {
@@ -378,6 +378,11 @@ func (e *Engine) Inbox(ctx context.Context, p auth.Principal) (model.Inbox, erro
 		out.Failures = runs.Items
 		out.Recoveries, err = e.Recoveries(ctx, p)
 		if err != nil {
+			return out, err
+		}
+	}
+	if p.Role == "admin" {
+		if err := e.ownerInbox(ctx, &out); err != nil {
 			return out, err
 		}
 	}
