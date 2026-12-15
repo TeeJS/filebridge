@@ -1,5 +1,7 @@
 # Phase 2 plan
 
+**Status: PROPOSED — needs T.J.** Every recommendation, order and design choice below is a proposal.
+
 Plan only. Nothing here is built, and nothing here starts until Phase 1 is in use and the
 owner says go. Written 2026-12-14. Items marked **check** are not verified yet.
 
