@@ -68,6 +68,9 @@ func (e *Engine) planPreview(ctx context.Context, p auth.Principal, jobID, scope
 		if err != nil {
 			return drive.Plan{}, nil, err
 		}
+		if draft, err = withFilterGroups(ctx, e.State, draft); err != nil {
+			return drive.Plan{}, nil, err
+		}
 		sourceURL, _ := url.Parse(draft.SourceURL)
 		planned, err := drive.PlanDrive(e.driveProgress(ctx, jobID), e.driveSource(), root, draft, folderID, sourceURL.Query().Get("resourcekey"), runDate)
 		return planned, nil, err

@@ -5,6 +5,7 @@ import type {
   AgentCredential,
   Config,
   CredentialDraft,
+  FilterGroup,
   FolderList,
   ForgetSeenInput,
   ForgetSeenResult,
@@ -120,6 +121,13 @@ export const api = {
     request('POST', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}/complete`, {}, signal),
   closeWebLogin: (ruleId: string, leaseId: string): Promise<unknown> =>
     request('DELETE', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}`, {}),
+
+  filters: (): Promise<FilterGroup[]> => request('GET', '/filters'),
+  saveFilter: (group: { id: string; name: string; patterns: string[] }): Promise<FilterGroup> => {
+    const body = { name: group.name, patterns: group.patterns }
+    return group.id === '' ? request('POST', '/filters', body) : request('PUT', `/filters/${id(group.id)}`, body)
+  },
+  deleteFilter: (groupId: string): Promise<Ok> => request('DELETE', `/filters/${id(groupId)}`, {}),
 
   rules: (): Promise<SiteRule[]> => request('GET', '/rules'),
   ruleDefinition: (ruleId: string): Promise<{ definition: unknown }> => request('GET', `/rules/${id(ruleId)}`),

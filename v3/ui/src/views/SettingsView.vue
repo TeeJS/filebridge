@@ -4,6 +4,7 @@ import { errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { AgentCredential, CredentialDraft, SiteRule } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import FilterGroupsPanel from '../components/FilterGroupsPanel.vue'
 import { formatDate, formatDateTime } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
 import { canWrite, session } from '../stores/session'
@@ -419,6 +420,8 @@ onMounted(() => {
           </div>
         </form>
       </section>
+
+      <FilterGroupsPanel />
 
       <section class="panel">
         <h2>Site rules</h2>

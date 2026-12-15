@@ -95,7 +95,10 @@ type JobDraft struct {
 	SubfolderFromSource bool        `json:"subfolderFromSource"`
 	Include             []string    `json:"include"`
 	Exclude             []string    `json:"exclude"`
-	Web                 *WebOptions `json:"web,omitempty"`
+	// IDs of saved pattern groups whose patterns apply on top of Include and Exclude.
+	IncludeGroups []string    `json:"includeGroups,omitempty"`
+	ExcludeGroups []string    `json:"excludeGroups,omitempty"`
+	Web           *WebOptions `json:"web,omitempty"`
 }
 type Job struct {
 	JobDraft
@@ -114,6 +117,13 @@ type Root struct {
 	Path      string `json:"path"`
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+}
+
+// FilterGroup is a named set of file patterns that jobs can refer to.
+type FilterGroup struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Patterns []string `json:"patterns"`
 }
 
 // FolderList is what a folder inside a storage location contains, folders only.

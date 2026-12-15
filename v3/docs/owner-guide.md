@@ -103,6 +103,8 @@ before the image name.
    one. A path pasted from Windows is converted; a network
    path (`\\server\share\...`) is refused, because the folder starts inside the storage
    location. For a web job, leave "Most items per run" empty to fetch every new item.
+   Under "Which files", **Groups** picks saved sets of patterns from Settings; editing a
+   group there changes every job that uses it, and never restarts a web job's history.
 7. **Preview** the job. The preview starts as soon as you open it. Drive lists exact file actions and destinations. Web previews
    identify authorized items/folders; file totals remain unknown until staging. A preview
    records an authorization proposal but changes no destination bytes. Read it.
