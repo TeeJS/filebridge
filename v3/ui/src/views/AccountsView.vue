@@ -315,7 +315,7 @@ onMounted(() => {
     <div class="page-head">
       <div>
         <h1>Accounts</h1>
-        <p>Sign-ins FileBridge uses to reach your sources. Passwords are never typed into this page.</p>
+        <p>Sign-ins FileBridge uses to reach your sources. Only a file server's own sign-in is entered here; for everything else you sign in on the site itself.</p>
       </div>
     </div>
 
