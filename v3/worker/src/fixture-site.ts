@@ -97,7 +97,8 @@ export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Pr
     const drop = DROPS.find(([id]) => url.pathname === `/drops/${id}`)
     if (drop) {
       const links = drop[1].map((id) => `<a class="item" href="/projects/${id}">${id}</a>`).join('')
-      send(res, 200, 'text/html', page(drop[0], `<div id="account">member</div><h1>Theme of ${drop[0]}</h1>${links}`))
+      const late = JSON.stringify(`<h1>Theme of ${drop[0]}</h1>${links}`)
+      send(res, 200, 'text/html', page(drop[0], `<div id="account">member</div><header><a class="item" href="/projects/old">A notice</a></header><main></main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${late.replaceAll('<', '\\u003c')} }, 400)</script>`))
       return
     }
     const item = /^\/projects\/([a-z]+)$/.exec(url.pathname)

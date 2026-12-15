@@ -233,7 +233,8 @@ test('seen items are skipped, itemIds restrict the run, and maxItems 0 fetches n
 
 test('a limit on drops opens only the newest unfinished ones', async () => {
   await signIn()
-  const listing = { itemSelector: 'a.item', collectionSelector: 'a.drop', collectionNameSelector: 'h1', maxScrolls: 0 }
+  // Only the grid counts: the notices at the top link to items too.
+  const listing = { itemSelector: 'main a.item', collectionSelector: 'a.drop', collectionNameSelector: 'h1', maxScrolls: 0 }
   const look = async (overrides: Partial<Task>): Promise<{ events: WorkerEvent[]; opened: string[] }> => {
     site.hits.length = 0
     const events = await run(task({ kind: 'preview', startUrl: `${site.origin}/drops`, rule: { ...rule(), listing, pathPattern: '{collection}/{item}' }, ...overrides }))
