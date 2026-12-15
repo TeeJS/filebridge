@@ -99,12 +99,24 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return model.Proposal{}, err
 	}
-	finishPreview, err := e.beginPreview(jobID, p)
+	place, err := e.previewPlace(ctx, jobID, p)
 	if err != nil {
 		return model.Proposal{}, err
 	}
-	defer finishPreview()
-	if err = e.State.Update(ctx, func(tx *store.Tx) error {
+	defer place.leave()
+	// The limit counts from here, so waiting in line uses none of it.
+	working, stop := context.WithTimeout(place.ctx, PreviewLimit)
+	defer stop()
+	proposal, err := e.previewNow(working, p, jobID, input, scope, key, hash)
+	if err != nil {
+		return proposal, place.explain(err)
+	}
+	return proposal, nil
+}
+
+// previewNow makes the preview once it has its place.
+func (e *Engine) previewNow(ctx context.Context, p auth.Principal, jobID string, input model.PreviewRequest, scope, key, hash string) (model.Proposal, error) {
+	if err := e.State.Update(ctx, func(tx *store.Tx) error {
 		return previewCapacity(ctx, tx, jobID, p, time.Now())
 	}); err != nil {
 		return model.Proposal{}, err

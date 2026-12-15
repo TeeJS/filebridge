@@ -56,6 +56,7 @@ async function cancel(preview: PreviewActivity): Promise<void> {
       />
     </span>
     <div
+      v-if="!preview.waiting"
       class="meter unknown"
       role="progressbar"
       aria-label="Preview progress"

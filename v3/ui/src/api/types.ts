@@ -136,7 +136,7 @@ export interface ForgetSeenResult { jobId: string; forgotten: number; stalePrevi
 export interface ImportSeenInput { expectedRevision: number; scope: string; items: { itemId: string; at?: string }[] }
 export interface ImportSeenResult { jobId: string; imported: number; alreadyFetched: number; skipped: number; stalePreviews: number; at: string; by: string }
 /** A preview, or the planning step of a run, that is working right now. */
-export interface PreviewActivity { jobId: string; jobName: string; scheduled: boolean; startedAt: string; phase: string; detail?: string; done: number; cancelling: boolean }
+export interface PreviewActivity { jobId: string; jobName: string; scheduled: boolean; startedAt: string; phase: string; detail?: string; done: number; waiting: boolean; cancelling: boolean }
 export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[]; recoveries?: RecoveryIssue[]; read?: string[] }
 export interface InboxItem { kind: 'proposal' | 'run'; id: string }
 export interface LoginSession { id: string; url: string; expiresAt: string }
