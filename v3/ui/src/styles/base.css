@@ -110,12 +110,17 @@ td.wrap { overflow-wrap: anywhere; }
 .path-file:only-child { max-width: 100%; }
 td.path-cell { width: 70%; max-width: 0; }
 table.jobs td.path-cell { width: 99%; min-width: 9rem; }
+/* The job list and the status bars use one text size; a job's name differs only in weight. */
+table.jobs, .runbar { font-size: 1rem; }
+table.jobs .name, .runbar .name { font-size: inherit; font-weight: 600; color: var(--text); }
+table.jobs td > a, .runbar a.name { text-decoration: none; }
+table.jobs td > a:hover, .runbar a.name:hover { text-decoration: underline; }
 table.jobs .name { width: max-content; max-width: 20rem; }
 table.jobs .actions { flex-wrap: nowrap; }
 @media (min-width: 821px) and (max-width: 1600px) {
-  table.jobs { font-size: 0.95rem; }
+  table.jobs, .runbar { font-size: 0.95rem; }
   table.jobs th, table.jobs td { padding-left: 0.5rem; padding-right: 0.5rem; }
-  table.jobs .name { max-width: 11rem; font-size: 1.1rem; }
+  table.jobs .name { max-width: 11rem; }
 }
 td.num, th.num { text-align: right; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
