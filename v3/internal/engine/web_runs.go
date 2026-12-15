@@ -17,6 +17,15 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
 
+// workerReason is what the browser worker says went wrong with an item. The text is
+// cleaned on arrival; addresses are taken out here.
+func workerReason(event browserworker.Event, otherwise string) string {
+	if event.Error == "" {
+		return otherwise
+	}
+	return safeMessage(errors.New(event.Error))
+}
+
 func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan webPlan, writer *transfer.Writer) bool {
 	closing := context.WithoutCancel(parent)
 	if len(plan.Items) == 0 {
@@ -84,7 +93,7 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 			completed[item.ID] = true
 			if !event.OK {
 				failures++
-				return e.recordOutcome(closing, run.View.ID, model.FileOutcome{RelativePath: path.Join(plan.Destination, item.Folder), State: "failed", Message: "This source item could not be downloaded completely; it remains unseen."})
+				return e.recordOutcome(closing, run.View.ID, model.FileOutcome{RelativePath: path.Join(plan.Destination, item.Folder), State: "failed", Message: workerReason(event, "This item could not be downloaded completely.") + " Nothing of it was saved; the next run tries again."})
 			}
 			if active.ID != item.ID {
 				return fail("unavailable", "The worker completed an item without its authorized start.")
