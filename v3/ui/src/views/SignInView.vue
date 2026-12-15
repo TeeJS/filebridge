@@ -17,9 +17,9 @@ async function submit(): Promise<void> {
     await signInWithToken(value)
     return
   }
-  const value = password.value
-  password.value = ''
-  await signIn(username.value, value)
+  // The password stays in its field until the answer, so that a password manager can save it.
+  await signIn(username.value, password.value)
+  if (session.status !== 'signed_in') password.value = ''
 }
 
 function change(toToken: boolean): void {
@@ -61,7 +61,7 @@ function change(toToken: boolean): void {
             autocomplete="username"
             autocapitalize="off"
             spellcheck="false"
-            :disabled="checking"
+            :readonly="checking"
           >
         </div>
         <div class="field">
@@ -73,7 +73,7 @@ function change(toToken: boolean): void {
             name="password"
             required
             autocomplete="current-password"
-            :disabled="checking"
+            :readonly="checking"
           >
         </div>
       </template>

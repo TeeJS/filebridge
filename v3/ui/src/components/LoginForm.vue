@@ -34,8 +34,8 @@ async function save(): Promise<void> {
   busy.value = true
   try {
     await saveLogin(username.value.trim(), password.value)
-    password.value = ''
-    again.value = ''
+    // The form goes away now. Emptying the fields first would leave a password manager
+    // with nothing to save.
     emit('saved')
   } catch (err) {
     fields.value = errorFields(err)
@@ -55,6 +55,7 @@ async function save(): Promise<void> {
       <label for="login-name">Username</label>
       <input
         id="login-name"
+        name="username"
         v-model="username"
         type="text"
         required
@@ -73,6 +74,7 @@ async function save(): Promise<void> {
       <label for="login-password">Password</label>
       <input
         id="login-password"
+        name="new-password"
         v-model="password"
         type="password"
         required
@@ -89,6 +91,7 @@ async function save(): Promise<void> {
       <label for="login-again">Password again</label>
       <input
         id="login-again"
+        name="confirm-password"
         v-model="again"
         type="password"
         required
