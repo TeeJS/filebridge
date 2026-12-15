@@ -12,6 +12,12 @@ T.J. (room, 2026-12-11): 3.0 is a rewrite; do not keep past behaviour where it m
 - **Safety** (binding): root must be a folder (4.1), an incomplete listing never leads to a delete (4.6), a failed download never damages the existing file (4.5).
 - **Legacy, free to change**: request details beyond what Google requires, retry counts and waits, message wording, single-fetch downloads, in-memory listings, the silent "first one wins" collision rule.
 
+**Changed 2026-12-15, after T.J.'s Galactic Armory job failed every night over 6 such items.** This replaces decision 1 below for files, and applies wherever this document says otherwise (D9, D18):
+
+- Several files with one name in one folder: exact copies, proven by the source's checksum, are downloaded once. Different files are all kept; the lowest ID has the plain name (2.0's winner), the others get " (2)", " (3)".
+- A destination folder or file that exists in other capitals is used as it is spelled there. Only when the destination has both spellings, and neither matches exactly, is it an error.
+- A folder that shares its name with another folder or a file is still a blocking conflict.
+
 Decisions by Codex (room, 2026-12-11) that override the legacy description:
 
 1. **Name collisions are blocking conflicts in 3.0, not a silent winner.** When two different Drive items in one folder map to the same on-disk name (after name mapping, compared case-insensitively on every platform), neither is written. Each is reported as a `conflict` naming both items, with a result the user can act on (rename one in Drive, or exclude one). The same id listed twice is still collapsed silently; it is one item. Scope written here as item-level: the rest of the folder still downloads (asked of Codex; change this line if job-level was meant).
