@@ -4,6 +4,7 @@ import { errorMessage, newRequestId } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Job, LoginSession, PreviewActivity } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ImportJobsDialog from '../components/ImportJobsDialog.vue'
 import PathText from '../components/PathText.vue'
 import {
   destinationText,
@@ -15,6 +16,7 @@ import {
   scheduleText,
   toDraft,
 } from '../lib/format'
+import { allJobs, buildJobFile, parseJobFile, saveJobFile, type JobFile } from '../lib/jobFile'
 import { data, pendingApprovals, scheduleRefresh, waitForPreview } from '../stores/data'
 import { canWrite } from '../stores/session'
 
@@ -112,6 +114,45 @@ async function run(job: Job): Promise<void> {
   }
 }
 
+const fileInput = ref<HTMLInputElement | null>(null)
+const importing = ref<{ fileName: string; file: JobFile } | null>(null)
+const exporting = ref(false)
+const notice = ref('')
+
+async function exportJobs(only: Job | null, event?: Event): Promise<void> {
+  if (event) closeMenu(event)
+  exporting.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    saveJobFile(await buildJobFile(only ? [only] : await allJobs()))
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function fileChosen(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  error.value = ''
+  notice.value = ''
+  try {
+    importing.value = { fileName: file.name, file: parseJobFile(await file.text()) }
+  } catch (err) {
+    error.value = errorMessage(err)
+  }
+}
+
+function imported(summary: string): void {
+  importing.value = null
+  notice.value = summary
+  scheduleRefresh()
+}
+
 function setEnabled(job: Job, enabled: boolean, event: Event): Promise<void> {
   closeMenu(event)
   return act(job, () => api.updateJob(job.id, job.revision, { ...toDraft(job), enabled }))
@@ -145,11 +186,38 @@ async function confirmDelete(): Promise<void> {
         <h1>Jobs</h1>
         <p>Downloads continue when this window is closed.</p>
       </div>
-      <RouterLink
+      <div
         v-if="canWrite"
-        class="button primary large"
-        to="/jobs/new"
-      >+ Add job</RouterLink>
+        class="actions"
+      >
+        <button
+          type="button"
+          class="large"
+          @click="fileInput?.click()"
+        >
+          Import…
+        </button>
+        <input
+          ref="fileInput"
+          type="file"
+          accept=".json,application/json"
+          hidden
+          @change="fileChosen"
+        >
+        <button
+          v-if="data.jobs.length > 0"
+          type="button"
+          class="large"
+          :disabled="exporting"
+          @click="exportJobs(null)"
+        >
+          {{ exporting ? 'Exporting…' : 'Export all' }}
+        </button>
+        <RouterLink
+          class="button primary large"
+          to="/jobs/new"
+        >+ Add job</RouterLink>
+      </div>
     </div>
 
     <div
@@ -169,6 +237,13 @@ async function confirmDelete(): Promise<void> {
       role="alert"
     >
       {{ error }}
+    </div>
+    <div
+      v-if="notice"
+      class="notice ok"
+      role="status"
+    >
+      {{ notice }}
     </div>
 
     <div
@@ -299,6 +374,13 @@ async function confirmDelete(): Promise<void> {
                       </button>
                       <button
                         type="button"
+                        :disabled="exporting"
+                        @click="exportJobs(job, $event)"
+                      >
+                        Export to a file
+                      </button>
+                      <button
+                        type="button"
                         @click="askDelete(job, $event)"
                       >
                         Delete…
@@ -341,6 +423,13 @@ async function confirmDelete(): Promise<void> {
       Copy only · Files are verified before replacement
     </p>
 
+    <ImportJobsDialog
+      v-if="importing"
+      :file-name="importing.fileName"
+      :file="importing.file"
+      @cancel="importing = null"
+      @done="imported"
+    />
     <ConfirmDialog
       v-if="deleting"
       title="Delete this job?"

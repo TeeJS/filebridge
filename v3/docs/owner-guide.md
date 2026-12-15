@@ -135,6 +135,18 @@ before the image name.
 - **Pause all schedules** stops new scheduled planning/queueing. Already queued/running
   work keeps its existing authority; cancel it separately if needed. Manual runs still work.
 
+## Jobs as files
+
+On Jobs, **Export all** saves every job to one JSON file, and ••• > **Export to a file**
+saves one. The file holds the job settings and the pattern groups and site rules they use.
+It holds no sign-ins, tokens or history, but it does contain the source links, and a
+Drive link can be enough to open the folder: share the file with that in mind.
+
+**Import…** lists the jobs in a file and adds the ones you tick, switched off. It never
+changes a job, group or site rule you already have: an existing rule with the same ID is
+used as it is, and a different group with the same name is added as "(imported)". An
+imported web job starts without history, so check its preview before enabling it.
+
 ## The Inbox
 
 | Entry | Means | Do |
