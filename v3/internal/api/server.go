@@ -129,9 +129,15 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		ctx, cancel := planningContext(r)
 		defer cancel()
 		return e.Preview(ctx, p, r.PathValue("id"), input)
+	})
+	route("GET /api/v1/previews/active", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.ActivePreviews(r.Context(), p)
+	})
+	route("POST /api/v1/jobs/{id}/preview/cancel", func(p auth.Principal, r *http.Request) (any, error) {
+		return ok{true}, e.CancelPreview(r.Context(), p, r.PathValue("id"))
 	})
 	route("GET /api/v1/previews/{id}/actions", func(p auth.Principal, r *http.Request) (any, error) {
 		offset, limit := paging(r)
@@ -155,7 +161,7 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		ctx, cancel := planningContext(r)
 		defer cancel()
 		return e.RunJob(ctx, p, r.PathValue("id"), input)
 	})
@@ -559,6 +565,13 @@ func writeError(w http.ResponseWriter, err error, route ...string) {
 	}
 	writeJSON(w, status, value)
 }
+
+// planningContext outlives the HTTP request: a front proxy drops a quiet request
+// after about a minute, and that must not end the preview. Repeating the request
+// with the same request ID returns the finished result; cancelling is explicit.
+func planningContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), engine.PreviewLimit)
+}
 func statusFor(code string) int {
 	switch code {
 	case "validation":
@@ -567,7 +580,7 @@ func statusFor(code string) int {
 		return 403
 	case "not_found":
 		return 404
-	case "revision_conflict", "stale_proposal", "needs_login":
+	case "revision_conflict", "stale_proposal", "needs_login", "cancelled":
 		return 409
 	case "unavailable":
 		return 503

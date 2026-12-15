@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
 	"github.com/TeeJS/filebridge/v3/internal/drive"
@@ -87,7 +86,7 @@ func protocolServer(e *engine.Engine, p auth.Principal) *mcp.Server {
 	}
 	if p.HasScope("jobs:propose") {
 		addTool(server, "preview_job_update", "Read the source and create one immutable proposal for an existing job. This writes no destination bytes and grants no approval.", false, true, func(ctx context.Context, input previewInput) (any, error) {
-			bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			bounded, cancel := context.WithTimeout(ctx, engine.PreviewLimit)
 			defer cancel()
 			return e.Preview(bounded, p, input.JobID, model.PreviewRequest{ExpectedRevision: input.ExpectedRevision, RequestID: input.RequestID, SourceURL: input.SourceURL, IssueMonth: input.IssueMonth, RelativeDestination: input.RelativeDestination})
 		})
@@ -103,7 +102,7 @@ func protocolServer(e *engine.Engine, p auth.Principal) *mcp.Server {
 	if p.HasScope("jobs:run") {
 		addTool(server, "apply_job_update", "Consume an approved unexpired proposal once. Repeated calls return the same run. Configured autonomous jobs may apply an unchanged draft; overrides require human approval.", false, true, func(ctx context.Context, input idInput) (any, error) { return e.ApplyProposal(ctx, p, input.ID) })
 		addTool(server, "run_job", "Preview and queue the configured autonomous job using its exact revision. Reuse requestId for retries. Approval-required jobs must use an approved proposal.", false, true, func(ctx context.Context, input runInput) (any, error) {
-			bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			bounded, cancel := context.WithTimeout(ctx, engine.PreviewLimit)
 			defer cancel()
 			return e.RunJob(bounded, p, input.JobID, engine.RunRequest{ExpectedRevision: input.ExpectedRevision, RequestID: input.RequestID})
 		})

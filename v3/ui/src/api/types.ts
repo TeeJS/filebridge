@@ -128,6 +128,8 @@ export interface ForgetSeenInput { expectedRevision: number; scope: string; entr
 export interface ForgetSeenResult { jobId: string; forgotten: number; stalePreviews: number; at: string; by: string }
 export interface ImportSeenInput { expectedRevision: number; scope: string; items: { itemId: string; at?: string }[] }
 export interface ImportSeenResult { jobId: string; imported: number; alreadyFetched: number; skipped: number; stalePreviews: number; at: string; by: string }
+/** A preview, or the planning step of a run, that is working right now. */
+export interface PreviewActivity { jobId: string; jobName: string; scheduled: boolean; startedAt: string; phase: string; detail?: string; done: number; cancelling: boolean }
 export interface Inbox { proposals: Proposal[]; signIns: Account[]; failures: Run[]; recoveries?: RecoveryIssue[] }
 export interface LoginSession { id: string; url: string; expiresAt: string }
 export interface WebLoginStatus { state: 'waiting' | 'connected' | 'expired' | 'failed'; message?: string }

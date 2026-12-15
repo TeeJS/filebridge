@@ -143,6 +143,18 @@ type PreviewRequest struct {
 	IssueMonth          *string `json:"issueMonth,omitempty"`
 	RelativeDestination *string `json:"relativeDestination,omitempty"`
 }
+
+// PreviewActivity says what a running preview is doing right now.
+type PreviewActivity struct {
+	JobID      string    `json:"jobId"`
+	JobName    string    `json:"jobName"`
+	Scheduled  bool      `json:"scheduled"`
+	StartedAt  time.Time `json:"startedAt"`
+	Phase      string    `json:"phase"`
+	Detail     string    `json:"detail,omitempty"`
+	Done       int       `json:"done"`
+	Cancelling bool      `json:"cancelling"`
+}
 type Progress struct {
 	Phase          string  `json:"phase"`
 	RelativePath   string  `json:"relativePath,omitempty"`

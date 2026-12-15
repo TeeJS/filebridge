@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { errorMessage, newRequestId } from '../api/client'
 import { api } from '../api/endpoints'
-import type { Job, LoginSession } from '../api/types'
+import type { Job, LoginSession, PreviewActivity } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import {
   destinationText,
@@ -14,7 +14,7 @@ import {
   scheduleText,
   toDraft,
 } from '../lib/format'
-import { data, pendingApprovals, scheduleRefresh } from '../stores/data'
+import { data, pendingApprovals, scheduleRefresh, waitForPreview } from '../stores/data'
 import { canWrite } from '../stores/session'
 
 const error = ref('')
@@ -90,8 +90,25 @@ async function act(job: Job, work: () => Promise<unknown>): Promise<void> {
   }
 }
 
-function run(job: Job): Promise<void> {
-  return act(job, () => api.runJob(job.id, job.revision, newRequestId()))
+/** Jobs started here that are still being planned. Other rows stay usable meanwhile. */
+const starting = ref<string[]>([])
+
+function activityOf(job: Job): PreviewActivity | undefined {
+  return data.previews.find((preview) => preview.jobId === job.id)
+}
+
+async function run(job: Job): Promise<void> {
+  const requestId = newRequestId()
+  starting.value.push(job.id)
+  error.value = ''
+  try {
+    await waitForPreview(job.id, () => api.runJob(job.id, job.revision, requestId))
+  } catch (err) {
+    error.value = `${job.name}: ${errorMessage(err)}`
+  } finally {
+    starting.value = starting.value.filter((id) => id !== job.id)
+    scheduleRefresh()
+  }
 }
 
 function setEnabled(job: Job, enabled: boolean, event: Event): Promise<void> {
@@ -207,7 +224,11 @@ async function confirmDelete(): Promise<void> {
             </td>
             <td>
               <span
-                v-if="job.needsLogin"
+                v-if="activityOf(job)"
+                role="status"
+              >{{ activityOf(job)?.phase }}…</span>
+              <span
+                v-else-if="job.needsLogin"
                 class="tone-warn"
               >Sign-in required</span>
               <RouterLink
@@ -242,10 +263,10 @@ async function confirmDelete(): Promise<void> {
                     v-else
                     type="button"
                     class="primary"
-                    :disabled="busyId === job.id"
+                    :disabled="busyId === job.id || starting.includes(job.id) || !!activityOf(job)"
                     @click="run(job)"
                   >
-                    Run
+                    {{ starting.includes(job.id) ? 'Starting…' : 'Run' }}
                   </button>
                   <details
                     class="menu"

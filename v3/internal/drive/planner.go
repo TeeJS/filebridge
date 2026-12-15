@@ -76,7 +76,8 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 	}
 	include, exclude := compileGlobs(job.Include), compileGlobs(job.Exclude)
 	checkName := nameChecker(root)
-	total := 0
+	total, folders, files := 0, 0, 0
+	report := progressFrom(ctx)
 	var walk func(File, string, map[string]bool, int) error
 	walk = func(folder File, relative string, branch map[string]bool, depth int) error {
 		if err := ctx.Err(); err != nil {
@@ -88,6 +89,8 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 		}
 		branch[folder.ID] = true
 		defer delete(branch, folder.ID)
+		folders++
+		report(folders, files, relative)
 		entries, err := source.Children(ctx, folder.ID, folder.ResourceKey)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -168,6 +171,8 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				}
 				continue
 			}
+			files++
+			report(folders, files, rel)
 			if err = checkName(target); err != nil {
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "conflict", Message: err.Error()})
 				continue

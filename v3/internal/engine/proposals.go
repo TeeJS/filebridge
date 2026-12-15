@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"regexp"
 	"time"
 
@@ -57,6 +58,23 @@ func (e *Engine) driveSource() drive.Source {
 
 func (e *Engine) Preview(ctx context.Context, p auth.Principal, jobID string, input model.PreviewRequest) (model.Proposal, error) {
 	return e.preview(ctx, p, jobID, input, "jobs:propose")
+}
+
+// planPreview reads the source and works out what a run would do.
+func (e *Engine) planPreview(ctx context.Context, p auth.Principal, jobID, scope string, draft model.JobDraft, root *os.Root, runDate time.Time) (drive.Plan, *webPlan, error) {
+	if draft.Provider == "drive" {
+		folderID, err := model.DriveFolderID(draft.SourceURL)
+		if err != nil {
+			return drive.Plan{}, nil, err
+		}
+		sourceURL, _ := url.Parse(draft.SourceURL)
+		planned, err := drive.PlanDrive(e.driveProgress(ctx, jobID), e.driveSource(), root, draft, folderID, sourceURL.Query().Get("resourcekey"), runDate)
+		return planned, nil, err
+	}
+	if err := e.claimWebPreview(ctx, p, jobID, scope); err != nil {
+		return drive.Plan{}, nil, err
+	}
+	return e.previewWeb(ctx, jobID, draft, runDate)
 }
 func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, input model.PreviewRequest, scope string) (model.Proposal, error) {
 	if err := e.require(ctx, p, scope, jobID); err != nil {
@@ -139,24 +157,12 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	if zone, err := time.LoadLocation(draft.Schedule.TimeZone); err == nil {
 		runDate = now.In(zone)
 	}
-	var planned drive.Plan
-	var web *webPlan
-	if draft.Provider == "drive" {
-		folderID, parseErr := model.DriveFolderID(draft.SourceURL)
-		if parseErr != nil {
-			return model.Proposal{}, parseErr
-		}
-		sourceURL, _ := url.Parse(draft.SourceURL)
-		planned, err = drive.PlanDrive(ctx, e.driveSource(), root, draft, folderID, sourceURL.Query().Get("resourcekey"), runDate)
-	} else {
-		if err = e.claimWebPreview(ctx, p, jobID, scope); err != nil {
-			return model.Proposal{}, err
-		}
-		planned, web, err = e.previewWeb(ctx, jobID, draft, runDate)
-	}
-	if err != nil {
+	planCtx, finishActivity := e.startPreviewActivity(ctx, jobID, job.View.Name, p.Role == "system")
+	planned, web, err := e.planPreview(planCtx, p, jobID, scope, draft, root, runDate)
+	if err = finishActivity(err); err != nil {
 		return model.Proposal{}, err
 	}
+	now = time.Now().UTC() // planning can take long; the time to approve starts once it is ready
 	if _, _, _, err = e.rootWithBinding(draft.DestinationRootID, &binding); err != nil {
 		return model.Proposal{}, err
 	}

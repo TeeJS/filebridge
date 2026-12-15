@@ -350,6 +350,7 @@ func serve(ctx context.Context, value options) error {
 		case <-ctx.Done():
 			shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
+			e.StopPreviews()
 			server.Shutdown(shutdown)
 		case <-stopped:
 		}
