@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"path"
@@ -262,9 +263,25 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	}
 	task := e.webTask(*plan, browserworker.KindPreview, nil, seen)
 	defer e.cleanupWebTask(task.TaskID)
+	// The worker opens each new item's page in turn and reports it when done, so
+	// after n reports it is checking item n+1. How many are new is not known ahead.
+	limit, checked := draft.Web.MaxItems, 0
+	itemChecked := func(name string) {
+		checked++
+		e.previewStep(jobID, func(view *model.PreviewActivity) {
+			view.Done = checked
+			view.Phase = fmt.Sprintf("Checked %d new %s (up to %d)", checked, plural(checked, "item"), limit)
+			if name != "" {
+				view.Detail = name
+			}
+		})
+	}
 	end, err := e.Options.Worker.RunTask(ctx, task, func(event browserworker.Event) error {
 		switch event.Type {
+		case browserworker.EventPhase:
+			e.previewStep(jobID, func(view *model.PreviewActivity) { view.Phase, view.Detail = webPhase(event.Phase), "" })
 		case browserworker.EventItem:
+			itemChecked(event.Name)
 			folder, err := resolvedWebFolder(*plan, event)
 			if err != nil {
 				common.Errors = append(common.Errors, drive.Note{Path: event.RelativeFolder, Code: "item_folder", Message: "This item could not map to the configured folder rule; it was excluded."})
@@ -273,6 +290,7 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 			plan.Items = append(plan.Items, webItem{ID: event.ItemID, Name: event.Name, Collection: event.Collection, Folder: folder, IssueDate: event.IssueDate})
 		case browserworker.EventItemDone:
 			if !event.OK {
+				itemChecked("")
 				common.Errors = append(common.Errors, drive.Note{Code: "web_item", Message: "A listed item could not be previewed."})
 			}
 		}

@@ -32,6 +32,7 @@ type Server struct {
 	UI       fs.FS
 	mu       sync.Mutex
 	failures map[string]attempts
+	lost     lostOutcomes
 }
 type attempts struct {
 	Start time.Time
@@ -129,9 +130,15 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-		defer cancel()
-		return e.Preview(ctx, p, r.PathValue("id"), input)
+		return s.planning(r, p, input.RequestID, func(ctx context.Context) (any, error) {
+			return e.Preview(ctx, p, r.PathValue("id"), input)
+		})
+	})
+	route("GET /api/v1/previews/active", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.ActivePreviews(r.Context(), p)
+	})
+	route("POST /api/v1/jobs/{id}/preview/cancel", func(p auth.Principal, r *http.Request) (any, error) {
+		return ok{true}, e.CancelPreview(r.Context(), p, r.PathValue("id"))
 	})
 	route("GET /api/v1/previews/{id}/actions", func(p auth.Principal, r *http.Request) (any, error) {
 		offset, limit := paging(r)
@@ -155,9 +162,9 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-		defer cancel()
-		return e.RunJob(ctx, p, r.PathValue("id"), input)
+		return s.planning(r, p, input.RequestID, func(ctx context.Context) (any, error) {
+			return e.RunJob(ctx, p, r.PathValue("id"), input)
+		})
 	})
 	route("GET /api/v1/runs", func(p auth.Principal, r *http.Request) (any, error) {
 		offset, limit := paging(r)
@@ -567,7 +574,7 @@ func statusFor(code string) int {
 		return 403
 	case "not_found":
 		return 404
-	case "revision_conflict", "stale_proposal", "needs_login":
+	case "revision_conflict", "stale_proposal", "needs_login", "cancelled":
 		return 409
 	case "unavailable":
 		return 503

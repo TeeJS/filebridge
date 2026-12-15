@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // Preview a job, optionally with this month's new source link, then approve and run it.
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { errorFields, errorMessage, isAbort, newRequestId } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Job, PreviewRequest, Proposal } from '../api/types'
 import ProposalPanel from '../components/ProposalPanel.vue'
 import { providerText } from '../lib/format'
+import { cancelPreview, data, waitForPreview } from '../stores/data'
 
 const route = useRoute()
 const jobId = String(route.params.id)
@@ -14,6 +15,7 @@ const jobId = String(route.params.id)
 const job = ref<Job | null>(null)
 const proposal = ref<Proposal | null>(null)
 const loading = ref(false)
+const stopping = ref(false)
 const error = ref('')
 const fields = ref<Record<string, string>>({})
 const sourceUrl = ref('')
@@ -34,7 +36,7 @@ async function runPreview(): Promise<void> {
   if (sourceUrl.value.trim() !== '') body.sourceUrl = sourceUrl.value.trim()
   if (issueMonth.value !== '') body.issueMonth = issueMonth.value
   try {
-    proposal.value = await api.preview(current.id, body, mine.signal)
+    proposal.value = await waitForPreview(current.id, () => api.preview(current.id, body, mine.signal), mine.signal)
   } catch (err) {
     if (isAbort(err)) return
     error.value = errorMessage(err)
@@ -50,10 +52,21 @@ async function runPreview(): Promise<void> {
   }
 }
 
-function stop(): void {
-  controller?.abort()
-  controller = null
-  loading.value = false
+const activity = computed(() => data.previews.find((preview) => preview.jobId === jobId) ?? null)
+
+/** The engine keeps working when a request ends, so stopping has to be asked for. */
+async function stop(): Promise<void> {
+  stopping.value = true
+  try {
+    await cancelPreview(jobId)
+    controller?.abort()
+    controller = null
+    loading.value = false
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    stopping.value = false
+  }
 }
 
 onMounted(async () => {
@@ -144,14 +157,23 @@ onBeforeUnmount(() => controller?.abort())
       class="notice"
       role="status"
     >
-      Reading the source. Large folders can take a few minutes.
+      <strong>{{ activity?.phase ?? 'Starting' }}</strong>
+      <div
+        v-if="activity?.detail"
+        class="mono"
+        style="overflow-wrap: anywhere"
+      >
+        {{ activity.detail }}
+      </div>
+      <p class="sub">
+        You can leave this page; the finished preview will be in the Inbox.
+      </p>
       <button
         type="button"
-        class="link"
-        style="margin-left: 1rem"
+        :disabled="stopping || !activity"
         @click="stop"
       >
-        Stop
+        {{ stopping ? 'Cancelling…' : 'Cancel' }}
       </button>
     </div>
     <div

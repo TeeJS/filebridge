@@ -16,6 +16,7 @@ import type {
   LoginSession,
   Page,
   PreviewAction,
+  PreviewActivity,
   PreviewRequest,
   Proposal,
   ProposalState,
@@ -65,6 +66,8 @@ export const api = {
 
   preview: (jobId: string, body: PreviewRequest, signal?: AbortSignal): Promise<Proposal> =>
     request('POST', `/jobs/${id(jobId)}/preview`, body, signal),
+  activePreviews: (): Promise<PreviewActivity[]> => request('GET', '/previews/active'),
+  cancelPreview: (jobId: string): Promise<Ok> => request('POST', `/jobs/${id(jobId)}/preview/cancel`, {}),
   previewActions: (previewId: string, params: Paging = {}): Promise<Page<PreviewAction>> =>
     request('GET', `/previews/${id(previewId)}/actions${query({ ...params })}`),
 
@@ -96,14 +99,14 @@ export const api = {
     request('PUT', '/accounts/google/config', body),
   connectGoogle: (): Promise<{ url: string; expiresAt: string }> => request('POST', '/accounts/google/connect', {}),
   disconnectGoogle: (): Promise<Ok> => request('DELETE', '/accounts/google', {}),
-  startWebLogin: (ruleId: string): Promise<LoginSession> =>
-    request('POST', `/accounts/web/${id(ruleId)}/login`, {}),
+  startWebLogin: (ruleId: string, signal?: AbortSignal): Promise<LoginSession> =>
+    request('POST', `/accounts/web/${id(ruleId)}/login`, {}, signal),
   /** Reads a sign-in in progress; it does not finish it. */
   webLoginStatus: (ruleId: string, leaseId: string): Promise<WebLoginStatus> =>
     request('GET', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}`),
   /** Asks the engine to check the site and, if it is signed in, to finish the sign-in. */
-  completeWebLogin: (ruleId: string, leaseId: string): Promise<WebLoginStatus> =>
-    request('POST', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}/complete`, {}),
+  completeWebLogin: (ruleId: string, leaseId: string, signal?: AbortSignal): Promise<WebLoginStatus> =>
+    request('POST', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}/complete`, {}, signal),
   closeWebLogin: (ruleId: string, leaseId: string): Promise<unknown> =>
     request('DELETE', `/accounts/web/${id(ruleId)}/login/${id(leaseId)}`, {}),
 

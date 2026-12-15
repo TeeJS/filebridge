@@ -49,12 +49,14 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | POST /jobs | Admin `JobDraft` | `Job` with revision 1; validated roots and provider |
 | PUT /jobs/{id} | Admin `{expectedRevision:number,job:JobDraft}` | `Job`; stale edits return 409 |
 | DELETE /jobs/{id} | Admin `{expectedRevision:number}` | `{ok:true}`; running job cannot be deleted |
-| POST /jobs/{id}/preview | `PreviewRequest` | `Proposal` containing first preview page; no destination writes |
+| POST /jobs/{id}/preview | `PreviewRequest` | `Proposal` containing first preview page; no destination writes. Continues for up to one hour if the connection drops; repeat with the same `requestId` after it leaves `/previews/active` to get the result. A failure or cancellation after the drop is kept 15 minutes for that repeat. The same applies to `/runs` |
 | GET /previews/{id}/actions | Paging | `Page<PreviewAction>` |
 | GET /proposals | Optional status/jobId, paging | `Page<Proposal>` |
 | POST /proposals/{id}/approve | Admin `{}` | `Proposal`; never available to agent credentials |
 | POST /proposals/{id}/reject | Admin `{}` | `Proposal` |
 | POST /proposals/{id}/apply | `{}` | `Run`; consumes exact authorized snapshot once; repeated call returns same run |
+| GET /previews/active | `jobs:read`; previews running now, including the planning step of a run and scheduled ones | `{jobId,jobName,scheduled,startedAt,phase,detail?,done,cancelling}[]`; `phase` is display text |
+| POST /jobs/{id}/preview/cancel | Admin; 404 when none is running | `{ok:true}`; the preview or run request then fails with `cancelled` and downloads nothing |
 | POST /jobs/{id}/runs | `{expectedRevision:number,requestId:string}` | `Run`; agent direct runs require autonomous job authority and run scope |
 | GET /runs | Optional jobId/state plus paging | `Page<Run>` newest first |
 | GET /runs/{id} | Paging for outcomes | `RunDetail` |

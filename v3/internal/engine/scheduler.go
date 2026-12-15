@@ -372,7 +372,7 @@ func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, cla
 		}
 		return err
 	}
-	bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	bounded, cancel := context.WithTimeout(ctx, PreviewLimit)
 	defer cancel()
 	p := e.Auth.Scheduler(claim.JobID)
 	proposal, err := e.Preview(bounded, p, claim.JobID, model.PreviewRequest{ExpectedRevision: claim.Revision, RequestID: claim.RequestID})
@@ -407,6 +407,11 @@ func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, cla
 	}
 	// Planning may have taken minutes; judge age and the next try from the time now.
 	now := clock()
+	var stopped *Error
+	if errors.As(err, &stopped) && stopped.Code == "cancelled" {
+		// The owner stopped this occurrence. The next scheduled time is unaffected.
+		return e.saveScheduleClaim(ctx, row, claim, "retired", false, nil, now)
+	}
 	expired := now.Sub(claim.CreatedAt) > scheduleClaimLife
 	if scheduleRetryLater(err) && !expired {
 		claim.RetryAt = now.Add(2 * schedulePoll)

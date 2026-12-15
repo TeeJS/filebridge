@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ApiFailure, errorFields, errorMessage } from '../api/client'
+import { ApiFailure, errorFields, errorMessage, isAbort } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Account, WebLoginStatus } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -23,7 +23,7 @@ const warning = ref('')
 const busy = ref(false)
 const confirmDisconnect = ref(false)
 /** A sign-in page the engine has prepared; shown as a link so the browser does not block it. */
-const link = ref<{ accountId: string; url: string; expiresAt: string } | null>(null)
+const link = ref<{ accountId: string; url: string; expiresAt: string; wasConnected: boolean } | null>(null)
 /**
  * A web site sign-in in progress. It ends only when the engine says so or the owner closes
  * it; this page never assumes the sign-in worked.
@@ -31,6 +31,42 @@ const link = ref<{ accountId: string; url: string; expiresAt: string } | null>(n
 const webLogin = ref<{ accountId: string; label: string; leaseId: string; url: string; expiresAt: string } | null>(null)
 /** Why the last Finish attempt did not complete; shown beside the open sign-in. */
 const webWaiting = ref('')
+/** What a sign-in is doing right now, while this page waits for the engine. */
+const working = ref<{ accountId: string; text: string } | null>(null)
+let signIn: AbortController | null = null
+
+/** Runs one sign-in step that shows what it is doing and can be cancelled. */
+async function step(accountId: string, text: string, work: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  const mine = new AbortController()
+  signIn = mine
+  working.value = { accountId, text }
+  await run(async () => {
+    try {
+      await work(mine.signal)
+    } catch (err) {
+      if (!isAbort(err)) throw err
+    }
+  })
+  if (signIn === mine) {
+    signIn = null
+    working.value = null
+  }
+}
+
+/** Stops the sign-in step that is running; the engine drops it when the request ends. */
+async function cancelSignIn(): Promise<void> {
+  signIn?.abort()
+  signIn = null
+  working.value = null
+  if (webLogin.value) await closeWebLogin()
+  else notice.value = 'The sign-in was cancelled.'
+}
+
+/** Google's page stays usable until it expires; this only stops waiting for it. */
+function dismissGoogle(): void {
+  link.value = null
+  notice.value = 'The Google sign-in was cancelled. Close its tab if it is still open.'
+}
 
 const google = reactive({ clientId: '', clientSecret: '', redirectUrl: '' })
 const googleFields = ref<Record<string, string>>({})
@@ -63,6 +99,10 @@ let loadFailed = false
 async function load(): Promise<void> {
   try {
     accounts.value = await api.accounts()
+    // The sign-in page is used up once the account connects, and useless once it expires.
+    const open = link.value
+    const connected = accounts.value.some((account) => account.id === open?.accountId && account.state === 'connected')
+    if (open && ((connected && !open.wasConnected) || Date.parse(open.expiresAt) <= Date.now())) link.value = null
     // Clear only this function's own message. Every action ends with a reload, which
     // must not wipe the failure that action has just reported.
     if (loadFailed) error.value = ''
@@ -192,13 +232,13 @@ function saveGoogle(): Promise<void> {
 function connectGoogle(account: Account): Promise<void> {
   return run(async () => {
     const result = await api.connectGoogle()
-    link.value = { accountId: account.id, url: result.url, expiresAt: result.expiresAt }
+    link.value = { accountId: account.id, url: result.url, expiresAt: result.expiresAt, wasConnected: account.state === 'connected' }
   })
 }
 
 function startWebLogin(account: Account): Promise<void> {
-  return run(async () => {
-    const result = await api.startWebLogin(account.id)
+  return step(account.id, 'Starting the sign-in browser…', async (signal) => {
+    const result = await api.startWebLogin(account.id, signal)
     link.value = null
     webWaiting.value = ''
     webLogin.value = {
@@ -213,11 +253,11 @@ function startWebLogin(account: Account): Promise<void> {
 
 /** Asks the engine to check the site. Nothing is reported as signed in unless it says so. */
 function finishWebLogin(): Promise<void> {
-  return run(async () => {
-    const open = webLogin.value
-    if (!open) return
+  const open = webLogin.value
+  if (!open) return Promise.resolve()
+  return step(open.accountId, `Checking whether ${open.label} shows you as signed in…`, async (signal) => {
     webWaiting.value = ''
-    const status = await api.completeWebLogin(open.accountId, open.leaseId)
+    const status = await api.completeWebLogin(open.accountId, open.leaseId, signal)
     if (status.state !== 'waiting') await Promise.all([refresh(), load()])
     applyWebStatus(status, true)
   })
@@ -395,7 +435,29 @@ onMounted(() => {
           rel="noopener noreferrer"
         >Open the sign-in page</a>
         <span class="sub"> · ready until {{ formatDateTime(link.expiresAt) }}. This page updates when the sign-in is complete.</span>
+        <button
+          type="button"
+          class="link"
+          style="margin-left: 1rem"
+          @click="dismissGoogle"
+        >
+          Cancel sign-in
+        </button>
       </p>
+      <div
+        v-if="working && working.accountId === account.id"
+        class="notice"
+        role="status"
+      >
+        {{ working.text }}
+        <button
+          type="button"
+          style="margin-left: 1rem"
+          @click="cancelSignIn"
+        >
+          Cancel
+        </button>
+      </div>
       <div
         v-if="webLogin && webLogin.accountId === account.id"
         class="notice"
@@ -436,7 +498,7 @@ onMounted(() => {
             :disabled="busy"
             @click="closeWebLogin"
           >
-            Close sign-in
+            Cancel sign-in
           </button>
         </div>
       </div>

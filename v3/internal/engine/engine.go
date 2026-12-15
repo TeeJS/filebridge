@@ -92,6 +92,8 @@ type Engine struct {
 	wg                       sync.WaitGroup
 	cancels                  map[string]context.CancelFunc
 	previewing               map[string]string
+	activityMu               sync.Mutex
+	activity                 map[string]*previewActivity
 	roots                    map[string]*rootHandle
 }
 

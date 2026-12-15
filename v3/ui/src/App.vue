@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import PreviewBars from './components/PreviewBars.vue'
 import RunBar from './components/RunBar.vue'
 import { googleResult } from './lib/googleResult'
 import { data, inboxCount, startData, stopData } from './stores/data'
@@ -175,6 +176,7 @@ watch(
         </div>
         <RouterView />
       </main>
+      <PreviewBars />
       <RunBar />
     </div>
   </div>
