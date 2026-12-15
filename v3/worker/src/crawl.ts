@@ -216,8 +216,10 @@ async function discover(page: Page, task: Task, fixture: URL | null, signal: Abo
       opened += 1
       await goto(page, id.url)
       await requireSignedIn(page, task.rule)
+      const grid = await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal)
+      // Read after the items are there: before that the page may not be drawn yet.
       const name = await collectionName(page, task.rule, collection.text)
-      const listed = await addItems(await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal), name, id.itemId)
+      const listed = await addItems(grid, name, id.itemId)
       const left = [...listed].filter((itemId) => !seen.has(itemId)).length
       // A page without items may be one that has not loaded, so it is never finished.
       const done = listed.size > 0 && left === 0
