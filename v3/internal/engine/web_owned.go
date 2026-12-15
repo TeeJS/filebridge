@@ -25,7 +25,7 @@ import (
 const webOwnedKind = "web_owned"
 
 var leadingDigits = regexp.MustCompile(`^[0-9]{1,9}`)
-var collectionNumberPattern = regexp.MustCompile(`^[A-Z]{0,3}(0|[1-9][0-9]{0,8})$`)
+var collectionNumberPattern = regexp.MustCompile(`^#?[A-Z]{0,3}(0|[1-9][0-9]{0,8})$`)
 
 // collectionNumber reads a collection's number from its path, exactly as the worker does.
 func collectionNumber(numbers []browserworker.CollectionNumber, collectionID string) string {
@@ -47,7 +47,7 @@ func ownedFolder(pattern string) (*regexp.Regexp, bool) {
 	if !found || strings.Contains(lead, "{") {
 		return nil, false
 	}
-	return regexp.MustCompile(`^` + regexp.QuoteMeta(lead) + `\s*([A-Za-z]{0,3})0*([0-9]{1,9})(?:[^0-9]|$)`), true
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(lead) + `\s*(#?)\s*([A-Za-z]{0,3})0*([0-9]{1,9})(?:[^0-9]|$)`), true
 }
 
 func ownedCollections(ctx context.Context, from recordGetter, scope string) ([]string, int64, error) {
@@ -123,13 +123,13 @@ func (e *Engine) ListOwnedCollections(ctx context.Context, p auth.Principal, job
 		}
 		for _, entry := range entries {
 			parts := match.FindStringSubmatch(entry.Name())
-			if !entry.IsDir() || parts == nil || !labels[strings.ToUpper(parts[1])] {
+			if !entry.IsDir() || parts == nil || !labels[parts[1]+strings.ToUpper(parts[2])] {
 				if entry.IsDir() {
 					view.Unmatched = append(view.Unmatched, entry.Name())
 				}
 				continue
 			}
-			number := strings.ToUpper(parts[1]) + parts[2]
+			number := parts[1] + strings.ToUpper(parts[2]) + parts[3]
 			found[number] = true
 			view.Items = append(view.Items, model.OwnedCollection{Number: number, Folder: entry.Name(), Empty: emptyFolder(root, path.Join(destination, entry.Name())), Owned: slices.Contains(owned, number), Filling: filling[number]})
 		}

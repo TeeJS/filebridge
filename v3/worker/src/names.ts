@@ -78,7 +78,7 @@ export interface PathValues {
 export interface CollectionNumber {
   /** The start of a collection's path, up to its number: "/drops/extra-drop-". */
   prefix: string
-  /** Letters put before the number to tell kinds of collections apart: "E". */
+  /** What goes before the number, to tell kinds of collections apart: "#" or "E". */
   label: string
 }
 
