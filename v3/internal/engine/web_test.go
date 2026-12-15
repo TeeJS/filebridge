@@ -267,6 +267,9 @@ func TestWebFailedStagingAndChangedMetadataNeverPublishOrMarkSeen(t *testing.T) 
 			if result.State != "failed" {
 				t.Fatalf("bad task succeeded: %+v", result)
 			}
+			if mode == "item-failed" && (len(result.Outcomes.Items) != 1 || !strings.Contains(result.Outcomes.Items[0].Message, "Fixture item incomplete")) {
+				t.Fatalf("the run does not give the worker's reason: %+v", result.Outcomes.Items)
+			}
 			rows, _ := e.State.Scan(context.Background(), store.Query{Kind: "web_seen", Limit: 10})
 			if rows.Total != 0 {
 				t.Fatal("incomplete item marked seen")

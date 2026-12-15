@@ -319,6 +319,21 @@ function stagedFiles(t: Task): string[] {
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith('i')) : []
 }
 
+test('a missing button is named in plain words', async () => {
+  await signIn()
+  const item = rule().item
+  for (const [changed, part] of [
+    [{ ...item, prepare: [{ by: 'role', role: 'button', name: 'No such button' }] }, '"prepare"'],
+    [{ ...item, downloadRows: '.no-such-row' }, '"downloadRows"'],
+    [{ prepare: item.prepare, download: { by: 'css', selector: '.no-such-link' } }, '"download"'],
+  ] as [Rule['item'], string][]) {
+    const events = await run(task({ rule: { ...rule(), item: changed }, itemIds: ['/projects/beta'] }))
+    const [done] = ofType(events, 'item-done')
+    assert.equal(done?.errorKind, 'download-control-missing')
+    assert.ok(done?.error?.includes(part), done?.error)
+  }
+})
+
 test('duplicate file names fail the item and remove its staged files', async () => {
   const { events, t, done } = await failing('dup')
   assert.equal(done?.ok, false)

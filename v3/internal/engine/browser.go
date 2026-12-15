@@ -329,7 +329,7 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 		case browserworker.EventItemDone:
 			if !event.OK {
 				itemChecked("")
-				common.Errors = append(common.Errors, drive.Note{Code: "web_item", Message: "A listed item could not be previewed."})
+				common.Errors = append(common.Errors, drive.Note{Code: "web_item", Message: workerReason(event, "A listed item could not be previewed.")})
 			}
 		}
 		return nil

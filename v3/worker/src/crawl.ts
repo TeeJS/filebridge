@@ -298,10 +298,19 @@ function folderFor(task: Task, item: Found, name: string, issueDate: string | nu
   })
 }
 
+/** Waits for an element and says in plain words which one was missing. */
+async function appears(control: PwLocator, missing: string): Promise<void> {
+  await control.waitFor({ state: 'visible', timeout: SIGNED_IN_WAIT_MS }).catch((err: unknown) => {
+    // A browser that was closed says so itself.
+    if (err instanceof Error && err.name === 'TimeoutError') throw new WorkerError('download-control-missing', missing)
+    throw err
+  })
+}
+
 async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
   if (rule.item.downloadRows) {
     const rows = page.locator(rule.item.downloadRows)
-    await rows.first().waitFor({ state: 'visible', timeout: SIGNED_IN_WAIT_MS })
+    await appears(rows.first(), 'The list of files did not appear on the page. Check "downloadRows" in the site rule.')
     const controls: PwLocator[] = []
     for (const row of await rows.all()) {
       const control = locate(row, rule.item.download)
@@ -313,7 +322,7 @@ async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
     return controls
   }
   const all = locate(page, rule.item.download)
-  await all.first().waitFor({ state: 'visible', timeout: SIGNED_IN_WAIT_MS })
+  await appears(all.first(), 'No download button appeared on the page. Check "download" in the site rule.')
   return all.all()
 }
 
@@ -403,7 +412,7 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
   try {
     for (const step of task.rule.item.prepare) {
       const control = locate(page, step).first()
-      await control.waitFor({ state: 'visible', timeout: SIGNED_IN_WAIT_MS })
+      await appears(control, 'The button that leads to the downloads did not appear on the page. Check "prepare" in the site rule.')
       await control.click()
     }
     const controls = await downloadControls(page, task.rule)
