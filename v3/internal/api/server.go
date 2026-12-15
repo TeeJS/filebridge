@@ -237,6 +237,19 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 	route("DELETE /api/v1/accounts/google", func(p auth.Principal, r *http.Request) (any, error) {
 		return ok{true}, e.DisconnectGoogle(r.Context(), p)
 	})
+	route("GET /api/v1/filters", func(p auth.Principal, r *http.Request) (any, error) { return e.FilterGroups(r.Context(), p) })
+	saveFilter := func(p auth.Principal, r *http.Request) (any, error) {
+		var input engine.FilterGroupInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveFilterGroup(r.Context(), p, r.PathValue("id"), input)
+	}
+	route("POST /api/v1/filters", saveFilter)
+	route("PUT /api/v1/filters/{id}", saveFilter)
+	route("DELETE /api/v1/filters/{id}", func(p auth.Principal, r *http.Request) (any, error) {
+		return ok{true}, e.DeleteFilterGroup(r.Context(), p, r.PathValue("id"))
+	})
 	route("GET /api/v1/rules", func(p auth.Principal, r *http.Request) (any, error) { return e.Rules(r.Context(), p) })
 	route("GET /api/v1/rules/{id}", func(p auth.Principal, r *http.Request) (any, error) {
 		definition, err := e.RuleDefinition(r.Context(), p, r.PathValue("id"))

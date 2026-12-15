@@ -555,6 +555,9 @@ func (e *Engine) SaveJob(ctx context.Context, p auth.Principal, id string, expec
 				return fail("revision_conflict", "Cancel or finish the queued/running job before editing it.")
 			}
 		}
+		if _, err = withFilterGroups(ctx, tx, draft); err != nil {
+			return err
+		}
 		if saved.View.Schedule != draft.Schedule {
 			saved.ScheduleAnchor = time.Now().UTC()
 		}

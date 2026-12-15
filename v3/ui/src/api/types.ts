@@ -29,6 +29,9 @@ export interface JobDraft {
   subfolderFromSource: boolean
   include: string[]
   exclude: string[]
+  /** IDs of saved pattern groups that apply on top of include and exclude. */
+  includeGroups?: string[]
+  excludeGroups?: string[]
   /** Without maxItems, every new item is downloaded. */
   web?: { ruleId: string; maxItems?: number }
 }
@@ -43,6 +46,7 @@ export interface Job extends JobDraft {
   sourceUrlRedacted: boolean
 }
 export interface Root { id: string; label: string; path: string; available?: boolean; reason?: string }
+export interface FilterGroup { id: string; name: string; patterns: string[] }
 export interface FolderList { rootId: string; path: string; folders: { name: string; usable: boolean }[]; truncated: boolean }
 export interface Issue { path?: string; code: string; message: string; blocking: boolean }
 export interface PreviewAction { relativePath: string; action: 'download' | 'unchanged' | 'skip'; reason: string; bytes: number | null; overwrites: boolean }

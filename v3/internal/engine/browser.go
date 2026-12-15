@@ -225,7 +225,13 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	if err != nil {
 		return common, nil, err
 	}
-	plan := &webPlan{Rule: rule.Definition, RuleHash: rule.Hash, Scope: webScope(jobID, draft, rule.Definition), Destination: common.Destination, Profile: "p-" + model.RequestKey(e.InstanceID, rule.View.ID)[:32], Draft: draft, RunDate: runDate.Format("2006-01-02"), Items: []webItem{}}
+	// The fetched-item history goes by the job as saved. Choosing or editing a pattern
+	// group therefore never starts it over, which would download everything again.
+	scope := webScope(jobID, draft, rule.Definition)
+	if draft, err = withFilterGroups(ctx, e.State, draft); err != nil {
+		return common, nil, err
+	}
+	plan := &webPlan{Rule: rule.Definition, RuleHash: rule.Hash, Scope: scope, Destination: common.Destination, Profile: "p-" + model.RequestKey(e.InstanceID, rule.View.ID)[:32], Draft: draft, RunDate: runDate.Format("2006-01-02"), Items: []webItem{}}
 	if draft.IssueMonth != "" {
 		plan.IssueDate = draft.IssueMonth + "-01"
 	}

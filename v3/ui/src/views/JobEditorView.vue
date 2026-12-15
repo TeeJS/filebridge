@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
-import type { Authority, Compare, Job, JobDraft, Provider, Schedule, SiteRule } from '../api/types'
+import type { Authority, Compare, FilterGroup, Job, JobDraft, Provider, Schedule, SiteRule } from '../api/types'
 import FolderPicker from '../components/FolderPicker.vue'
 import { cleanFolder, splitLines } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
@@ -33,6 +33,8 @@ interface FormState {
   subfolderFromSource: boolean
   include: string
   exclude: string
+  includeGroups: string[]
+  excludeGroups: string[]
   ruleId: string
   /** Empty means every new item. */
   maxItems: number | ''
@@ -57,12 +59,15 @@ const form = reactive<FormState>({
   subfolderFromSource: false,
   include: '',
   exclude: '',
+  includeGroups: [],
+  excludeGroups: [],
   ruleId: '',
   maxItems: '',
 })
 
 const original = ref<Job | null>(null)
 const rules = ref<SiteRule[]>([])
+const groups = ref<FilterGroup[]>([])
 const loading = ref(!isNew)
 const saving = ref(false)
 const error = ref('')
@@ -91,6 +96,8 @@ function fill(job: Job): void {
   form.subfolderFromSource = job.subfolderFromSource
   form.include = job.include.join('\n')
   form.exclude = job.exclude.join('\n')
+  form.includeGroups = [...(job.includeGroups ?? [])]
+  form.excludeGroups = [...(job.excludeGroups ?? [])]
   form.ruleId = job.web?.ruleId ?? ''
   form.maxItems = job.web?.maxItems ?? ''
 }
@@ -119,6 +126,8 @@ function buildDraft(): JobDraft {
     subfolderFromSource: form.provider === 'drive' && form.subfolderFromSource,
     include: splitLines(form.include),
     exclude: splitLines(form.exclude),
+    includeGroups: [...form.includeGroups],
+    excludeGroups: [...form.excludeGroups],
   }
   if (form.issueMonth !== '') draft.issueMonth = form.issueMonth
   if (form.provider === 'web') draft.web = { ruleId: form.ruleId, ...(form.maxItems === '' ? {} : { maxItems: Number(form.maxItems) }) }
@@ -155,8 +164,9 @@ const otherErrors = computed(() => Object.entries(fields.value))
 onMounted(async () => {
   form.timeZone = data.config?.timeZone ?? ''
   try {
-    const [ruleList, job] = await Promise.all([api.rules(), isNew ? Promise.resolve(null) : api.job(jobId)])
+    const [ruleList, groupList, job] = await Promise.all([api.rules(), api.filters(), isNew ? Promise.resolve(null) : api.job(jobId)])
     rules.value = ruleList
+    groups.value = groupList
     if (job) {
       original.value = job
       fill(job)
@@ -567,6 +577,24 @@ onMounted(async () => {
               v-if="fields.include"
               class="error"
             >{{ fields.include }}</span>
+            <details v-if="groups.length > 0">
+              <summary>Groups{{ form.includeGroups.length > 0 ? ` (${form.includeGroups.length} chosen)` : '' }}</summary>
+              <label
+                v-for="group in groups"
+                :key="group.id"
+                class="check"
+                :title="group.patterns.join(' ')"
+              ><input
+                v-model="form.includeGroups"
+                type="checkbox"
+                :value="group.id"
+                :disabled="readOnly"
+              > {{ group.name }}</label>
+            </details>
+            <span
+              v-if="fields.includeGroups"
+              class="error"
+            >{{ fields.includeGroups }}</span>
           </div>
           <div class="field">
             <label for="job-exclude">Leave out</label>
@@ -580,8 +608,29 @@ onMounted(async () => {
               v-if="fields.exclude"
               class="error"
             >{{ fields.exclude }}</span>
+            <details v-if="groups.length > 0">
+              <summary>Groups{{ form.excludeGroups.length > 0 ? ` (${form.excludeGroups.length} chosen)` : '' }}</summary>
+              <label
+                v-for="group in groups"
+                :key="group.id"
+                class="check"
+                :title="group.patterns.join(' ')"
+              ><input
+                v-model="form.excludeGroups"
+                type="checkbox"
+                :value="group.id"
+                :disabled="readOnly"
+              > {{ group.name }}</label>
+            </details>
+            <span
+              v-if="fields.excludeGroups"
+              class="error"
+            >{{ fields.excludeGroups }}</span>
           </div>
         </div>
+        <p class="sub">
+          Groups are saved sets of patterns, kept in Settings. Changing one changes every job that uses it.
+        </p>
         <p
           v-if="form.provider === 'web'"
           class="sub"
