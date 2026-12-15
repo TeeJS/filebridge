@@ -100,6 +100,25 @@ func TestCancelAfterPlanningFinishedStillStops(t *testing.T) {
 	}
 }
 
+func TestPreviewEventsReachOpenPages(t *testing.T) {
+	e, owner, job, _ := setupRun(t, false)
+	ctx := context.Background()
+	changes, stop := e.Events.Subscribe()
+	defer stop()
+	_, _, end := e.startPreviewActivity(ctx, job.ID, job.Name, true)
+	end()
+	agent, _ := testAgent(t, e, "another-job", "Agent")
+	for _, moment := range []string{"start", "end"} {
+		change := <-changes
+		if change.Kind != "preview" || !e.EventVisible(ctx, owner, change) {
+			t.Fatalf("the owner's page is not told about a preview's %s: %+v", moment, change)
+		}
+		if e.EventVisible(ctx, agent, change) {
+			t.Fatal("an agent saw another job's preview")
+		}
+	}
+}
+
 func TestCancelIsRefusedOncePlanningIsSettled(t *testing.T) {
 	e, owner, job, _ := setupRun(t, false)
 	ctx := context.Background()

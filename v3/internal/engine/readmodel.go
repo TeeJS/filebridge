@@ -23,7 +23,7 @@ func (e *Engine) EventVisible(ctx context.Context, p auth.Principal, change even
 	switch change.Kind {
 	case "resync":
 		return current.HasScope("jobs:read") || current.HasScope("runs:read") || current.HasScope("proposals:read") || current.HasScope("accounts:read")
-	case "job":
+	case "job", "preview":
 		scope, kind = "jobs:read", "job"
 	case "run":
 		scope, kind = "runs:read", "run"
