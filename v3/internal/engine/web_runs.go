@@ -243,7 +243,7 @@ func (e *Engine) publishWebItem(ctx context.Context, run runRecord, plan webPlan
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		next, err := store.Encode("web_seen", id, webSeen{ItemID: item.ID, IssuePeriod: period, RuleHash: plan.RuleHash, RunID: run.View.ID, Files: outcomes, CompletedAt: time.Now().UTC()})
+		next, err := store.Encode("web_seen", id, webSeen{ItemID: item.ID, IssuePeriod: period, RuleHash: plan.RuleHash, RunID: run.View.ID, CollectionID: item.CollectionID, Files: outcomes, CompletedAt: time.Now().UTC()})
 		if err != nil {
 			return err
 		}

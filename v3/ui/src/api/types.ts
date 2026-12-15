@@ -132,6 +132,9 @@ export interface Config {
 export interface RecoveryIssue { id: string; version: number; runId: string; rootId: string; relativePath: string; message: string; updatedAt: string; artifactPaths: string[] }
 export interface RecoveryReview { id: string; reviewedAt: string; reviewedBy: string }
 export interface SeenItem { id: string; version: number; itemId: string; issuePeriod: string; runId: string; completedAt: string }
+/** A drop the owner may already have, found by its folder in the job's destination. */
+export interface OwnedDrop { number: string; folder?: string; empty: boolean; owned: boolean; filling: boolean }
+export interface OwnedDrops { jobId: string; jobRevision: number; scope: string; items: OwnedDrop[]; unmatched?: string[] }
 export interface SeenPage extends Page<SeenItem> { jobId: string; jobRevision: number; scope: string }
 export interface ForgetSeenInput { expectedRevision: number; scope: string; entries: { id: string; version: number }[]; requestId: string; confirmForget: true }
 export interface ForgetSeenResult { jobId: string; forgotten: number; stalePreviews: number; at: string; by: string }

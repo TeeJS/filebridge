@@ -5,6 +5,7 @@ import { ApiFailure, errorMessage, newRequestId } from '../api/client'
 import { api } from '../api/endpoints'
 import type { ForgetSeenInput, Job, SeenItem, SeenPage } from '../api/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import OwnedDropsDialog from '../components/OwnedDropsDialog.vue'
 import PagerBar from '../components/PagerBar.vue'
 import { formatDateTime } from '../lib/format'
 import { parseV2Seen, type V2SeenItem } from '../lib/v2Seen'
@@ -29,6 +30,7 @@ const importing = ref<{ jobId: string; fileName: string; items: V2SeenItem[]; co
 const importDone = ref(0)
 const importStop = ref(false)
 const importError = ref('')
+const findingOwned = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 // Batches keep each request well under the server's 1 MiB limit.
 const IMPORT_BATCH = 1000
@@ -212,6 +214,14 @@ onBeforeUnmount(() => { loadVersion++ })
         >
           Import 2.0 history…
         </button>
+        <button
+          v-if="canWrite"
+          type="button"
+          :disabled="loading || busy || !page"
+          @click="status = ''; findingOwned = true"
+        >
+          Find drops I already have…
+        </button>
         <input
           ref="fileInput"
           type="file"
@@ -332,6 +342,13 @@ onBeforeUnmount(() => { loadVersion++ })
         </template>
       </template>
     </template>
+
+    <OwnedDropsDialog
+      v-if="findingOwned"
+      :job-id="String(route.params.id)"
+      @cancel="findingOwned = false"
+      @done="findingOwned = false; status = $event"
+    />
 
     <ConfirmDialog
       v-if="pending"

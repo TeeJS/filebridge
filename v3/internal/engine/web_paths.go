@@ -38,13 +38,13 @@ func resolvedWebFolder(plan webPlan, event browserworker.Event) (string, error) 
 	if !webBlank(sourceCollection) {
 		collection = webSegment(sourceCollection)
 	}
-	replacements := map[string]string{"site": webSegment(plan.Rule.Name), "item": webSegment(name), "collection": collection, "yyyy": parsed.Format("2006"), "mm": parsed.Format("01"), "dd": parsed.Format("02")}
+	replacements := map[string]string{"site": webSegment(plan.Rule.Name), "item": webSegment(name), "collection": collection, "number": collectionNumber(plan.Rule.Listing.CollectionNumbers, event.CollectionID), "yyyy": parsed.Format("2006"), "mm": parsed.Format("01"), "dd": parsed.Format("02")}
 	parts := []string{}
 	for _, raw := range strings.Split(plan.Rule.PathPattern, "/") {
 		filled := raw
 		pairs := []string{}
 		mask := []string{}
-		for _, key := range []string{"site", "item", "collection", "yyyy", "mm", "dd"} {
+		for _, key := range []string{"site", "item", "collection", "number", "yyyy", "mm", "dd"} {
 			pairs = append(pairs, "{"+key+"}", replacements[key])
 			mask = append(mask, "{"+key+"}", "x")
 		}

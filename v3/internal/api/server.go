@@ -104,6 +104,16 @@ func New(e *engine.Engine, ui fs.FS) http.Handler {
 		offset, limit := paging(r)
 		return e.ListWebSeen(r.Context(), p, r.PathValue("id"), offset, limit)
 	})
+	route("GET /api/v1/jobs/{id}/owned", func(p auth.Principal, r *http.Request) (any, error) {
+		return e.ListOwnedCollections(r.Context(), p, r.PathValue("id"))
+	})
+	route("PUT /api/v1/jobs/{id}/owned", func(p auth.Principal, r *http.Request) (any, error) {
+		var input model.OwnedCollectionsInput
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+		return e.SaveOwnedCollections(r.Context(), p, r.PathValue("id"), input)
+	})
 	route("POST /api/v1/jobs/{id}/seen/forget", func(p auth.Principal, r *http.Request) (any, error) {
 		var input engine.ForgetWebSeenInput
 		if err := decode(r, &input); err != nil {

@@ -6,7 +6,7 @@ const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]
 const RESERVED_PREFIX = '.filebridge3-'
 const MAX_SEGMENT = 150
 
-export const PATH_TOKENS = ['site', 'collection', 'item', 'yyyy', 'mm', 'dd'] as const
+export const PATH_TOKENS = ['site', 'collection', 'item', 'number', 'yyyy', 'mm', 'dd'] as const
 export type PathToken = (typeof PATH_TOKENS)[number]
 
 function clip(text: string, limit: number, byteLimit = 240): string {
@@ -69,8 +69,31 @@ export interface PathValues {
   site: string
   collection: string
   item: string
+  /** The collection's number, such as 394 or E11; see collectionNumber. */
+  number?: string
   /** YYYY-MM-DD */
   date: string
+}
+
+export interface CollectionNumber {
+  /** The start of a collection's path, up to its number: "/drops/extra-drop-". */
+  prefix: string
+  /** What goes before the number, to tell kinds of collections apart: "#" or "E". */
+  label: string
+}
+
+/**
+ * Reads a collection's number from its path, as label and digits without leading zeros:
+ * "/drops/extra-drop-11-the-song" is E11. Empty when no prefix fits. The engine works it
+ * out again in the same way.
+ */
+export function collectionNumber(numbers: CollectionNumber[] | undefined, collectionId: string): string {
+  for (const { prefix, label } of numbers ?? []) {
+    if (!collectionId.startsWith(prefix)) continue
+    const digits = /^\d{1,9}/.exec(collectionId.slice(prefix.length))?.[0]
+    if (digits !== undefined) return label + String(Number(digits))
+  }
+  return ''
 }
 
 /**
@@ -87,6 +110,7 @@ export function resolveFolder(pattern: string, values: PathValues): string {
     site: sanitizeSegment(values.site),
     collection: values.collection.trim() === '' ? '' : sanitizeSegment(values.collection),
     item: sanitizeSegment(values.item),
+    number: values.number ?? '',
     yyyy: dateMatch[1] ?? '',
     mm: dateMatch[2] ?? '',
     dd: dateMatch[3] ?? '',

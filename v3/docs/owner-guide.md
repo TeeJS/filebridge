@@ -112,7 +112,9 @@ before the image name.
    location. For a web job, leave "Most items per run" empty to fetch every new item.
    On a site that releases its items in drops, set "Drops per run" too: without it, every
    preview and run opens the page of every drop. With it, only the newest few that still
-   have something new are opened, and older ones follow in later runs. "Seconds between
+   have something new are opened, and older ones follow in later runs. If you already have some
+   of them, open ••• > Fetched items > "Find drops I already have": FileBridge reads the
+   drop numbers from your folder names, and leaves the ones you tick alone. "Seconds between
    pages and downloads" slows FileBridge down further. Check that the site's terms allow
    automated downloads; these settings make them gentler, not permitted.
    Under "Which files", **Groups** picks saved sets of patterns from Settings; editing a

@@ -9,7 +9,9 @@ export interface Rule {
   // auth.hosts and downloadHosts are accepted from older rules and ignored: the browser
   // may go to any public address, never to a local network one.
   auth: { loginUrl: string; signedInSelector: string; loggedOutUrlIncludes: string[]; hosts?: string[] }
-  listing: { itemSelector: string; collectionSelector?: string; collectionItemSelector?: string; collectionNameSelector?: string; maxScrolls?: number }
+  // collectionNumbers: how to read {number} from a collection's path. With it, links to
+  // other kinds of collections are ignored.
+  listing: { itemSelector: string; collectionNumbers?: { prefix: string; label: string }[]; collectionSelector?: string; collectionItemSelector?: string; collectionNameSelector?: string; maxScrolls?: number }
   // dateSelector: element on the item page whose datetime attribute or text gives the issue date.
   item: { nameSelector?: string; dateSelector?: string; prepare: Locator[]; download: Locator; downloadRows?: string }
   pathPattern: string
@@ -31,6 +33,8 @@ export interface Task {
   maxCollections?: number
   // Collections whose items have all been fetched; only the newest is looked at again.
   doneCollectionIds?: string[]
+  // Numbers of collections the owner already has from elsewhere. Never opened.
+  ownedCollections?: string[]
   // For a crawl: the collections its items were found in. No others are opened.
   collectionIds?: string[]
   runDate: string

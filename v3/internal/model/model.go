@@ -346,6 +346,34 @@ type WebSeenForget struct {
 	By            string    `json:"by"`
 }
 
+// OwnedCollection is a drop the owner may already have, found by its folder.
+type OwnedCollection struct {
+	Number string `json:"number"`
+	Folder string `json:"folder,omitempty"` // empty when only remembered
+	Empty  bool   `json:"empty"`
+	Owned  bool   `json:"owned"`
+	// Filling is true when this job has put items there itself, so that the folder says
+	// nothing about the drop being complete.
+	Filling bool `json:"filling"`
+}
+type OwnedCollections struct {
+	JobID       string            `json:"jobId"`
+	JobRevision int64             `json:"jobRevision"`
+	Scope       string            `json:"scope"`
+	Items       []OwnedCollection `json:"items"`
+	// Unmatched are folders whose names carry no drop number.
+	Unmatched []string `json:"unmatched,omitempty"`
+}
+type OwnedCollectionsInput struct {
+	ExpectedRevision int64    `json:"expectedRevision"`
+	Scope            string   `json:"scope"`
+	Numbers          []string `json:"numbers"`
+}
+type OwnedCollectionsSaved struct {
+	Owned         int `json:"owned"`
+	StalePreviews int `json:"stalePreviews"`
+}
+
 // WebSeenImport reports a 2.0 history import: how many items were newly marked
 // as fetched, how many already were, and how many entries could not be used.
 type WebSeenImport struct {

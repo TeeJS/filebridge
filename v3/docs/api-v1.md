@@ -50,6 +50,8 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | GET /jobs | Optional enabled/provider filters and paging | `Page<Job>` |
 | GET /jobs/{id} | | `Job` |
 | GET /jobs/{id}/seen | Admin, paging; current configuration context only | `WebSeenPage`; item metadata, no per-file paths |
+| GET /jobs/{id}/owned | Admin; web jobs whose rule has `{number}` in its first folder | `{jobId,jobRevision,scope,items:[{number,folder?,empty,owned,filling}],unmatched?}`; reads folder names in the destination, opens no site |
+| PUT /jobs/{id}/owned | Admin `{expectedRevision,scope,numbers}`; replaces the list | `{owned,stalePreviews}`; those drops are never opened by this job. Changes no files |
 | POST /jobs/{id}/seen/import | Admin `{expectedRevision,scope,items:[{itemId,at?}]}`; 1–10,000 items from a FileBridge 2.0 seen file | `{jobId,imported,alreadyFetched,skipped,stalePreviews,at,by}`; marks items fetched for the current context, skips ones already marked, invalidates old previews, changes no files and dispatches nothing |
 | POST /jobs/{id}/seen/forget | Admin `{expectedRevision,scope,entries:[{id,version}],requestId,confirmForget:true}`; 1–50 selections | `{jobId,forgotten,stalePreviews,at,by}`; retires entries, invalidates old previews, changes no files/policy and dispatches nothing |
 | GET /filters | `jobs:read` | `{id,name,patterns}[]`; seven starting groups until the owner changes the list |
