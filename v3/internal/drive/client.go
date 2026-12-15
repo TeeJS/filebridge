@@ -31,10 +31,10 @@ type File struct {
 	MD5         string `json:"md5Checksum"`
 	SHA256      string `json:"sha256Checksum"`
 	QuickXor    string `json:"quickXorHash,omitempty"` // OneDrive's checksum
-	Modified   string `json:"modifiedTime"`
+	Modified    string `json:"modifiedTime"`
 	ResourceKey string `json:"resourceKey"`
 	Export      string `json:"exportAs,omitempty"` // the type a Google document is saved as
-	Trashed    bool   `json:"trashed"`
+	Trashed     bool   `json:"trashed"`
 	Shortcut    struct {
 		TargetID          string `json:"targetId"`
 		TargetResourceKey string `json:"targetResourceKey"`

@@ -423,7 +423,7 @@ func diffReason(ctx context.Context, root *os.Root, target string, info os.FileI
 		// The date is all there is to compare, whatever the job compares its files by.
 		compare = model.Compare{Time: true, NewerOnly: compare.NewerOnly}
 	}
-	if compare.Time&& !modified.IsZero() {
+	if compare.Time && !modified.IsZero() {
 		delta := modified.Sub(info.ModTime())
 		if compare.NewerOnly {
 			if delta > 2*time.Second {

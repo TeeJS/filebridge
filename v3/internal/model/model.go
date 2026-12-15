@@ -81,23 +81,24 @@ func CleanFolder(folder string) string {
 	}
 	return strings.TrimPrefix(folder, "/")
 }
+
 type JobDraft struct {
-	Name                string      `json:"name"`
-	Provider            string      `json:"provider"`
-	SourceURL           string      `json:"sourceUrl"`
-	DestinationRootID   string      `json:"destinationRootId"`
-	RelativeDestination string      `json:"relativeDestination"`
-	IssueMonth          string      `json:"issueMonth,omitempty"`
-	Enabled             bool        `json:"enabled"`
-	Authority           string      `json:"authority"`
-	AllowedHosts        []string    `json:"allowedHosts"`
-	Schedule            Schedule    `json:"schedule"`
-	Compare             Compare     `json:"compare"`
-	SubfolderFromSource bool        `json:"subfolderFromSource"`
+	Name                string   `json:"name"`
+	Provider            string   `json:"provider"`
+	SourceURL           string   `json:"sourceUrl"`
+	DestinationRootID   string   `json:"destinationRootId"`
+	RelativeDestination string   `json:"relativeDestination"`
+	IssueMonth          string   `json:"issueMonth,omitempty"`
+	Enabled             bool     `json:"enabled"`
+	Authority           string   `json:"authority"`
+	AllowedHosts        []string `json:"allowedHosts"`
+	Schedule            Schedule `json:"schedule"`
+	Compare             Compare  `json:"compare"`
+	SubfolderFromSource bool     `json:"subfolderFromSource"`
 	// ExportGoogle saves Google documents as PDF or Excel files instead of skipping them.
-	ExportGoogle        bool        `json:"exportGoogle,omitempty"`
-	Include            []string    `json:"include"`
-	Exclude             []string    `json:"exclude"`
+	ExportGoogle bool     `json:"exportGoogle,omitempty"`
+	Include      []string `json:"include"`
+	Exclude      []string `json:"exclude"`
 	// IDs of saved pattern groups whose patterns apply on top of Include and Exclude.
 	IncludeGroups []string    `json:"includeGroups,omitempty"`
 	ExcludeGroups []string    `json:"excludeGroups,omitempty"`
@@ -338,6 +339,7 @@ type WebSeenForget struct {
 	At            time.Time `json:"at"`
 	By            string    `json:"by"`
 }
+
 // WebSeenImport reports a 2.0 history import: how many items were newly marked
 // as fetched, how many already were, and how many entries could not be used.
 type WebSeenImport struct {
