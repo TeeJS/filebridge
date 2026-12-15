@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
+	"github.com/TeeJS/filebridge/v3/internal/quickxor"
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
 
@@ -146,7 +148,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				entry = target
 			}
 			if strings.HasPrefix(entry.MIME, "application/vnd.google-apps.") && entry.MIME != FolderMIME {
-				p.Skips = append(p.Skips, Note{Path: rel, Code: "native", Message: "Google-native document export is not enabled."})
+				p.Skips = append(p.Skips, Note{Path: rel, Code: "native", Message: "This exists online only, like a Google document or a OneNote notebook; there is no file to download."})
 				continue
 			}
 			if matches(exclude, name, rel) || (entry.MIME != FolderMIME && len(include) > 0 && !matches(include, name, rel)) {
@@ -207,7 +209,7 @@ func PlanDrive(ctx context.Context, source Source, root *os.Root, job model.JobD
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "cannot-download", Message: "Google Drive does not permit downloading this item."})
 				continue
 			}
-			if size == nil && entry.MD5 == "" && entry.SHA256 == "" {
+			if size == nil && entry.MD5 == "" && entry.SHA256 == "" && entry.QuickXor == "" {
 				p.Errors = append(p.Errors, Note{Path: rel, Code: "invalid-metadata", Message: "Drive supplied no size or checksum to verify this file."})
 				continue
 			}
@@ -359,20 +361,23 @@ func diffReason(ctx context.Context, root *os.Root, target string, info os.FileI
 		return "size differs", nil
 	}
 	if compare.Content {
-		if remote.MD5 == "" {
-			return "", errors.New("Drive provides no checksum for content comparison")
+		hash, want, text := md5.New(), strings.ToLower(remote.MD5), func(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
+		if want == "" && remote.QuickXor != "" {
+			hash, want, text = quickxor.New(), remote.QuickXor, quickxor.Text
+		}
+		if want == "" {
+			return "", errors.New("The source provides no checksum for content comparison")
 		}
 		file, err := root.Open(target)
 		if err != nil {
 			return "", err
 		}
-		hash := md5.New()
 		_, err = io.Copy(hash, &contextReader{ctx: ctx, source: file})
 		file.Close()
 		if err != nil {
 			return "", err
 		}
-		if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), remote.MD5) {
+		if text(hash) != want {
 			return "content differs", nil
 		}
 	}

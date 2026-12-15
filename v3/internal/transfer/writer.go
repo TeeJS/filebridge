@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
+	"github.com/TeeJS/filebridge/v3/internal/quickxor"
 )
 
 // RootBinding names one enrollment of a destination root: its generation and the
@@ -93,6 +94,7 @@ type Spec struct {
 	ExpectedBytes               *int64
 	ExpectedMD5                 string
 	ExpectedSHA256              string
+	ExpectedQuickXor            string // base64, as OneDrive reports it
 	Destination                 Destination
 	ModifiedAt                  time.Time
 
@@ -311,12 +313,16 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	if err != nil {
 		return out, err
 	}
-	h, m := sha256.New(), md5.New()
+	h, m, q := sha256.New(), md5.New(), quickxor.New()
 	reader := io.Reader(&contextReader{ctx: ctx, source: source})
 	if spec.ExpectedBytes != nil {
 		reader = io.LimitReader(reader, *spec.ExpectedBytes+1)
 	}
-	i.Bytes, err = io.Copy(io.MultiWriter(f, h, m), reader)
+	sinks := []io.Writer{f, h, m}
+	if spec.ExpectedQuickXor != "" {
+		sinks = append(sinks, q)
+	}
+	i.Bytes, err = io.Copy(io.MultiWriter(sinks...), reader)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -331,7 +337,7 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 		return out, err
 	}
 	stagedDigest := hex.EncodeToString(h.Sum(nil))
-	if (spec.ExpectedBytes != nil && i.Bytes != *spec.ExpectedBytes) || (spec.ExpectedMD5 != "" && !strings.EqualFold(spec.ExpectedMD5, hex.EncodeToString(m.Sum(nil)))) || (spec.ExpectedSHA256 != "" && !strings.EqualFold(spec.ExpectedSHA256, stagedDigest)) {
+	if (spec.ExpectedBytes != nil && i.Bytes != *spec.ExpectedBytes) || (spec.ExpectedMD5 != "" && !strings.EqualFold(spec.ExpectedMD5, hex.EncodeToString(m.Sum(nil)))) || (spec.ExpectedSHA256 != "" && !strings.EqualFold(spec.ExpectedSHA256, stagedDigest)) || (spec.ExpectedQuickXor != "" && spec.ExpectedQuickXor != quickxor.Text(q)) {
 		return out, errors.New("download size or checksum did not match the source")
 	}
 	i.SHA256 = stagedDigest

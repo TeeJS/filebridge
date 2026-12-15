@@ -19,6 +19,10 @@ import (
 const FolderMIME = "application/vnd.google-apps.folder"
 const ShortcutMIME = "application/vnd.google-apps.shortcut"
 
+// OnlineOnlyMIME marks something of another provider that has no file to download, as a
+// Google document has none.
+const OnlineOnlyMIME = "application/vnd.google-apps.online-only"
+
 type File struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -26,7 +30,8 @@ type File struct {
 	Size        string `json:"size"`
 	MD5         string `json:"md5Checksum"`
 	SHA256      string `json:"sha256Checksum"`
-	Modified    string `json:"modifiedTime"`
+	QuickXor    string `json:"quickXorHash,omitempty"` // OneDrive's checksum
+	Modified   string `json:"modifiedTime"`
 	ResourceKey string `json:"resourceKey"`
 	Trashed     bool   `json:"trashed"`
 	Shortcut    struct {

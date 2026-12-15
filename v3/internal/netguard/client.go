@@ -21,9 +21,15 @@ type Resolver interface {
 type Policy struct {
 	Hosts           []string
 	ServiceSuffixes []string
+	// AnyPublicHost accepts every name that resolves to public addresses only, for a
+	// provider that sends downloads to servers it does not list.
+	AnyPublicHost bool
 }
 
 func (p Policy) allows(host string) bool {
+	if p.AnyPublicHost {
+		return true
+	}
 	for _, value := range p.Hosts {
 		if strings.EqualFold(host, value) {
 			return true
