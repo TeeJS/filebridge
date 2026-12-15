@@ -99,8 +99,10 @@ before the image name.
      Finish. The authenticated browser profile is sensitive and stays with the worker;
      do not put a site password in job settings, chat or source files.
 6. **Create a job** with approval required (the default). Give it a destination folder
-   inside an enrolled destination.
-7. **Preview** the job. Drive lists exact file actions and destinations. Web previews
+   inside an enrolled destination. A path pasted from Windows is converted; a network
+   path (`\\server\share\...`) is refused, because the folder starts inside the storage
+   location. For a web job, leave "Most items per run" empty to fetch every new item.
+7. **Preview** the job. The preview starts as soon as you open it. Drive lists exact file actions and destinations. Web previews
    identify authorized items/folders; file totals remain unknown until staging. A preview
    records an authorization proposal but changes no destination bytes. Read it.
 8. **Approve and run.** Watch the run bar; Cancel interrupts the current stream and

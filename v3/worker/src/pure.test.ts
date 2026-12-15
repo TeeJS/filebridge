@@ -199,6 +199,9 @@ test('a well-formed rule and task pass; malformed ones name the field', () => {
   delete withoutAllowedHosts.allowedHosts
   assert.deepEqual(taskIssues(withoutAllowedHosts, null), [])
   assert.ok(paths(taskIssues(task({ maxItems: -1 }), null)).includes('maxItems'))
+  // The engine sends 10000 for a job without an item limit.
+  assert.deepEqual(taskIssues(task({ maxItems: 10_000 }), null), [])
+  assert.ok(paths(taskIssues(task({ maxItems: 10_001 }), null)).includes('maxItems'))
   assert.ok(paths(taskIssues(task({ runDate: '2026-13-01' }), null)).includes('runDate'))
   assert.ok(paths(taskIssues({ ...task(), stagingDir: '/tmp', limits: { downloadStartMs: 1, itemMaxMs: 1, maxFileBytes: 0, itemDelayMs: -1 } }, null)).includes('limits.maxFileBytes'))
 })

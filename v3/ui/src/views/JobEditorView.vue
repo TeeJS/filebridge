@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Authority, Compare, Job, JobDraft, Provider, Schedule, SiteRule } from '../api/types'
-import { splitLines } from '../lib/format'
+import { cleanFolder, splitLines } from '../lib/format'
 import { data, scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
 
@@ -33,7 +33,8 @@ interface FormState {
   include: string
   exclude: string
   ruleId: string
-  maxItems: number
+  /** Empty means every new item. */
+  maxItems: number | ''
 }
 
 const form = reactive<FormState>({
@@ -56,7 +57,7 @@ const form = reactive<FormState>({
   include: '',
   exclude: '',
   ruleId: '',
-  maxItems: 4,
+  maxItems: '',
 })
 
 const original = ref<Job | null>(null)
@@ -90,7 +91,7 @@ function fill(job: Job): void {
   form.include = job.include.join('\n')
   form.exclude = job.exclude.join('\n')
   form.ruleId = job.web?.ruleId ?? ''
-  form.maxItems = job.web?.maxItems ?? 4
+  form.maxItems = job.web?.maxItems ?? ''
 }
 
 function buildDraft(): JobDraft {
@@ -107,7 +108,7 @@ function buildDraft(): JobDraft {
     provider: form.provider,
     sourceUrl: form.sourceUrl.trim(),
     destinationRootId: form.destinationRootId,
-    relativeDestination: form.relativeDestination.trim().replace(/^\/+|\/+$/g, ''),
+    relativeDestination: cleanFolder(form.relativeDestination),
     enabled: form.enabled,
     authority: form.authority,
     allowedHosts: splitLines(form.allowedHosts),
@@ -119,7 +120,7 @@ function buildDraft(): JobDraft {
     exclude: splitLines(form.exclude),
   }
   if (form.issueMonth !== '') draft.issueMonth = form.issueMonth
-  if (form.provider === 'web') draft.web = { ruleId: form.ruleId, maxItems: Number(form.maxItems) }
+  if (form.provider === 'web') draft.web = { ruleId: form.ruleId, ...(form.maxItems === '' ? {} : { maxItems: Number(form.maxItems) }) }
   return draft
 }
 
@@ -256,7 +257,7 @@ onMounted(async () => {
         <span
           v-if="form.provider === 'drive'"
           class="hint"
-        >For a link that changes each month, set the new link from Preview on the Jobs screen.</span>
+        >For a link that changes each month, paste the new one here, or let an agent bring it.</span>
         <span
           v-if="fields.sourceUrl"
           class="error"
@@ -304,12 +305,13 @@ onMounted(async () => {
             v-model.number="form.maxItems"
             type="number"
             min="0"
-            max="1000"
+            max="10000"
             step="1"
+            placeholder="No limit"
             :disabled="readOnly"
             style="max-width: 10rem"
           >
-          <span class="hint">The newest items not yet downloaded, up to this many. 0 downloads nothing.</span>
+          <span class="hint">Leave empty to download every new item. A number takes only the newest ones, up to that many.</span>
           <span
             v-if="fields['web.maxItems']"
             class="error"
@@ -355,8 +357,9 @@ onMounted(async () => {
               required
               spellcheck="false"
               :disabled="readOnly"
+              @change="form.relativeDestination = cleanFolder(form.relativeDestination)"
             >
-            <span class="hint">Required. Use forward slashes, for example Models/Jawa Brothers/{yyyy}-{mm}. {yyyy}, {mm} and {dd} are filled from the issue month, or the run date when there is none.</span>
+            <span class="hint">Required, for example Models/Jawa Brothers/{yyyy}-{mm}. A path pasted from Windows is converted. {yyyy}, {mm} and {dd} are filled from the issue month, or the run date when there is none.</span>
             <span
               v-if="fields.relativeDestination"
               class="error"

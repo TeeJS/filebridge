@@ -139,6 +139,20 @@ export function toDraft(job: Job): JobDraft {
   return draft
 }
 
+/**
+ * A pasted folder as it is used inside a storage location: forward slashes, no drive
+ * letter, no slash at either end. A network path keeps its leading slashes so that the
+ * engine can explain the problem. The engine applies the same rule (model.CleanFolder).
+ */
+export function cleanFolder(text: string): string {
+  const folder = text
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^[A-Za-z]:/, '')
+    .replace(/\/+$/, '')
+  return folder.startsWith('//') ? folder : folder.replace(/^\//, '')
+}
+
 export function splitLines(text: string): string[] {
   return text
     .split(/\r?\n/)

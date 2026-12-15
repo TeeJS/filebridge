@@ -36,6 +36,24 @@ func TestDriveLinksHaveNarrowShape(t *testing.T) {
 		}
 	}
 }
+func TestCleanFolder(t *testing.T) {
+	for raw, want := range map[string]string{
+		"Models/Jawa":                "Models/Jawa",
+		`Models\Jawa\{yyyy}-{mm}`:    "Models/Jawa/{yyyy}-{mm}",
+		` Z:\Stardom\3D Models\ `:    "Stardom/3D Models",
+		"/Models/":                   "Models",
+		`\\megaplex\homedirs\Models`: "//megaplex/homedirs/Models",
+		"":                           "",
+		`Z:\`:                        "",
+	} {
+		if got := CleanFolder(raw); got != want {
+			t.Errorf("CleanFolder(%q) = %q, want %q", raw, got, want)
+		}
+		if got := CleanFolder(CleanFolder(raw)); got != want {
+			t.Errorf("CleanFolder is not stable for %q: %q", raw, got)
+		}
+	}
+}
 func TestLateIssueUsesIssueMonth(t *testing.T) {
 	job := JobDraft{RelativeDestination: "Jawa Brothers/{yyyy}-{mm}", IssueMonth: "2026-11"}
 	got, err := job.ResolveDestination(time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC))
