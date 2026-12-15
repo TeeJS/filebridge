@@ -2,7 +2,7 @@
 // tests; frontend components must not invent endpoint fields or state names.
 export interface ApiError { error: { code: string; message: string; fields?: Record<string, string> } }
 export interface Page<T> { items: T[]; total: number; offset: number; limit: number }
-export type Provider = 'drive' | 'onedrive' | 'web'
+export type Provider = 'drive' | 'onedrive' | 'unc' | 'web'
 export type Authority = 'approval' | 'autonomous'
 export type RunState = 'queued' | 'running' | 'interrupted' | 'succeeded' | 'failed' | 'cancelled' | 'needs_login'
 export type ProposalState = 'pending' | 'approved' | 'applied' | 'rejected' | 'stale'

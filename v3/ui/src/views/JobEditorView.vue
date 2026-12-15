@@ -121,7 +121,8 @@ function buildDraft(): JobDraft {
     authority: form.authority,
     allowedHosts: splitLines(form.allowedHosts),
     schedule,
-    compare: { ...form.compare },
+    // A network folder has no checksums, so that choice is hidden there.
+    compare: { ...form.compare, content: form.provider !== 'unc' && form.compare.content },
     // Folder sources only; the control is hidden for a web job, so a leftover value is not sent.
     subfolderFromSource: form.provider !== 'web' && form.subfolderFromSource,
     include: splitLines(form.include),
@@ -254,6 +255,9 @@ onMounted(async () => {
           <option value="onedrive">
             OneDrive folder (personal account)
           </option>
+          <option value="unc">
+            Network folder (\\server\share)
+          </option>
           <option value="web">
             Web site (signed-in download)
           </option>
@@ -265,11 +269,12 @@ onMounted(async () => {
       </div>
 
       <div class="field">
-        <label for="job-source">{{ { drive: 'Drive folder link', onedrive: 'OneDrive folder link', web: 'Start page address' }[form.provider] }}</label>
+        <label for="job-source">{{ { drive: 'Drive folder link', onedrive: 'OneDrive folder link', unc: 'Network folder', web: 'Start page address' }[form.provider] }}</label>
         <input
           id="job-source"
           v-model="form.sourceUrl"
-          type="url"
+          :type="form.provider === 'unc' ? 'text' : 'url'"
+          :placeholder="form.provider === 'unc' ? '\\\\server\\share\\folder' : undefined"
           required
           autocomplete="off"
           spellcheck="false"
@@ -280,7 +285,11 @@ onMounted(async () => {
           class="hint"
         >The address of the open folder in OneDrive, or a link made with Share. Connect OneDrive in Accounts first.</span>
         <span
-          v-if="form.provider !== 'web'"
+          v-if="form.provider === 'unc'"
+          class="hint"
+        >Any folder on a Windows, Unraid or other file server. After saving, enter the server's sign-in once in Accounts.</span>
+        <span
+          v-if="form.provider === 'drive' || form.provider === 'onedrive'"
           class="hint"
         >For a link that changes each month, paste the new one here, or let an agent bring it.</span>
         <span
@@ -558,7 +567,7 @@ onMounted(async () => {
             </option>
           </select>
           <span
-            v-if="form.authority === 'autonomous' && form.provider !== 'web'"
+            v-if="form.authority === 'autonomous' && (form.provider === 'drive' || form.provider === 'onedrive')"
             class="hint"
           >An agent may also bring a new folder link or issue month for this job. FileBridge saves it here and downloads the files.</span>
           <span
@@ -678,7 +687,10 @@ onMounted(async () => {
             type="checkbox"
             :disabled="readOnly"
           > Modified time</label>
-          <label class="check"><input
+          <label
+            v-if="form.provider !== 'unc'"
+            class="check"
+          ><input
             v-model="form.compare.content"
             type="checkbox"
             :disabled="readOnly"

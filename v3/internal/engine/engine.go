@@ -18,6 +18,7 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/drive"
 	"github.com/TeeJS/filebridge/v3/internal/events"
 	"github.com/TeeJS/filebridge/v3/internal/model"
+	"github.com/TeeJS/filebridge/v3/internal/smbsource"
 	"github.com/TeeJS/filebridge/v3/internal/store"
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
