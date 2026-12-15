@@ -115,6 +115,22 @@ type Root struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
 }
+
+// FolderList is what a folder inside a storage location contains, folders only.
+type FolderList struct {
+	RootID    string   `json:"rootId"`
+	Path      string   `json:"path"`
+	Folders   []Folder `json:"folders"`
+	Truncated bool     `json:"truncated"`
+}
+type Folder struct {
+	Name   string `json:"name"`
+	Usable bool   `json:"usable"`
+}
+type FolderCreated struct {
+	RootID string `json:"rootId"`
+	Path   string `json:"path"`
+}
 type Issue struct {
 	Path     string `json:"path,omitempty"`
 	Code     string `json:"code"`

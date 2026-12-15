@@ -5,6 +5,7 @@ import type {
   AgentCredential,
   Config,
   CredentialDraft,
+  FolderList,
   ForgetSeenInput,
   ForgetSeenResult,
   GoogleConfig,
@@ -49,6 +50,11 @@ export const api = {
   config: (): Promise<Config> => request('GET', '/config'),
   patchConfig: (patch: { timeZone?: string; schedulesPaused?: boolean; webhookUrl?: string }): Promise<Config> =>
     request('PATCH', '/config', patch),
+
+  folders: (rootId: string, path: string): Promise<FolderList> =>
+    request('GET', `/roots/${id(rootId)}/folders${query({ path })}`),
+  createFolder: (rootId: string, parent: string, name: string): Promise<{ rootId: string; path: string }> =>
+    request('POST', `/roots/${id(rootId)}/folders`, { parent, name }),
 
   jobs: (params: Paging & { enabled?: boolean; provider?: Provider } = {}): Promise<Page<Job>> =>
     request('GET', `/jobs${query({ ...params })}`),
