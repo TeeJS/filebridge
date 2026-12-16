@@ -175,10 +175,11 @@ test('issue dates are read only from unambiguous forms', () => {
   for (const [text, expected] of cases) assert.equal(parseIssueDate(text), expected, text)
 })
 
+const paths = (issues: { path: string }[]): string[] => issues.map((issue) => issue.path)
+
 test('a well-formed rule and task pass; malformed ones name the field', () => {
   assert.deepEqual(ruleIssues(rule(), null), [])
   assert.deepEqual(taskIssues(task(), null), [])
-  const paths = (issues: { path: string }[]): string[] => issues.map((issue) => issue.path)
 
   assert.ok(paths(ruleIssues(rule({ hosts: ['*.example.com'] }), null)).includes('hosts[0]'))
   assert.ok(paths(ruleIssues(rule({ pathPattern: '../{item}' }), null)).includes('pathPattern'))
