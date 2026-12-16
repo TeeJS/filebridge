@@ -295,10 +295,16 @@ test('the pauses between pages and between files are kept', async () => {
   await signIn()
   const started = Date.now()
   // Alpha has two files, so one pause falls between them.
-  const events = await run(task({ itemIds: ['/projects/alpha'], limits: { downloadStartMs: 4000, itemMaxMs: 20_000, maxFileBytes: 100_000, itemDelayMs: 0, fileDelayMs: 1500 } }))
+  const events = await run(task({ itemIds: ['/projects/alpha'], limits: { downloadStartMs: 4000, itemMaxMs: 20_000, maxFileBytes: 100_000, itemDelayMs: 0, fileDelayMs: 2000 } }))
   assert.equal(end(events).ok, true, JSON.stringify(events))
   assert.equal(ofType(events, 'file-staged').length, 2)
-  assert.ok(Date.now() - started >= 1500, 'the second file did not wait')
+  assert.ok(Date.now() - started >= 2000, 'the second file did not wait')
+  // Someone watching can tell a pause from a download, and which file it is.
+  assert.deepEqual(ofType(events, 'phase').filter((event) => event.phase === 'pausing').map((event) => event.seconds), [2])
+  const progress = ofType(events, 'progress')
+  assert.deepEqual([...new Set(progress.map((event) => `${event.file}/${event.fileCount}`))], ['1/2', '2/2'])
+  assert.equal(progress[0]?.filename, undefined)
+  assert.ok(progress.some((event) => event.filename === 'alpha-1.zip'))
 })
 
 test('an empty listing is an error, not a successful empty run', async () => {

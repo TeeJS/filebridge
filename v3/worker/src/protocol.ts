@@ -44,7 +44,7 @@ export interface Task {
   limits: { downloadStartMs: number; itemMaxMs: number; maxFileBytes: number; itemDelayMs: number; fileDelayMs?: number }
 }
 export interface WorkerEvent {
-  type: 'phase' | 'collection' | 'item' | 'item-start' | 'file-staged' | 'item-done' | 'needs-login' | 'blocked-request' | 'fatal' | 'end'
+  type: 'phase' | 'progress' | 'collection' | 'item' | 'item-start' | 'file-staged' | 'item-done' | 'needs-login' | 'blocked-request' | 'fatal' | 'end'
   taskId: string
   itemId?: string
   collection?: string
@@ -53,6 +53,12 @@ export interface WorkerEvent {
   done?: boolean
   name?: string
   phase?: string
+  // On phase "pausing": how long.
+  seconds?: number
+  // On progress: which file of the item is coming in, with bytes so far. The filename is
+  // left out until the site has started the download.
+  file?: number
+  fileCount?: number
   relativeFolder?: string
   // On item and item-start: the date used for relativeFolder when it came from the item page.
   issueDate?: string

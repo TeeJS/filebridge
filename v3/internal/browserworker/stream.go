@@ -234,6 +234,12 @@ func (s *streamState) accept(event *Event) error {
 		if s.task.Kind != KindPreview || s.task.MaxCollections <= 0 || event.CollectionID == "" {
 			return outOfContract("a collection that was not asked for")
 		}
+	case EventProgress:
+		if !s.hasActive || event.ItemID != s.active || event.Bytes < 0 || event.File < 1 || event.File > event.FileCount {
+			return outOfContract("progress of a file outside its item")
+		}
+		// For display only; the name that counts comes with file-staged.
+		event.Filename = cleanText(event.Filename, maxNameRunes)
 	case EventPhase:
 		if event.Phase == "" {
 			return outOfContract("a phase event with no phase")

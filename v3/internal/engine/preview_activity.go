@@ -100,6 +100,8 @@ func webPhase(phase string) string {
 		return "Checking sign-in"
 	case "listing":
 		return "Reading the project list"
+	case "pausing":
+		return "Pausing, to go easy on the site"
 	case "waiting-for-space":
 		return "Waiting for download space"
 	default:

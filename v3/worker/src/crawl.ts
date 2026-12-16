@@ -38,6 +38,8 @@ const SIGNED_IN_WAIT_MS = 15_000
 const NAVIGATION_MS = 60_000
 const MAX_CONSECUTIVE_FAILURES = 3
 const MAX_FILES_PER_ITEM = 999
+/** How often a running download says how far it is. */
+const PROGRESS_MS = 2000
 /** Finished collections a limited task may still open, to find out that they are finished. */
 const EXTRA_COLLECTIONS = 5
 
@@ -64,6 +66,12 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     }, ms)
     signal.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+/** A pause that the site is given. One that a person would notice is announced. */
+async function pause(ms: number, task: Task, deps: Pick<TaskDeps, 'emit' | 'signal'>): Promise<void> {
+  if (ms >= 2000) deps.emit({ type: 'phase', taskId: task.taskId, phase: 'pausing', seconds: Math.round(ms / 1000) })
+  await sleep(ms, deps.signal)
 }
 
 function locate(scope: Page | PwLocator, locator: Locator): PwLocator {
@@ -221,8 +229,9 @@ async function discover(page: Page, task: Task, fixture: URL | null, signal: Abo
         if (unfinished >= cap || opened >= cap + EXTRA_COLLECTIONS) break
         if (position > 0 && finished.has(id.itemId)) continue
       }
-      await sleep(task.limits.itemDelayMs, signal)
+      await pause(task.limits.itemDelayMs, task, { emit, signal })
       check(signal)
+      emit({ type: 'phase', taskId: task.taskId, phase: 'listing' })
       opened += 1
       await goto(page, id.url)
       await requireSignedIn(page, task.rule)
@@ -329,7 +338,7 @@ async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
 type Outcome = 'done' | 'timeout' | 'too-large' | 'spool-full' | 'cancelled'
 
 /** Looks at the download on disk once and says whether it may go on. */
-async function inspectProgress(task: Task, deps: TaskDeps, lease: Lease, deadline: number): Promise<Outcome> {
+async function inspectProgress(task: Task, deps: TaskDeps, lease: Lease, deadline: number, seen?: (bytes: number) => void): Promise<Outcome> {
   if (deps.signal.aborted) return 'cancelled'
   if (Date.now() > deadline) return 'timeout'
   const [largest, total] = await Promise.all([
@@ -337,6 +346,7 @@ async function inspectProgress(task: Task, deps: TaskDeps, lease: Lease, deadlin
     deps.spool.downloadBytes(task.taskId),
   ])
   lease.inflight(total)
+  seen?.(largest)
   if (largest > task.limits.maxFileBytes) return 'too-large'
   if (await lease.over()) return 'spool-full'
   return 'done'
@@ -349,12 +359,19 @@ async function inspectProgress(task: Task, deps: TaskDeps, lease: Lease, deadlin
  * that much before the download is cancelled. A last look after the download has
  * finished catches a file that completed between two looks.
  */
-async function finish(download: Download, deadline: number, task: Task, deps: TaskDeps, lease: Lease): Promise<void> {
+async function finish(download: Download, deadline: number, task: Task, deps: TaskDeps, lease: Lease, report: (bytes: number) => void): Promise<void> {
+  // The guard looks far more often than anyone can read.
+  let reported = 0
+  const tell = (bytes: number): void => {
+    if (Date.now() - reported < PROGRESS_MS) return
+    reported = Date.now()
+    report(bytes)
+  }
   const state: { outcome: Outcome; watching: boolean; wake: () => void } = { outcome: 'done', watching: true, wake: () => undefined }
   const guard = (async (): Promise<void> => {
     while (state.watching) {
       // A look that fails says nothing about the size, so the download may not go on.
-      const seen = await inspectProgress(task, deps, lease, deadline).catch((): Outcome => 'spool-full')
+      const seen = await inspectProgress(task, deps, lease, deadline, tell).catch((): Outcome => 'spool-full')
       if (!state.watching) return
       if (seen !== 'done') {
         state.outcome = seen
@@ -423,7 +440,7 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
     }
 
     for (const [position, control] of controls.entries()) {
-      if (position > 0) await sleep(task.limits.fileDelayMs ?? 0, deps.signal)
+      if (position > 0) await pause(task.limits.fileDelayMs ?? 0, task, deps)
       check(deps.signal)
       if (Date.now() > deadline) throw new WorkerError('timeout', 'The item took longer than its time limit.')
       // Never start a file the spool has no room for; wait for the engine to free some.
@@ -431,6 +448,8 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
         emit({ type: 'phase', taskId: task.taskId, phase: 'waiting-for-space', itemId: item.itemId }),
       )
       check(deps.signal)
+      const progress = { type: 'progress' as const, taskId: task.taskId, itemId: item.itemId, file: position + 1, fileCount: controls.length }
+      emit({ ...progress, bytes: 0 })
       const pending = hub.next(task.limits.downloadStartMs)
       // Avoid an unhandled rejection if the click itself throws first.
       pending.catch(() => undefined)
@@ -443,7 +462,8 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
           await download.cancel().catch(() => undefined)
           throw new WorkerError('download-host', 'The file is served from a local network address, which is never allowed.')
         }
-        await finish(download, deadline, task, deps, lease)
+        const incoming = sanitizeFilename(download.suggestedFilename())
+        await finish(download, deadline, task, deps, lease, (bytes) => emit({ ...progress, filename: incoming, bytes }))
 
         const filename = sanitizeFilename(download.suggestedFilename())
         const key = filenameKey(filename)
@@ -567,7 +587,7 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     for (const [position, item] of chosen.entries()) {
       check(signal)
       const index = position + 1
-      if (position > 0) await sleep(task.limits.itemDelayMs, signal)
+      if (position > 0) await pause(task.limits.itemDelayMs, task, { emit, signal })
       check(signal)
       try {
         const problem = urlProblem(item.url, config.fixtureOrigin)
