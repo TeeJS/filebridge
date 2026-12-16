@@ -175,7 +175,7 @@ test('preview lists items, clicks nothing and leaves no spool', async () => {
   const events = await run(t)
   const items = ofType(events, 'item')
   assert.deepEqual(items.slice(0, 2).map((item) => item.itemId), ['/projects/alpha', '/projects/beta'])
-  assert.equal(items.length, 8)
+  assert.equal(items.length, 9)
   assert.equal(items[0]?.name, 'Alpha: Ring/Set')
   assert.equal(items[0]?.relativeFolder, 'Fixture Site/2026-12/Alpha Ring Set')
   assert.equal(end(events).ok, true)
@@ -318,6 +318,16 @@ function stagedFiles(t: Task): string[] {
   const dir = path.join(config.stagingDir, t.taskId)
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith('i')) : []
 }
+
+test('a file that the page builds itself is downloaded like any other', async () => {
+  await signIn()
+  const events = await run(task({ itemIds: ['/projects/inpage'] }))
+  assert.equal(end(events).ok, true, JSON.stringify(events))
+  const files = ofType(events, 'file-staged')
+  assert.deepEqual(files.map((event) => event.filename), ['model.zip', 'photos.zip'])
+  assert.equal(files[1]?.sha256, createHash('sha256').update('PHOTOS').digest('hex'))
+  assert.equal(files[1]?.finalUrlHost, '127.0.0.1')
+})
 
 test('a missing button is named in plain words', async () => {
   await signIn()

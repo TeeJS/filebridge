@@ -155,12 +155,16 @@ export class DownloadHub {
 
 /** A download may come from any public server, never from a private or local one. */
 export async function downloadFromLocalNetwork(download: Download, fixture: URL | null): Promise<boolean> {
+  // A page can put a file together itself, such as a zip of its photos. That file comes
+  // from no address; the requests for what is in it have passed the guard one by one.
+  if (/^(blob|data):/i.test(download.url())) return false
   return localTarget(download.url(), fixture)
 }
 
 export function downloadHost(download: Download): string {
   try {
-    return new URL(download.url()).hostname
+    // "blob:https://site/..." names the site whose page made the file.
+    return new URL(download.url().replace(/^blob:/i, '')).hostname || 'unknown'
   } catch {
     return 'unknown'
   }
