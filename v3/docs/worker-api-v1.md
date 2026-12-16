@@ -25,7 +25,7 @@ FILEBRIDGE_PROFILE_DIR and FILEBRIDGE_STAGING_DIR are operator paths, not task f
 | DELETE /v1/login-sessions/{id} | Close/abandon the login and release the profile |
 | /v1/interactive/{id}/... | Authenticated noVNC assets (`viewer.js`, `novnc/core/`, `novnc/vendor/`) and `websockify` WebSocket for that live session. Go requires a short-lived owner browser cookie and supplies the private worker bearer. The URL alone grants no access. Never return a raw debug port. |
 
-Interactive rendering needs Xvfb/x11vnc in Linux Docker. Return a real unavailable state when absent on Windows rather than pretending headed Chrome is remotely visible. Windows local headed sign-in may be supported separately. Only one visible login session per display; fail clearly if busy. Login leases expire and close after ten minutes. Use the packaged noVNC client and ws-to-local-RFB bridge; ports stay private.
+Interactive rendering needs Xvfb/x11vnc in Linux Docker. Return a real unavailable state when absent on Windows rather than pretending headed Chrome is remotely visible. Windows local headed sign-in may be supported separately. Only one visible login session per display; fail clearly if busy. Login leases expire and close after thirty minutes. Use the packaged noVNC client and ws-to-local-RFB bridge; ports stay private.
 
 ## Crawl semantics
 

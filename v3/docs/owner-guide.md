@@ -132,8 +132,9 @@ before the image name.
 
 - **Approval required**: a scheduled or agent-requested run produces a preview in the
   Inbox and waits. Nothing is downloaded until the exact preview is approved and
-  applied. Job/rule/enrollment changes can make it stale. Your own previews expire
-  after 30 minutes; scheduled and agent previews give you seven days. Once applied,
+  applied. Job/rule/enrollment changes can make it stale. A preview waits
+  seven days for you. If you preview the job again later, the new one replaces your old
+  one. Once applied,
   a download that waits for its turn keeps its approval, however long that takes.
 - **Autonomous** ("Scheduled and agent runs may proceed without approval"): scheduled
   runs proceed without you. So does an agent that brings a new Google Drive link or issue

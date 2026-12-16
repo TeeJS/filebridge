@@ -9,6 +9,15 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
 
+const (
+	// previewLife is how long a preview waits for the owner's decision.
+	previewLife = 7 * 24 * time.Hour
+	// ownerAttention is how long the owner, who asked for a preview, is taken to be busy
+	// with it. Until then it holds back the job's schedule; after that it only waits,
+	// and the owner's next preview of the job replaces it.
+	ownerAttention = 30 * time.Minute
+)
+
 func previewBusy(message string) error {
 	return &Error{Code: "unavailable", Message: message, retryWithoutAttempt: true}
 }
@@ -19,7 +28,8 @@ func retryPreviewLater(err error) bool {
 
 // Reserve room for owner work. One agent may retain three unexpired proposals;
 // an owner at the installation limit may retire the oldest unapproved agent
-// proposal, never an approved snapshot or another owner decision.
+// proposal, never an approved snapshot or another owner decision. An owner's own
+// undecided previews from a while ago make way for the new one.
 func previewCapacity(ctx context.Context, tx *store.Tx, jobID string, p auth.Principal, now time.Time) error {
 	count, err := expireProposals(ctx, tx, jobID, now)
 	if err != nil {
@@ -35,6 +45,13 @@ func previewCapacity(ctx context.Context, tx *store.Tx, jobID string, p auth.Pri
 		saved, err := store.Decode[proposalRecord](row)
 		if err != nil {
 			return err
+		}
+		if p.Role == "admin" && saved.View.Status == "pending" && saved.ActorID == "management" && !saved.Scheduled && now.Sub(saved.View.CreatedAt) >= ownerAttention {
+			if err = retirePreview(ctx, tx, row, saved, "A newer preview replaced this one."); err != nil {
+				return err
+			}
+			count--
+			continue
 		}
 		if saved.ActorID == p.CredentialID {
 			actorCount++
@@ -57,16 +74,20 @@ func previewCapacity(ctx context.Context, tx *store.Tx, jobID string, p auth.Pri
 	if err != nil {
 		return err
 	}
-	if err = dropPlan(ctx, tx, oldest.ID); err != nil {
+	return retirePreview(ctx, tx, *oldest, saved, "An owner preview replaced this unapproved agent preview.")
+}
+
+func retirePreview(ctx context.Context, tx *store.Tx, row store.Record, saved proposalRecord, reason string) error {
+	if err := dropPlan(ctx, tx, row.ID); err != nil {
 		return err
 	}
 	saved.PlanDropped = true
-	saved.View.Status, saved.View.StaleReason = "stale", "An owner preview replaced this unapproved agent preview."
-	next, err := store.Encode("proposal", oldest.ID, saved)
+	saved.View.Status, saved.View.StaleReason = "stale", reason
+	next, err := store.Encode("proposal", row.ID, saved)
 	if err != nil {
 		return err
 	}
-	next.JobID, next.State = jobID, "stale"
-	_, err = tx.Put(ctx, next, oldest.Version)
+	next.JobID, next.State = row.JobID, "stale"
+	_, err = tx.Put(ctx, next, row.Version)
 	return err
 }

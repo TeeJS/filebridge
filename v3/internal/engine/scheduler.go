@@ -22,8 +22,10 @@ const (
 	scheduleCursorRefresh = time.Minute
 	// A sign-in failure holds a job's schedule until its account changes, and at most this long.
 	scheduleFenceLimit = 6 * time.Hour
+	// An occurrence that cannot start keeps trying until the next one is due, and at
+	// least this long; after this long it tries once a minute.
 	scheduleClaimLife  = 30 * time.Minute
-	scheduleClaimKeep  = 7 * 24 * time.Hour
+	scheduleClaimKeep = 7 * 24 * time.Hour
 	schedulePruneBatch = 200
 	schedulePruneEvery = time.Hour
 )
@@ -327,7 +329,7 @@ func (e *Engine) claimOccurrence(ctx context.Context, id string, now time.Time) 
 						if err != nil {
 							return err
 						}
-						if !proposal.Scheduled && proposal.ActorID != "management" {
+						if !proposal.Scheduled && (proposal.ActorID != "management" || now.Sub(proposal.View.CreatedAt) >= ownerAttention) {
 							continue
 						}
 						if proposal.View.ExpectedRevision == job.View.Revision && now.Before(proposal.View.ExpiresAt) {
@@ -407,9 +409,12 @@ func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, cla
 		// The owner stopped this occurrence. The next scheduled time is unaffected.
 		return e.saveScheduleClaim(ctx, row, claim, "retired", false, nil, now)
 	}
-	expired := now.Sub(claim.CreatedAt) > scheduleClaimLife
+	expired := now.After(e.claimDeadline(ctx, claim))
 	if scheduleRetryLater(err) && !expired {
 		claim.RetryAt = now.Add(2 * schedulePoll)
+		if now.Sub(claim.CreatedAt) > scheduleClaimLife {
+			claim.RetryAt = now.Add(time.Minute)
+		}
 		return e.saveScheduleClaim(ctx, row, claim, "pending", false, nil, now)
 	}
 	claim.Attempts++
@@ -418,6 +423,26 @@ func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, cla
 	}
 	claim.RetryAt = now.Add(30 * time.Second)
 	return e.saveScheduleClaim(ctx, row, claim, "pending", false, nil, now)
+}
+
+// claimDeadline is when an occurrence that still could not start gives up: just before
+// the job's next one is due, so that it doesn't stand in that one's way.
+func (e *Engine) claimDeadline(ctx context.Context, claim scheduleClaim) time.Time {
+	least := claim.CreatedAt.Add(scheduleClaimLife)
+	row, err := e.State.Get(ctx, "job", claim.JobID)
+	if err != nil {
+		return least
+	}
+	job, err := store.Decode[jobRecord](row)
+	if err != nil {
+		return least
+	}
+	next, found, err := schedule.NextAfter(job.View.Schedule, job.ScheduleAnchor, later(claim.Due, claim.CreatedAt))
+	if err != nil || !found {
+		return least
+	}
+	// Tries are up to a minute apart, so the last one falls before the next occurrence.
+	return later(least, next.Add(-time.Minute-2*schedulePoll))
 }
 
 func (e *Engine) saveScheduleClaim(ctx context.Context, row store.Record, claim scheduleClaim, state string, recordFailure bool, cause error, now time.Time) error {
