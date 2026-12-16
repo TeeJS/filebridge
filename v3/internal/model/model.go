@@ -308,7 +308,7 @@ type Config struct {
 	MaxScans          int          `json:"maxScans"`
 	MaxRuns           int          `json:"maxRuns"`
 	PreviewHours      int          `json:"previewHours"`
-	DeletionEnabled  bool         `json:"deletionEnabled"`
+	DeletionEnabled   bool        `json:"deletionEnabled"`
 	WorkerAvailable   bool         `json:"workerAvailable"`
 	WebhookConfigured bool         `json:"webhookConfigured"`
 	Google            GoogleConfig `json:"google"`

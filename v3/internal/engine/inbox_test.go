@@ -114,6 +114,21 @@ func TestLaterSuccessDropsOlderFailuresOfThatJobOnly(t *testing.T) {
 	}
 }
 
+func TestAScheduledRunThatNeverStartedCanBeDismissed(t *testing.T) {
+	e, owner, job, _ := setupRun(t, false)
+	ctx := context.Background()
+	id, at := model.RequestKey("schedule_failure", "claim"), time.Now().UTC().Add(-time.Hour)
+	restoreFixtureRow(t, e.State, "run", id, job.ID, "needs_login", runRecord{View: model.Run{ID: id, JobID: job.ID, State: "needs_login", Trigger: "schedule", CreatedAt: at, FinishedAt: &at}})
+	for _, action := range []string{"read", "unread", "dismiss"} {
+		if err := e.MarkInbox(ctx, owner, InboxMarkInput{Action: action, Items: []InboxItem{{Kind: "run", ID: id}}}); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	if _, ids := inboxRuns(t, e, owner); len(ids) != 0 {
+		t.Fatal("still listed", ids)
+	}
+}
+
 func TestInboxMarksAreOwnerOnlyAndChecked(t *testing.T) {
 	e, owner, job, _ := setupRun(t, false)
 	ctx := context.Background()

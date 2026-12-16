@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"regexp"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
@@ -27,6 +28,10 @@ const inboxMarksKind, inboxMarksID = "inbox_marks", "owner"
 
 // The Inbox shows at most this many failures, and one request marks at most this many.
 const inboxLimit = 200
+
+// runID also matches a scheduled run that failed before it could start. Such a run is
+// named after its place in the schedule (see saveScheduleClaim), which makes it longer.
+var runID = regexp.MustCompile(`^(?:[0-9a-f]{32}|[0-9a-f]{64})$`)
 
 type InboxItem struct {
 	Kind string `json:"kind"`
@@ -169,7 +174,8 @@ func (e *Engine) MarkInbox(ctx context.Context, p auth.Principal, input InboxMar
 	}
 	proposals := []string{}
 	for _, item := range input.Items {
-		if !opaqueID.MatchString(item.ID) || (item.Kind != "proposal" && item.Kind != "run") {
+		valid := item.Kind == "proposal" && opaqueID.MatchString(item.ID) || item.Kind == "run" && runID.MatchString(item.ID)
+		if !valid {
 			return fail("validation", "Only previews and failed runs can be marked; sign-ins and file reviews stay until they are done.")
 		}
 		if item.Kind == "proposal" {
