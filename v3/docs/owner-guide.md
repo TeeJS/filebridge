@@ -134,7 +134,7 @@ before the image name.
   Inbox and waits. Nothing is downloaded until the exact preview is approved and
   applied. Job/rule/enrollment changes can make it stale. Your own previews expire
   after 30 minutes; scheduled and agent previews give you seven days. Once applied,
-  queued authorization is capped at 30 minutes.
+  a download that waits for its turn keeps its approval, however long that takes.
 - **Autonomous** ("Scheduled and agent runs may proceed without approval"): scheduled
   runs proceed without you. So does an agent that brings a new Google Drive link or issue
   month for the job: FileBridge saves the link on the job and downloads the files. The

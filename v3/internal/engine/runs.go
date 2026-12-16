@@ -24,7 +24,6 @@ import (
 type runRecord struct {
 	View                   model.Run
 	Principal              auth.Principal
-	AuthorizationExpiresAt time.Time
 	CancelRequested        bool
 	PlanID                 string
 	DestinationRootID      string
@@ -171,12 +170,9 @@ func (e *Engine) ApplyProposal(ctx context.Context, p auth.Principal, id string)
 			trigger, runPrincipal = "schedule", e.Auth.Scheduler(jobID)
 		}
 		result = model.Run{ID: model.ID(), JobID: jobID, JobName: job.View.Name, Revision: job.View.Revision, State: "queued", Trigger: trigger, ProposalID: id, CreatedAt: time.Now().UTC(), Warnings: []string{}}
-		run := runRecord{View: result, Principal: runPrincipal, AuthorizationExpiresAt: saved.View.ExpiresAt, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
+		run := runRecord{View: result, Principal: runPrincipal, PlanID: id, DestinationRootID: saved.Job.DestinationRootID, PlanErrors: saved.PlanErrors, FilesTotal: saved.PlanFiles, BytesTotal: saved.View.Preview.Counts.Bytes}
 		run.RuleID, run.RuleHash, run.UnknownTotals = saved.RuleID, saved.RuleHash, saved.View.Preview.Counts.Files == nil
 		run.RootBinding = saved.RootBinding
-		if maxQueueAge := time.Now().Add(30 * time.Minute); run.AuthorizationExpiresAt.After(maxQueueAge) {
-			run.AuthorizationExpiresAt = maxQueueAge
-		}
 		nextRun, err := store.Encode("run", result.ID, run)
 		if err != nil {
 			return err
@@ -599,7 +595,7 @@ func (e *Engine) execute(parent context.Context, id string) (retryLater bool) {
 			return true
 		}
 		if run.View.State == "queued" {
-			// Refused: revoked credential, changed job or expired authorization.
+			// Refused: revoked credential, changed job, rule or destination.
 			return e.finish(closing, id, "failed", safeMessage(err)) != nil
 		}
 		return false
@@ -769,9 +765,8 @@ func (e *Engine) dispatchAllowed(ctx context.Context, tx *store.Tx, run runRecor
 			return err
 		}
 	}
-	if run.View.State == "queued" && !time.Now().Before(run.AuthorizationExpiresAt) {
-		return fail("stale_proposal", "The queued preview authorization expired.")
-	}
+	// A queued run may wait for its turn as long as that takes: its approval is for these
+	// exact files, and everything that could have changed since is checked here.
 	if err = rootCurrent(ctx, tx, e.InstanceID, run.DestinationRootID, run.RootBinding); err != nil {
 		return err
 	}
