@@ -114,7 +114,8 @@ export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Pr
       const rows = spec.files
         .map((file, index) => {
           if (file.inPage) {
-            const build = `const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['${file.body}']));a.download='${file.name}';a.click();return false`
+            // In an inline handler a bare "URL" is document.URL, the address of the page.
+            const build = `const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['${file.body}']));a.download='${file.name}';a.click();return false`
             return `<div class="file-row"><span>${file.name}</span><a href="#" onclick="${build}">Download</a></div>`
           }
           const host = file.offHost ? `http://localhost:${port}` : ''
