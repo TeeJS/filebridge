@@ -190,6 +190,9 @@ export function taskIssues(task: unknown, fixture: URL | null): Issue[] {
     limit(task.limits.maxFileBytes, 'limits.maxFileBytes', 1, 2 ** 40, issues)
     limit(task.limits.itemDelayMs, 'limits.itemDelayMs', 0, 600_000, issues)
     if (task.limits.fileDelayMs !== undefined) limit(task.limits.fileDelayMs, 'limits.fileDelayMs', 0, 600_000, issues)
+    if (task.limits.randomDelay !== undefined && typeof task.limits.randomDelay !== 'boolean') {
+      issues.push({ path: 'limits.randomDelay', message: 'Use true or false.' })
+    }
   }
   return issues
 }

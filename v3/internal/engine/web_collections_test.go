@@ -29,7 +29,7 @@ func TestDropsPerRunAndDelayReachTheWorker(t *testing.T) {
 		}
 	}
 	drops, delay := 2, 30
-	web.MaxCollections, web.DelaySeconds = &drops, &delay
+	web.MaxCollections, web.DelaySeconds, web.RandomDelay = &drops, &delay, true
 	job, err := e.SaveJob(ctx, owner, job.ID, job.Revision, draft)
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +56,9 @@ func TestDropsPerRunAndDelayReachTheWorker(t *testing.T) {
 	}
 	if crawl.MaxCollections != 0 || fmt.Sprint(crawl.CollectionIDs) != "[/drops/drop-2]" || crawl.Limits.FileDelayMs != 30000 {
 		t.Fatalf("run: %+v", crawl)
+	}
+	if !first.Limits.RandomDelay || !crawl.Limits.RandomDelay {
+		t.Fatal("the pauses were not randomized")
 	}
 	if fmt.Sprint(second.DoneCollectionIDs) != "[/drops/drop-3]" {
 		t.Fatalf("a finished drop was not remembered: %+v", second)

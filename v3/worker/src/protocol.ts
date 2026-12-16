@@ -41,7 +41,8 @@ export interface Task {
   issueDate?: string
   // itemDelayMs: pause before each collection page and between items.
   // fileDelayMs: pause between the files of one item. Left out: none.
-  limits: { downloadStartMs: number; itemMaxMs: number; maxFileBytes: number; itemDelayMs: number; fileDelayMs?: number }
+  // randomDelay: each pause is a random length, from one second up to those two.
+  limits: { downloadStartMs: number; itemMaxMs: number; maxFileBytes: number; itemDelayMs: number; fileDelayMs?: number; randomDelay?: boolean }
 }
 export interface WorkerEvent {
   type: 'phase' | 'progress' | 'collection' | 'item' | 'item-start' | 'file-staged' | 'item-done' | 'needs-login' | 'blocked-request' | 'fatal' | 'end'

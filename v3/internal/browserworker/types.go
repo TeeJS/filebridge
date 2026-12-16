@@ -75,6 +75,8 @@ type Limits struct {
 	MaxFileBytes    int64 `json:"maxFileBytes"`
 	ItemDelayMs     int64 `json:"itemDelayMs"`
 	FileDelayMs     int64 `json:"fileDelayMs,omitempty"`
+	// RandomDelay makes the two delays above the longest pause instead of the exact one.
+	RandomDelay bool `json:"randomDelay,omitempty"`
 }
 
 // Task kinds.

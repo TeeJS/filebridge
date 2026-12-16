@@ -115,7 +115,8 @@ before the image name.
    have something new are opened, and older ones follow in later runs. If you already have some
    of them, open ••• > Fetched items > "Find drops I already have": FileBridge reads the
    drop numbers from your folder names, and leaves the ones you tick alone. "Seconds between
-   pages and downloads" slows FileBridge down further. Check that the site's terms allow
+   pages and downloads" slows FileBridge down further. With "Randomize" ticked, each pause runs
+   from 1 second to that number, so the average is about half of it. Check that the site's terms allow
    automated downloads; these settings make them gentler, not permitted.
    Under "Which files", **Groups** picks saved sets of patterns from Settings; editing a
    group there changes every job that uses it, and never restarts a web job's history.

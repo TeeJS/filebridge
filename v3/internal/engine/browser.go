@@ -259,6 +259,7 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	if draft.Web.DelaySeconds != nil {
 		delay := int64(*draft.Web.DelaySeconds) * 1000
 		plan.Limits.ItemDelayMs, plan.Limits.FileDelayMs = delay, delay
+		plan.Limits.RandomDelay = draft.Web.RandomDelay
 	}
 	rows, err := e.State.Scan(ctx, store.Query{Kind: "web_seen", JobID: plan.Scope, State: "complete", Limit: 10000})
 	if err != nil {
