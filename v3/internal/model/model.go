@@ -305,7 +305,10 @@ type Config struct {
 	TimeZone          string       `json:"timeZone"`
 	Roots             []Root       `json:"roots"`
 	SchedulesPaused   bool         `json:"schedulesPaused"`
-	DeletionEnabled   bool         `json:"deletionEnabled"`
+	MaxScans          int          `json:"maxScans"`
+	MaxRuns           int          `json:"maxRuns"`
+	PreviewHours      int          `json:"previewHours"`
+	DeletionEnabled  bool         `json:"deletionEnabled"`
 	WorkerAvailable   bool         `json:"workerAvailable"`
 	WebhookConfigured bool         `json:"webhookConfigured"`
 	Google            GoogleConfig `json:"google"`

@@ -55,7 +55,14 @@ export const api = {
   logoutEverywhere: (): Promise<Ok> => request('DELETE', '/login/sessions', {}),
 
   config: (): Promise<Config> => request('GET', '/config'),
-  patchConfig: (patch: { timeZone?: string; schedulesPaused?: boolean; webhookUrl?: string }): Promise<Config> =>
+  patchConfig: (patch: {
+    timeZone?: string
+    schedulesPaused?: boolean
+    webhookUrl?: string
+    maxScans?: number
+    maxRuns?: number
+    previewHours?: number
+  }): Promise<Config> =>
     request('PATCH', '/config', patch),
 
   folders: (rootId: string, path: string): Promise<FolderList> =>

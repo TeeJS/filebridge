@@ -122,6 +122,9 @@ export interface Config {
   timeZone: string
   roots: Root[]
   schedulesPaused: boolean
+  maxScans: number
+  maxRuns: number
+  previewHours: number
   deletionEnabled: false
   workerAvailable: boolean
   webhookConfigured: boolean

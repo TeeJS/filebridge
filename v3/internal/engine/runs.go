@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/auth"
@@ -477,32 +480,69 @@ func (e *Engine) Stop() {
 		e.mu.Unlock()
 	}
 }
+
+// loop starts queued runs, oldest first, as many at once as Max runs allows. Jobs of one
+// web site take turns, because they share one signed-in browser profile; a run that has
+// to wait for that lets others go ahead.
 func (e *Engine) loop(ctx context.Context) {
+	type ending struct {
+		id         string
+		retryLater bool
+	}
+	var started sync.WaitGroup
+	defer started.Wait()
+	ended := make(chan ending)
+	running := map[string]string{} // run ID to the ID of its site rule, if it has one
+	resting := map[string]bool{}   // runs to leave alone until the next tick
 	timer := time.NewTicker(5 * time.Second)
 	defer timer.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		rows, err := e.State.Scan(ctx, store.Query{Kind: "run", State: "queued", Limit: 100000})
-		if err == nil && len(rows.Items) > 0 {
-			if !e.execute(ctx, rows.Items[len(rows.Items)-1].ID) {
-				continue
+		if most := e.maxRuns(); len(running) < most {
+			rows, err := e.State.Scan(ctx, store.Query{Kind: "run", State: "queued", Limit: 100000})
+			if err != nil {
+				rows.Items = nil
 			}
-			// The store could not be read or written. Wait before trying again rather
-			// than spinning on the same run.
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
+			for _, row := range slices.Backward(rows.Items) {
+				if len(running) >= most {
+					break
+				}
+				if _, already := running[row.ID]; already || resting[row.ID] {
+					continue
+				}
+				// A record that cannot be read is left for execute to report.
+				site := ""
+				if run, err := store.Decode[runRecord](row); err == nil {
+					site = run.RuleID
+				}
+				if site != "" && slices.Contains(slices.Collect(maps.Values(running)), site) {
+					continue
+				}
+				running[row.ID] = site
+				started.Go(func() {
+					result := ending{id: row.ID, retryLater: e.execute(ctx, row.ID)}
+					select {
+					case ended <- result:
+					case <-ctx.Done():
+					}
+				})
 			}
-			continue
 		}
 		select {
 		case <-ctx.Done():
 			return
+		case run := <-ended:
+			delete(running, run.id)
+			if run.retryLater {
+				// The store could not be read or written. Wait before trying again
+				// rather than spinning on the same run.
+				resting[run.id] = true
+			}
 		case <-e.wake:
 		case <-timer.C:
+			clear(resting)
 		}
 	}
 }

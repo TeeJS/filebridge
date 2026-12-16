@@ -367,7 +367,7 @@ func (e *Engine) processScheduleClaim(ctx context.Context, row store.Record, cla
 		}
 		return err
 	}
-	bounded, cancel := context.WithTimeout(ctx, PreviewLimit)
+	bounded, cancel := context.WithTimeout(ctx, e.PreviewLimit())
 	defer cancel()
 	p := e.Auth.Scheduler(claim.JobID)
 	proposal, err := e.Preview(bounded, p, claim.JobID, model.PreviewRequest{ExpectedRevision: claim.Revision, RequestID: claim.RequestID})

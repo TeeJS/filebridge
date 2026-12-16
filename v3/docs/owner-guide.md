@@ -185,7 +185,10 @@ identical files for safe retry. Read the preview's replacement count and file ac
 
 Two previews run at once. Further ones, and the scans that Run starts with, show "Waiting
 for its turn" in the bar at the bottom and start by themselves in order. You can cancel a
-waiting one. Downloads run one at a time, also in order.
+waiting one. Two jobs download at once; the others follow in order. Jobs on the same web
+site take turns, because they share one sign-in. Change these numbers under Settings,
+General, **Max scans** and **Max runs** (1 to 10 each). A preview is stopped after an hour;
+**Preview time limit** there raises that to as much as 24 hours.
 
 Google documents exist only online and are skipped. To get them too, set **Google
 documents** in a Google Drive job to "Save as files": Docs, Slides and Drawings become PDF,

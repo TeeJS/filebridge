@@ -1,36 +1,34 @@
 <script setup lang="ts">
-// Pinned to the bottom of every screen while a run is active.
+// One active run, pinned to the bottom of every screen.
 import { computed, ref } from 'vue'
 import { errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
+import type { Run } from '../api/types'
 import { formatBytes, runStateText } from '../lib/format'
-import { data, scheduleRefresh } from '../stores/data'
+import { scheduleRefresh } from '../stores/data'
 import { canWrite } from '../stores/session'
 import PathText from './PathText.vue'
 
-const run = computed(() => data.activeRuns.find((r) => r.state === 'running') ?? data.activeRuns[0] ?? null)
-const waiting = computed(() => Math.max(0, data.activeRuns.length - 1))
+const props = defineProps<{
+  run: Run
+  /** How many more runs have not started yet. */
+  waiting: number
+}>()
 const busy = ref(false)
 const error = ref('')
 
 const percent = computed<number | null>(() => {
-  const p = run.value?.progress
+  const p = props.run.progress
   if (!p) return null
   if (p.bytesTotal !== null && p.bytesTotal > 0) return Math.min(100, (p.bytesDone / p.bytesTotal) * 100)
   if (p.filesTotal !== null && p.filesTotal > 0) return Math.min(100, (p.filesDone / p.filesTotal) * 100)
   return null
 })
 
-const what = computed(() => {
-  const r = run.value
-  if (!r) return ''
-  const p = r.progress
-  if (!p) return runStateText(r.state)
-  return p.phase
-})
+const what = computed(() => props.run.progress?.phase ?? runStateText(props.run.state))
 
 const amount = computed(() => {
-  const p = run.value?.progress
+  const p = props.run.progress
   if (!p) return ''
   const bytes = p.bytesTotal !== null ? `${formatBytes(p.bytesDone)} / ${formatBytes(p.bytesTotal)}` : formatBytes(p.bytesDone)
   const files = p.filesTotal !== null ? `${p.filesDone} / ${p.filesTotal} files` : `${p.filesDone} files`
@@ -39,12 +37,10 @@ const amount = computed(() => {
 })
 
 async function cancel(): Promise<void> {
-  const r = run.value
-  if (!r) return
   busy.value = true
   error.value = ''
   try {
-    await api.cancelRun(r.id)
+    await api.cancelRun(props.run.id)
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -56,7 +52,6 @@ async function cancel(): Promise<void> {
 
 <template>
   <div
-    v-if="run"
     class="runbar"
     role="status"
     aria-live="off"

@@ -46,7 +46,7 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | PUT /login | Admin `{username,password}` | `{ok:true}` and a cookie; ends every earlier sign-in |
 | DELETE /login/sessions | Admin | `{ok:true}`; signs out every browser. Running work and agents are not affected |
 | GET /config | Bearer | `Config`; roots are read-only deployment settings |
-| PATCH /config | Admin `{timeZone?,schedulesPaused?,webhookUrl?}`; webhook is write-only | `Config` |
+| PATCH /config | Admin `{timeZone?,schedulesPaused?,webhookUrl?,maxScans?,maxRuns?,previewHours?}`; webhook is write-only; scans and runs 1-10, hours 1-24 | `Config` |
 | GET /jobs | Optional enabled/provider filters and paging | `Page<Job>` |
 | GET /jobs/{id} | | `Job` |
 | GET /jobs/{id}/seen | Admin, paging; current configuration context only | `WebSeenPage`; item metadata, no per-file paths |
@@ -62,7 +62,7 @@ Agent source overrides use the owner's Google read access to plan the requested 
 | POST /jobs | Admin `JobDraft` | `Job` with revision 1; validated roots and provider |
 | PUT /jobs/{id} | Admin `{expectedRevision:number,job:JobDraft}` | `Job`; stale edits return 409 |
 | DELETE /jobs/{id} | Admin `{expectedRevision:number}` | `{ok:true}`; running job cannot be deleted |
-| POST /jobs/{id}/preview | `PreviewRequest` | `Proposal` containing first preview page; no destination writes. Continues for up to one hour if the connection drops; repeat with the same `requestId` after it leaves `/previews/active` to get the result. A failure or cancellation after the drop is kept 15 minutes for that repeat. The same applies to `/runs` |
+| POST /jobs/{id}/preview | `PreviewRequest` | `Proposal` containing first preview page; no destination writes. Continues for up to `previewHours` (one, unless changed) if the connection drops; repeat with the same `requestId` after it leaves `/previews/active` to get the result. A failure or cancellation after the drop is kept 15 minutes for that repeat. The same applies to `/runs` |
 | GET /previews/{id}/actions | Paging | `Page<PreviewAction>` |
 | GET /proposals | Optional status/jobId, paging | `Page<Proposal>` |
 | POST /proposals/{id}/approve | Admin `{}` | `Proposal`; never available to agent credentials |
