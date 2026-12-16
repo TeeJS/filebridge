@@ -19,7 +19,8 @@ import type { GuardProxy, PlainBrowser } from './plain-browser.js'
 import type { LoginRequest, LoginSession } from './protocol.js'
 import type { ProfileLocks } from './spool.js'
 
-const LEASE_MS = 10 * 60_000
+/** How long a sign-in window stays open. The engine has the same limit. */
+const LEASE_MS = 30 * 60_000
 export const SESSION_ID = /^[0-9a-f]{32}$/
 
 export type LoginState = 'waiting' | 'connected' | 'expired' | 'failed'

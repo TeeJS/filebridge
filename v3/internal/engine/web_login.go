@@ -14,6 +14,9 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
 
+// webLoginLife is how long a site sign-in window stays open. The worker has the same limit.
+const webLoginLife = 30 * time.Minute
+
 type webLogin struct {
 	ID, RuleID, RuleHash, WorkerID, CookieHash string
 	Principal                                  auth.Principal
@@ -81,7 +84,7 @@ func (e *Engine) StartWebLogin(ctx context.Context, p auth.Principal, ruleID str
 	if err != nil {
 		return WebLoginResult{}, err
 	}
-	expires := time.Now().Add(10 * time.Minute).UTC()
+	expires := time.Now().Add(webLoginLife).UTC()
 	if worker.ExpiresAt.Before(expires) {
 		expires = worker.ExpiresAt
 	}

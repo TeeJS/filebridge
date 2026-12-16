@@ -455,6 +455,96 @@ func TestSchedulerCapacityRefusalWaitsWithoutUsingAnAttempt(t *testing.T) {
 	}
 }
 
+func TestSchedulerKeepsTryingUntilTheNextOccurrence(t *testing.T) {
+	previous := scheduleRetryLater
+	t.Cleanup(func() { scheduleRetryLater = previous })
+	scheduleRetryLater = func(err error) bool { return err != nil }
+	e, p, job, anchor := scheduledJob(t, true)
+	draft := job.JobDraft
+	draft.Schedule.EveryMinutes = 240
+	job, err := e.SaveJob(context.Background(), p, job.ID, job.Revision, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setScheduleAnchor(t, e, job.ID, anchor)
+	source := e.Options.DriveSource
+	e.Options.DriveSource = brokenSource{}
+	first := anchor.Add(240*time.Minute + time.Second)
+	for _, after := range []time.Duration{0, time.Hour, 3 * time.Hour} {
+		reviewTick(t, e, first.Add(after))
+		if len(reviewClaims(t, e, "pending")) != 1 || len(reviewRuns(t, e, p, job.ID)) != 0 {
+			t.Fatalf("gave up after %s", after)
+		}
+	}
+	reviewTick(t, e, first.Add(239*time.Minute))
+	if runs := reviewRuns(t, e, p, job.ID); len(runs) != 1 || runs[0].State != "failed" {
+		t.Fatalf("still waiting when the next one is due: %+v", runs)
+	}
+	e.Options.DriveSource = source
+	reviewTick(t, e, first.Add(240*time.Minute))
+	if runs := reviewRuns(t, e, p, job.ID); len(runs) != 2 {
+		t.Fatalf("the next occurrence did not run: %+v", runs)
+	}
+}
+
+func TestAnOwnersOldPreviewWaitsWithoutHoldingAnythingBack(t *testing.T) {
+	e, p, job, anchor := scheduledJob(t, true)
+	ctx := context.Background()
+	preview := func(request string) model.Proposal {
+		t.Helper()
+		proposal, err := e.Preview(ctx, p, job.ID, model.PreviewRequest{ExpectedRevision: job.Revision, RequestID: request})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proposal
+	}
+	status := func(id string) string {
+		t.Helper()
+		row, err := e.State.Get(ctx, "proposal", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.State
+	}
+	old := preview("owner-old-preview-01")
+	if time.Until(old.ExpiresAt) < 6*24*time.Hour {
+		t.Fatal("the owner's preview expires too soon", old.ExpiresAt)
+	}
+	// As if it was made an hour ago.
+	if err := e.State.Update(ctx, func(tx *store.Tx) error {
+		row, err := tx.Get(ctx, "proposal", old.ID)
+		if err != nil {
+			return err
+		}
+		saved, err := store.Decode[proposalRecord](row)
+		if err != nil {
+			return err
+		}
+		saved.View.CreatedAt = saved.View.CreatedAt.Add(-time.Hour)
+		next, err := store.Encode("proposal", old.ID, saved)
+		if err != nil {
+			return err
+		}
+		next.JobID, next.State, next.RequestKey = row.JobID, row.State, row.RequestKey
+		_, err = tx.Put(ctx, next, row.Version)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reviewTick(t, e, anchor.Add(61*time.Second))
+	if runs := reviewRuns(t, e, p, job.ID); len(runs) != 1 {
+		t.Fatalf("an old preview held the schedule back: %+v", runs)
+	}
+	if status(old.ID) != "pending" {
+		t.Fatal("the old preview is gone")
+	}
+	recent := preview("owner-new-preview-01")
+	preview("owner-new-preview-02")
+	if status(old.ID) != "stale" || status(recent.ID) != "pending" {
+		t.Fatal("old and recent:", status(old.ID), status(recent.ID))
+	}
+}
+
 func TestSchedulerWaitingIsStillBoundedByTheClaimLifetime(t *testing.T) {
 	previous := scheduleRetryLater
 	t.Cleanup(func() { scheduleRetryLater = previous })
