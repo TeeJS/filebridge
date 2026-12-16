@@ -112,6 +112,7 @@ type Task struct {
 const (
 	EventPhase      = "phase"
 	EventCollection = "collection"
+	EventProgress   = "progress"
 	EventItem       = "item"
 	EventItemStart  = "item-start"
 	EventFileStaged = "file-staged"
@@ -138,6 +139,9 @@ type Event struct {
 	Done               bool     `json:"done,omitempty"` // a collection with nothing new in it
 	Name               string   `json:"name,omitempty"`
 	Phase              string   `json:"phase,omitempty"`
+	Seconds            int      `json:"seconds,omitempty"`   // of a pause
+	File               int      `json:"file,omitempty"`      // on progress: which file of the item
+	FileCount          int      `json:"fileCount,omitempty"` // on progress: of how many
 	RelativeFolder     string   `json:"relativeFolder,omitempty"`
 	IssueDate          string   `json:"issueDate,omitempty"`
 	Filename           string   `json:"filename,omitempty"`

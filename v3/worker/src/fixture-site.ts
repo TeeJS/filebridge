@@ -20,6 +20,8 @@ interface FileSpec {
   delayMs?: number
   /** Serve the file from another host name to exercise the download allow-list. */
   offHost?: boolean
+  /** The page builds the file itself, as a site does that zips photos in the browser. */
+  inPage?: boolean
 }
 
 const ITEMS: Record<string, { title: string; issued?: string; files: FileSpec[] }> = {
@@ -30,6 +32,7 @@ const ITEMS: Record<string, { title: string; issued?: string; files: FileSpec[] 
   broken: { title: 'Broken', files: [{ name: 'broken.zip', body: 'nope', status: 500 }] },
   slow: { title: 'Slow', files: [{ name: 'slow.zip', body: 'S'.repeat(64), delayMs: 60_000 }] },
   big: { title: 'Big', files: [{ name: 'big.bin', body: 'B'.repeat(200_000) }] },
+  inpage: { title: 'In page', files: [{ name: 'model.zip', body: 'MODEL' }, { name: 'photos.zip', body: 'PHOTOS', inPage: true }] },
   offhost: { title: 'Off host', files: [{ name: 'off.zip', body: 'OFF', offHost: true }] },
 }
 
@@ -110,6 +113,11 @@ export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Pr
       }
       const rows = spec.files
         .map((file, index) => {
+          if (file.inPage) {
+            // In an inline handler a bare "URL" is document.URL, the address of the page.
+            const build = `const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['${file.body}']));a.download='${file.name}';a.click();return false`
+            return `<div class="file-row"><span>${file.name}</span><a href="#" onclick="${build}">Download</a></div>`
+          }
           const host = file.offHost ? `http://localhost:${port}` : ''
           return `<div class="file-row"><span>${file.name}</span><a href="${host}/files/${item[1]}/${index}">Download</a></div>`
         })

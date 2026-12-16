@@ -312,6 +312,9 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 	end, err := e.Options.Worker.RunTask(ctx, task, func(event browserworker.Event) error {
 		switch event.Type {
 		case browserworker.EventPhase:
+			if checked > 0 {
+				return nil // "Checked 3 new items" says more than that it pauses in between
+			}
 			e.previewStep(jobID, func(view *model.PreviewActivity) { view.Phase, view.Detail = webPhase(event.Phase), "" })
 		case browserworker.EventCollection:
 			if event.Done {

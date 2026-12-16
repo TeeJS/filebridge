@@ -229,6 +229,8 @@ func TestRunTaskRejectsEventsOutsideTheContract(t *testing.T) {
 		{"unknown type", crawlTask(), []string{line(fields{"type": "shell", "phase": "x"})}, 0},
 		{"not json", crawlTask(), []string{phase("a"), "this is not json"}, 1},
 		{"json array", crawlTask(), []string{"[1,2]"}, 0},
+		{"progress outside an item", crawlTask(), []string{line(fields{"type": "progress", "itemId": alpha, "file": 1, "fileCount": 1, "bytes": 3})}, 0},
+		{"progress of a file that does not exist", crawlTask(), []string{itemStart(alpha), line(fields{"type": "progress", "itemId": alpha, "file": 3, "fileCount": 2, "bytes": 3})}, 1},
 		{"phase without a name", crawlTask(), []string{line(fields{"type": "phase"})}, 0},
 		{"oversized event", crawlTask(), []string{phase(strings.Repeat("x", 2<<20))}, 0},
 		{"stream closes before end", crawlTask(), []string{phase("a"), itemStart(alpha)}, 2},

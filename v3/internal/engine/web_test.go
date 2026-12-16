@@ -28,6 +28,7 @@ type webFixture struct {
 	files                                   []webFixtureFile
 	items                                   []browserworker.Event
 	collections                             []browserworker.Event
+	midway                                  func() // called while the first file comes in
 	tasks                                   []browserworker.Task
 	spoolMaxBytes                           int64
 	corrupt, failedItem, truncated, changed bool
@@ -137,6 +138,11 @@ func (f *webFixture) serve(w http.ResponseWriter, r *http.Request) {
 			if err := os.Mkdir(filepath.Join(f.spool, task.TaskID), 0700); err != nil && !os.IsExist(err) {
 				w.WriteHeader(500)
 				return
+			}
+			if f.midway != nil {
+				emit(browserworker.Event{Type: browserworker.EventProgress, ItemID: event.ItemID, Filename: "model.stl", Bytes: 12 << 20, File: 1, FileCount: 2})
+				w.(http.Flusher).Flush()
+				f.midway()
 			}
 			names := []string{}
 			for i, file := range f.files {

@@ -11,11 +11,61 @@ import (
 
 	"github.com/TeeJS/filebridge/v3/internal/browserworker"
 	"github.com/TeeJS/filebridge/v3/internal/drive"
+	"github.com/TeeJS/filebridge/v3/internal/events"
 	"github.com/TeeJS/filebridge/v3/internal/model"
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
 	"github.com/TeeJS/filebridge/v3/internal/store"
 	"github.com/TeeJS/filebridge/v3/internal/transfer"
 )
+
+// webActivity says in words what the browser worker is doing.
+func webActivity(event browserworker.Event) string {
+	if event.Type == browserworker.EventProgress {
+		file := fmt.Sprintf("file %d of %d", event.File, event.FileCount)
+		if event.Filename == "" {
+			return "Waiting for the site to start " + file
+		}
+		if event.Bytes < 1<<20 {
+			return fmt.Sprintf("Downloading %s · %d KB", file, event.Bytes>>10)
+		}
+		return fmt.Sprintf("Downloading %s · %.1f MB", file, float64(event.Bytes)/(1<<20))
+	}
+	switch event.Phase {
+	case "pausing":
+		return fmt.Sprintf("Pausing %d seconds", event.Seconds)
+	case "downloading":
+		return "Opening the downloads"
+	}
+	return webPhase(event.Phase)
+}
+
+// runActivity shows what a running job is doing right now.
+func (e *Engine) runActivity(ctx context.Context, id, phase, relativePath string) error {
+	jobID := ""
+	err := e.State.Update(ctx, func(tx *store.Tx) error {
+		row, err := tx.Get(ctx, "run", id)
+		if err != nil {
+			return err
+		}
+		run, err := store.Decode[runRecord](row)
+		if err != nil || run.View.Progress == nil {
+			return err
+		}
+		jobID = run.View.JobID
+		run.View.Progress.Phase, run.View.Progress.RelativePath = phase, relativePath
+		next, err := store.Encode("run", id, run)
+		if err != nil {
+			return err
+		}
+		next.JobID, next.State = row.JobID, row.State
+		_, err = tx.Put(ctx, next, row.Version)
+		return err
+	})
+	if err == nil {
+		e.Events.Publish(events.Change{Kind: "run", ID: id, JobID: jobID})
+	}
+	return err
+}
 
 // workerReason is what the browser worker says went wrong with an item. The text is
 // cleaned on arrival; addresses are taken out here.
@@ -69,6 +119,17 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 	releaseWarned := false
 	end, streamErr := e.Options.Worker.RunTask(ctx, task, func(event browserworker.Event) error {
 		switch event.Type {
+		case browserworker.EventPhase, browserworker.EventProgress:
+			place := ""
+			if len(plan.Items) > 1 {
+				place = fmt.Sprintf("Item %d of %d · ", min(len(completed)+1, len(plan.Items)), len(plan.Items))
+			}
+			at := ""
+			if active.ID != "" && !completed[active.ID] {
+				at = path.Join(plan.Destination, active.Folder, event.Filename)
+			}
+			// Only a display: a write that fails must not end the download.
+			_ = e.runActivity(ctx, run.View.ID, place+webActivity(event), at)
 		case browserworker.EventItemStart:
 			item, ok := authorized[event.ItemID]
 			if !ok {

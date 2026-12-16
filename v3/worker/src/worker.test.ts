@@ -175,7 +175,7 @@ test('preview lists items, clicks nothing and leaves no spool', async () => {
   const events = await run(t)
   const items = ofType(events, 'item')
   assert.deepEqual(items.slice(0, 2).map((item) => item.itemId), ['/projects/alpha', '/projects/beta'])
-  assert.equal(items.length, 8)
+  assert.equal(items.length, 9)
   assert.equal(items[0]?.name, 'Alpha: Ring/Set')
   assert.equal(items[0]?.relativeFolder, 'Fixture Site/2026-12/Alpha Ring Set')
   assert.equal(end(events).ok, true)
@@ -295,10 +295,16 @@ test('the pauses between pages and between files are kept', async () => {
   await signIn()
   const started = Date.now()
   // Alpha has two files, so one pause falls between them.
-  const events = await run(task({ itemIds: ['/projects/alpha'], limits: { downloadStartMs: 4000, itemMaxMs: 20_000, maxFileBytes: 100_000, itemDelayMs: 0, fileDelayMs: 1500 } }))
+  const events = await run(task({ itemIds: ['/projects/alpha'], limits: { downloadStartMs: 4000, itemMaxMs: 20_000, maxFileBytes: 100_000, itemDelayMs: 0, fileDelayMs: 2000 } }))
   assert.equal(end(events).ok, true, JSON.stringify(events))
   assert.equal(ofType(events, 'file-staged').length, 2)
-  assert.ok(Date.now() - started >= 1500, 'the second file did not wait')
+  assert.ok(Date.now() - started >= 2000, 'the second file did not wait')
+  // Someone watching can tell a pause from a download, and which file it is.
+  assert.deepEqual(ofType(events, 'phase').filter((event) => event.phase === 'pausing').map((event) => event.seconds), [2])
+  const progress = ofType(events, 'progress')
+  assert.deepEqual([...new Set(progress.map((event) => `${event.file}/${event.fileCount}`))], ['1/2', '2/2'])
+  assert.equal(progress[0]?.filename, undefined)
+  assert.ok(progress.some((event) => event.filename === 'alpha-1.zip'))
 })
 
 test('an empty listing is an error, not a successful empty run', async () => {
@@ -318,6 +324,17 @@ function stagedFiles(t: Task): string[] {
   const dir = path.join(config.stagingDir, t.taskId)
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith('i')) : []
 }
+
+test('a file that the page builds itself is downloaded like any other', async () => {
+  await signIn()
+  const events = await run(task({ itemIds: ['/projects/inpage'] }))
+  assert.equal(end(events).ok, true, JSON.stringify(events))
+  assert.equal(ofType(events, 'item-done')[0]?.ok, true, JSON.stringify(events))
+  const files = ofType(events, 'file-staged')
+  assert.deepEqual(files.map((event) => event.filename), ['model.zip', 'photos.zip'])
+  assert.equal(files[1]?.sha256, createHash('sha256').update('PHOTOS').digest('hex'))
+  assert.equal(files[1]?.finalUrlHost, '127.0.0.1')
+})
 
 test('a missing button is named in plain words', async () => {
   await signIn()
