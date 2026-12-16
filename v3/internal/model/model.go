@@ -60,6 +60,9 @@ type WebOptions struct {
 	// DelaySeconds is the pause between pages and between downloads; nil means the
 	// standard short pause between items only.
 	DelaySeconds *int `json:"delaySeconds,omitempty"`
+	// RandomDelay makes each pause a random length, from one second up to DelaySeconds.
+	// Without DelaySeconds it does nothing.
+	RandomDelay bool `json:"randomDelay,omitempty"`
 }
 
 // MaxWebItems is what "every new item" comes down to for one run. It matches the number

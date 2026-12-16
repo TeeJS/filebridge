@@ -68,8 +68,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** How long one pause takes: `max`, or a random time from one second up to it. */
+export function pauseLength(max: number, random: boolean): number {
+  const least = Math.min(1000, max)
+  return random ? Math.round(least + Math.random() * (max - least)) : max
+}
+
 /** A pause that the site is given. One that a person would notice is announced. */
-async function pause(ms: number, task: Task, deps: Pick<TaskDeps, 'emit' | 'signal'>): Promise<void> {
+async function pause(max: number, task: Task, deps: Pick<TaskDeps, 'emit' | 'signal'>): Promise<void> {
+  const ms = pauseLength(max, task.limits.randomDelay === true)
   if (ms >= 2000) deps.emit({ type: 'phase', taskId: task.taskId, phase: 'pausing', seconds: Math.round(ms / 1000) })
   await sleep(ms, deps.signal)
 }

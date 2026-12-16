@@ -43,6 +43,8 @@ interface FormState {
   maxCollections: number | ''
   /** Empty means the standard short pause. */
   delaySeconds: number | ''
+  /** Each pause is a random length, up to delaySeconds. */
+  randomDelay: boolean
 }
 
 const form = reactive<FormState>({
@@ -71,6 +73,7 @@ const form = reactive<FormState>({
   maxItems: '',
   maxCollections: '',
   delaySeconds: '',
+  randomDelay: false,
 })
 
 const original = ref<Job | null>(null)
@@ -111,6 +114,7 @@ function fill(job: Job): void {
   form.maxItems = job.web?.maxItems ?? ''
   form.maxCollections = job.web?.maxCollections ?? ''
   form.delaySeconds = job.web?.delaySeconds ?? ''
+  form.randomDelay = job.web?.randomDelay ?? false
 }
 
 function buildDraft(): JobDraft {
@@ -146,7 +150,10 @@ function buildDraft(): JobDraft {
     draft.web = { ruleId: form.ruleId }
     if (form.maxItems !== '') draft.web.maxItems = Number(form.maxItems)
     if (form.maxCollections !== '') draft.web.maxCollections = Number(form.maxCollections)
-    if (form.delaySeconds !== '') draft.web.delaySeconds = Number(form.delaySeconds)
+    if (form.delaySeconds !== '') {
+      draft.web.delaySeconds = Number(form.delaySeconds)
+      if (form.randomDelay) draft.web.randomDelay = true
+    }
   }
   return draft
 }
@@ -380,18 +387,28 @@ onMounted(async () => {
         </div>
         <div class="field">
           <label for="job-delay">Seconds between pages and downloads</label>
-          <input
-            id="job-delay"
-            v-model.number="form.delaySeconds"
-            type="number"
-            min="0"
-            max="600"
-            step="1"
-            placeholder="1.5"
-            :disabled="readOnly"
-            style="max-width: 10rem"
-          >
-          <span class="hint">A longer pause is easier on the site. With many items, a preview can then take long.</span>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem">
+            <input
+              id="job-delay"
+              v-model.number="form.delaySeconds"
+              type="number"
+              min="0"
+              max="600"
+              step="1"
+              placeholder="1.5"
+              :disabled="readOnly"
+              style="max-width: 10rem"
+            >
+            <label class="check">
+              <input
+                v-model="form.randomDelay"
+                type="checkbox"
+                :disabled="readOnly || form.delaySeconds === ''"
+              >
+              Randomize, up to this many seconds
+            </label>
+          </div>
+          <span class="hint">A longer pause is easier on the site. With many items, a preview can then take long. Randomized pauses run from 1 second to your number, so on average they are about half as long.</span>
           <span
             v-if="fields['web.delaySeconds']"
             class="error"

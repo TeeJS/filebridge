@@ -1,6 +1,7 @@
 // Tests that need no browser: names, hosts, addresses and structural validation.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { pauseLength } from './crawl.js'
 import { filenameKey, parseIssueDate, patternIssues, resolveFolder, sanitizeFilename, sanitizeSegment } from './names.js'
 import { isHostname, isPublicAddress, localTarget, urlProblem } from './net.js'
 import type { Rule, Task } from './protocol.js'
@@ -174,10 +175,11 @@ test('issue dates are read only from unambiguous forms', () => {
   for (const [text, expected] of cases) assert.equal(parseIssueDate(text), expected, text)
 })
 
+const paths = (issues: { path: string }[]): string[] => issues.map((issue) => issue.path)
+
 test('a well-formed rule and task pass; malformed ones name the field', () => {
   assert.deepEqual(ruleIssues(rule(), null), [])
   assert.deepEqual(taskIssues(task(), null), [])
-  const paths = (issues: { path: string }[]): string[] => issues.map((issue) => issue.path)
 
   assert.ok(paths(ruleIssues(rule({ hosts: ['*.example.com'] }), null)).includes('hosts[0]'))
   assert.ok(paths(ruleIssues(rule({ pathPattern: '../{item}' }), null)).includes('pathPattern'))
@@ -204,6 +206,19 @@ test('a well-formed rule and task pass; malformed ones name the field', () => {
   assert.ok(paths(taskIssues(task({ maxItems: 10_001 }), null)).includes('maxItems'))
   assert.ok(paths(taskIssues(task({ runDate: '2026-13-01' }), null)).includes('runDate'))
   assert.ok(paths(taskIssues({ ...task(), stagingDir: '/tmp', limits: { downloadStartMs: 1, itemMaxMs: 1, maxFileBytes: 0, itemDelayMs: -1 } }, null)).includes('limits.maxFileBytes'))
+})
+
+test('a pause is exact, or random from one second up to its limit', () => {
+  assert.equal(pauseLength(30_000, false), 30_000)
+  const lengths = Array.from({ length: 500 }, () => pauseLength(30_000, true))
+  assert.ok(lengths.every((ms) => ms >= 1000 && ms <= 30_000), String(lengths))
+  assert.ok(new Set(lengths).size > 50, 'the pauses hardly differ')
+  // A limit of a second or less leaves nothing to choose from.
+  assert.equal(pauseLength(500, true), 500)
+  assert.equal(pauseLength(0, true), 0)
+  const limits = { ...task().limits, randomDelay: 'yes' }
+  assert.ok(paths(taskIssues({ ...task(), limits }, null)).includes('limits.randomDelay'))
+  assert.deepEqual(taskIssues(task({ limits: { ...task().limits, randomDelay: true } }), null), [])
 })
 
 test('a login request may start on any public site, never the local network', () => {
