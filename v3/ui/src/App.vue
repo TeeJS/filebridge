@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import PreviewBars from './components/PreviewBars.vue'
 import RunBar from './components/RunBar.vue'
@@ -24,6 +24,26 @@ watch(
   },
 )
 void restore()
+
+// The page came from the engine that answered first. When another version answers later,
+// this page is the old one; it goes on working until the person reloads it.
+const pageVersion = ref('')
+watch(
+  () => data.config?.version,
+  (version) => {
+    if (version && pageVersion.value === '') pageVersion.value = version
+  },
+)
+const updated = computed(() => data.config !== null && pageVersion.value !== '' && data.config.version !== pageVersion.value)
+function reload(): void {
+  window.location.reload()
+}
+
+/** Every running run has a bar of its own. With none running, the first in line has one. */
+const shownRuns = computed(() => {
+  const running = data.activeRuns.filter((run) => run.state === 'running')
+  return running.length > 0 ? running : data.activeRuns.slice(-1)
+})
 
 async function leave(): Promise<void> {
   try {
@@ -181,6 +201,20 @@ async function leave(): Promise<void> {
     <div class="main">
       <main class="content">
         <div
+          v-if="updated"
+          class="notice warn"
+          role="status"
+        >
+          FileBridge was updated to version {{ data.config?.version }}. Reload the page to use it.
+          <button
+            type="button"
+            style="margin-left: 0.75rem"
+            @click="reload"
+          >
+            Reload
+          </button>
+        </div>
+        <div
           v-if="data.error"
           class="notice bad"
           role="alert"
@@ -196,7 +230,12 @@ async function leave(): Promise<void> {
         <RouterView />
       </main>
       <PreviewBars />
-      <RunBar />
+      <RunBar
+        v-for="(run, index) in shownRuns"
+        :key="run.id"
+        :run="run"
+        :waiting="index === shownRuns.length - 1 ? data.activeRuns.length - shownRuns.length : 0"
+      />
     </div>
   </div>
 </template>

@@ -84,6 +84,12 @@ button.link { background: none; border: none; color: var(--blue); padding: 0; }
 button.large, .button.large { padding: 0.7rem 1.3rem; font-size: 1.05rem; }
 .actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 
+/* Tabs within a page */
+.tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; border-bottom: 1px solid var(--line); margin-bottom: 1.25rem; }
+.tabs a { padding: 0.6rem 1rem; color: var(--muted); text-decoration: none; border-bottom: 3px solid transparent; margin-bottom: -1px; border-radius: 6px 6px 0 0; }
+.tabs a:hover { background: var(--surface); color: var(--text); }
+.tabs a.current { color: var(--text); border-bottom-color: var(--blue); font-weight: 600; }
+
 /* Panels and tables */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.25rem; margin-bottom: 1.25rem; }
 .band {

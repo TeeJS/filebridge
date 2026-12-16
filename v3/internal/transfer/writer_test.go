@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type testJournal struct {
+	mu    sync.Mutex
 	items map[string]Intent
 	fail  string
 	hook  func(Intent)
@@ -24,7 +26,9 @@ func (j *testJournal) Put(_ context.Context, i Intent) error {
 	if i.State == j.fail {
 		return errors.New("simulated database unavailable")
 	}
+	j.mu.Lock()
 	j.items[i.ID] = i
+	j.mu.Unlock()
 	if j.hook != nil {
 		j.hook(i)
 	}
@@ -32,6 +36,8 @@ func (j *testJournal) Put(_ context.Context, i Intent) error {
 }
 
 func (j *testJournal) Pending(context.Context) ([]Intent, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	var out []Intent
 	for _, i := range j.items {
 		if i.State != "cleaned" && i.State != "needs_review" {
@@ -88,6 +94,54 @@ func TestVerifiedReplacementAndNoRecoveryDebris(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("unexpected recovery debris: %+v", files)
 	}
+}
+
+func TestWritesToDifferentPathsDoNotWaitForEachOther(t *testing.T) {
+	w, _, _ := setup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	write := func(name string, source io.Reader) error {
+		_, err := w.Write(ctx, Spec{RunID: "run", RootID: "test", RelativePath: name}, source)
+		return err
+	}
+	slow, feed := io.Pipe()
+	first := make(chan error, 1)
+	go func() { first <- write("drop/big.zip", slow) }()
+	if _, err := feed.Write([]byte("first ")); err != nil {
+		t.Fatal(err) // returns once the first write is reading
+	}
+	if err := write("drop/small.zip", strings.NewReader("small")); err != nil {
+		t.Fatal("a write waited for another file", err)
+	}
+
+	// The same file, also in other capitals, waits; recovery waits for every write.
+	second, recovered := make(chan error, 1), make(chan []error, 1)
+	go func() { second <- write("Drop/BIG.zip", strings.NewReader("second")) }()
+	select {
+	case err := <-second:
+		t.Fatal("two writes had one path at once", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	go func() { recovered <- w.Recover(ctx, "test") }()
+	select {
+	case failures := <-recovered:
+		t.Fatal("recovery ran during a write", failures)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if _, err := feed.Write([]byte("half")); err != nil {
+		t.Fatal(err)
+	}
+	feed.Close()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	<-second // refused or kept apart, depending on whether the disk tells capitals apart
+	if failures := <-recovered; len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	assertContents(t, w.Root, "drop/big.zip", "first half")
+	assertContents(t, w.Root, "drop/small.zip", "small")
 }
 
 func TestRejectedDownloadsPreservePreviousFile(t *testing.T) {

@@ -50,6 +50,8 @@ type settings struct {
 	SchedulesPaused      bool
 	WebhookURL           string
 	WebhookRevision      string
+	// Zero in these three means that the owner never chose; see limits.go.
+	MaxScans, MaxRuns, PreviewHours int
 }
 type jobRecord struct {
 	View           model.Job      `json:"view"`
@@ -93,6 +95,7 @@ type Engine struct {
 	cancels                  map[string]context.CancelFunc
 	previewing               map[string]string
 	previewLine              []*previewTicket
+	limits                   workLimits // guarded by mu
 	activityMu               sync.Mutex
 	activity                 map[string]*previewActivity
 	roots                    map[string]*rootHandle
@@ -158,6 +161,7 @@ func New(ctx context.Context, state *store.Store, options Options) (_ *Engine, r
 		return nil, err
 	}
 	e.InstanceID = saved.InstanceID
+	e.limits = saved.limits()
 	e.Auth, err = auth.New(state, saved.InstanceID, options.ManagementToken, saved.SchedulerSecret)
 	if err != nil {
 		return nil, err
@@ -345,13 +349,17 @@ func (e *Engine) Config(ctx context.Context, p auth.Principal) (model.Config, er
 		roots = []model.Root{}
 	}
 	health, healthErr := e.workerHealth(ctx)
-	return model.Config{InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: healthErr == nil && health.BrowserAvailable, WebhookConfigured: saved.WebhookURL != "", Google: google, OneDrive: oneDrive, Scopes: scopes}, nil
+	limits := saved.limits()
+	return model.Config{MaxScans: limits.scans, MaxRuns: limits.runs, PreviewHours: limits.previewHours, InstanceID: e.InstanceID, Version: model.Version, TimeZone: saved.TimeZone, Roots: roots, SchedulesPaused: saved.SchedulesPaused, DeletionEnabled: false, WorkerAvailable: healthErr == nil && health.BrowserAvailable, WebhookConfigured: saved.WebhookURL != "", Google: google, OneDrive: oneDrive, Scopes: scopes}, nil
 }
 
 type ConfigPatch struct {
 	TimeZone        *string `json:"timeZone,omitempty"`
 	SchedulesPaused *bool   `json:"schedulesPaused,omitempty"`
 	WebhookURL      *string `json:"webhookUrl,omitempty"`
+	MaxScans        *int    `json:"maxScans,omitempty"`
+	MaxRuns         *int    `json:"maxRuns,omitempty"`
+	PreviewHours    *int    `json:"previewHours,omitempty"`
 }
 
 func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch ConfigPatch) (model.Config, error) {
@@ -363,6 +371,10 @@ func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch Config
 			return model.Config{}, validation(map[string]string{"timeZone": "Choose an IANA time zone."})
 		}
 	}
+	if problems := patch.limitProblems(); len(problems) > 0 {
+		return model.Config{}, validation(problems)
+	}
+	var limits workLimits
 	if patch.WebhookURL != nil {
 		if *patch.WebhookURL != "" {
 			if _, err := notificationURL(*patch.WebhookURL); err != nil {
@@ -394,6 +406,16 @@ func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch Config
 		if patch.SchedulesPaused != nil {
 			value.SchedulesPaused = *patch.SchedulesPaused
 		}
+		if patch.MaxScans != nil {
+			value.MaxScans = *patch.MaxScans
+		}
+		if patch.MaxRuns != nil {
+			value.MaxRuns = *patch.MaxRuns
+		}
+		if patch.PreviewHours != nil {
+			value.PreviewHours = *patch.PreviewHours
+		}
+		limits = value.limits()
 		if patch.WebhookURL != nil {
 			if value.WebhookURL != *patch.WebhookURL {
 				value.WebhookRevision = model.ID()
@@ -412,6 +434,7 @@ func (e *Engine) PatchConfig(ctx context.Context, p auth.Principal, patch Config
 	if err != nil {
 		return model.Config{}, err
 	}
+	e.setLimits(limits)
 	e.Events.Publish(events.Change{Kind: "settings"})
 	return e.Config(ctx, p)
 }
@@ -662,7 +685,7 @@ func (e *Engine) claimPreview(jobID string, p auth.Principal) (func(), error) {
 	if _, exists := e.previewing[jobID]; exists {
 		return nil, previewBusy("A preview for this job is already running; retry with the same request ID after it finishes.")
 	}
-	if len(e.previewing) >= 3 {
+	if len(e.previewing) > e.limits.scans { // one more than the limit: the scheduled one
 		return nil, previewBusy("Preview capacity is busy; retry shortly with the same request ID.")
 	}
 	nonSystem := 0
@@ -678,7 +701,7 @@ func (e *Engine) claimPreview(jobID string, p auth.Principal) (func(), error) {
 		}
 	}
 	// Whoever is waiting in line goes before a newcomer.
-	if p.Role != "system" && nonSystem+len(e.previewLine) >= previewPlaces {
+	if p.Role != "system" && nonSystem+len(e.previewLine) >= e.limits.scans {
 		return nil, previewBusy("Owner/agent preview capacity is busy; retry shortly.")
 	}
 	e.previewing[jobID] = p.Role

@@ -13,10 +13,6 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
 
-// PreviewLimit bounds one preview. A large Drive tree or a long project list takes
-// many minutes; the owner can see its progress and cancel it at any time.
-const PreviewLimit = time.Hour
-
 // previewActivity is what a running preview is doing right now. It lives in
 // memory only: it describes work in this process and ends with it.
 type previewActivity struct {

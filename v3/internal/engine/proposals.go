@@ -105,7 +105,7 @@ func (e *Engine) preview(ctx context.Context, p auth.Principal, jobID string, in
 	}
 	defer place.leave()
 	// The limit counts from here, so waiting in line uses none of it.
-	working, stop := context.WithTimeout(place.ctx, PreviewLimit)
+	working, stop := context.WithTimeout(place.ctx, e.PreviewLimit())
 	defer stop()
 	proposal, err := e.previewNow(working, p, jobID, input, scope, key, hash)
 	if err != nil {

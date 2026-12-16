@@ -107,7 +107,7 @@ func protocolServer(e *engine.Engine, p auth.Principal) *mcp.Server {
 	}
 	if p.HasScope("jobs:propose") {
 		addTool(server, "preview_job_update", "Read the source and create one immutable proposal for an existing job. This writes no destination bytes and grants no approval.", false, true, func(ctx context.Context, input previewInput) (any, error) {
-			bounded, cancel := context.WithTimeout(ctx, engine.PreviewLimit)
+			bounded, cancel := context.WithTimeout(ctx, e.PreviewLimit())
 			defer cancel()
 			return e.Preview(bounded, p, input.JobID, model.PreviewRequest{ExpectedRevision: input.ExpectedRevision, RequestID: input.RequestID, SourceURL: input.SourceURL, IssueMonth: input.IssueMonth, RelativeDestination: input.RelativeDestination})
 		})
@@ -123,7 +123,7 @@ func protocolServer(e *engine.Engine, p auth.Principal) *mcp.Server {
 	if p.HasScope("jobs:run") {
 		addTool(server, "apply_job_update", "Consume an approved unexpired proposal once. Repeated calls return the same run. Autonomous jobs need no approval, also with a new Drive link or issue month.", false, true, func(ctx context.Context, input idInput) (any, error) { return e.ApplyProposal(ctx, p, input.ID) })
 		addTool(server, "run_job", "Run an autonomous job now, optionally with a new Drive folder link and issue month, which are saved on the job. No approval is needed. Use the job's current revision and reuse requestId for retries. Then follow the run with get_run_status. Jobs with authority approval must use preview_job_update instead.", false, true, func(ctx context.Context, input runInput) (any, error) {
-			bounded, cancel := context.WithTimeout(ctx, engine.PreviewLimit)
+			bounded, cancel := context.WithTimeout(ctx, e.PreviewLimit())
 			defer cancel()
 			return e.RunJob(bounded, p, input.JobID, engine.RunRequest{ExpectedRevision: input.ExpectedRevision, RequestID: input.RequestID, SourceURL: input.SourceURL, IssueMonth: input.IssueMonth})
 		})

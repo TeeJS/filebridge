@@ -10,9 +10,8 @@ import (
 	"github.com/TeeJS/filebridge/v3/internal/store"
 )
 
-// previewPlaces is how many previews of the owner and agents run at once. The owner's
-// further ones wait in line; a scheduled preview has a place of its own.
-const previewPlaces = 2
+// Max scans (workLimits) is how many previews of the owner and agents run at once. The
+// owner's further ones wait in line; a scheduled preview has a place of its own.
 
 // previewTicket is one of the owner's previews waiting in line. e.mu guards called.
 type previewTicket struct {
@@ -93,7 +92,7 @@ func (e *Engine) callPreviews() {
 				taken++
 			}
 		}
-		if taken >= previewPlaces {
+		if taken >= e.limits.scans {
 			return
 		}
 		next := e.previewLine[0]

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/pathguard"
@@ -125,11 +126,48 @@ type Writer struct {
 	RootBinding RootBinding
 
 	// Exactly one Writer is held by the engine for each configured root.
-	// A Writer must not be copied. Recovery and writes share this gate.
-	mu                  sync.Mutex
-	warnedDirectorySync bool
+	// A Writer must not be copied. Several writes hold this gate together, each with a
+	// path of its own; recovery holds it alone, because it collects the files of any
+	// write that is not finished.
+	mu                  sync.RWMutex
+	paths               pathLocks
+	warnedDirectorySync atomic.Bool
 	// Fault-injection seam for filesystem capability and publication tests.
 	rename func(*os.Root, string, string) error
+}
+
+// pathLocks lets one write at a time have a destination path.
+type pathLocks struct {
+	mu   sync.Mutex
+	held map[string]chan struct{}
+}
+
+func (p *pathLocks) take(ctx context.Context, name string) (func(), error) {
+	key := strings.ToLower(name) // the share may not tell capitals apart
+	for {
+		p.mu.Lock()
+		busy, taken := p.held[key]
+		if !taken {
+			if p.held == nil {
+				p.held = map[string]chan struct{}{}
+			}
+			done := make(chan struct{})
+			p.held[key] = done
+			p.mu.Unlock()
+			return func() {
+				p.mu.Lock()
+				delete(p.held, key)
+				p.mu.Unlock()
+				close(done)
+			}, nil
+		}
+		p.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func (w *Writer) move(old, next string) error {
@@ -232,8 +270,8 @@ func noLinks(root *os.Root, name string) error {
 }
 
 func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Result, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	defer func() {
 		if err != nil {
 			err = safeFailure(err)
@@ -258,6 +296,11 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 	if (spec.ExpectedMD5 != "" && !validDigest(spec.ExpectedMD5, 16)) || (spec.ExpectedSHA256 != "" && !validDigest(spec.ExpectedSHA256, 32)) {
 		return out, errors.New("invalid expected checksum")
 	}
+	release, err := w.paths.take(ctx, spec.RelativePath)
+	if err != nil {
+		return out, err
+	}
+	defer release()
 	if err := noLinks(w.Root, spec.RelativePath); err != nil {
 		return out, err
 	}
@@ -298,8 +341,8 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 		}
 		return nil
 	}
-	// Reconcile only this finished write under the same root gate. No other
-	// active writer can have its stage or backup collected by this cleanup.
+	// Reconcile only this finished write while it still has its path. Stage and backup
+	// names carry the intent's ID, so this never collects those of another write.
 	defer func() {
 		if err != nil {
 			i.Fault = scrub(err.Error())
@@ -431,9 +474,8 @@ func (w *Writer) Write(ctx context.Context, spec Spec, source io.Reader) (out Re
 		return out, fmt.Errorf("publish without overwrite; recovery may be required: %w", err)
 	}
 	if err := syncParent(w.Root, i.RelativePath); err != nil {
-		if !w.warnedDirectorySync {
+		if !w.warnedDirectorySync.Swap(true) {
 			out.Warnings = append(out.Warnings, "filesystem does not support directory flush; power-loss durability is limited")
-			w.warnedDirectorySync = true
 		}
 	}
 	i.State = "committed"

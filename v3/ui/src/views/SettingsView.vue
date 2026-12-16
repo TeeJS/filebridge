@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { errorFields, errorMessage } from '../api/client'
 import { api } from '../api/endpoints'
 import type { AgentCredential, CredentialDraft, SiteRule } from '../api/types'
@@ -14,8 +15,28 @@ const error = ref('')
 const notice = ref('')
 const busy = ref(false)
 
+const route = useRoute()
+const TABS = [
+  { id: 'general', label: 'General', ownerOnly: false },
+  { id: 'sign-in', label: 'Your sign-in', ownerOnly: true },
+  { id: 'agents', label: 'Agents', ownerOnly: true },
+  { id: 'rules', label: 'Site rules', ownerOnly: false },
+  { id: 'patterns', label: 'Pattern groups', ownerOnly: false },
+  { id: 'notifications', label: 'Notifications', ownerOnly: true },
+]
+const tabs = computed(() => TABS.filter((choice) => canWrite.value || !choice.ownerOnly))
+/** Kept in the address, so a reload or a bookmark comes back to the same tab. */
+const tab = computed(() => tabs.value.find((choice) => choice.id === route.query.tab)?.id ?? 'general')
+watch(tab, () => {
+  // A message belongs to the tab where it came up.
+  error.value = ''
+  notice.value = ''
+})
+
 const timeZone = ref('')
 const webhookUrl = ref('')
+/** Zero until the saved values have been read. */
+const limits = reactive({ maxScans: 0, maxRuns: 0, previewHours: 0 })
 
 const credentials = ref<AgentCredential[]>([])
 const rules = ref<SiteRule[]>([])
@@ -176,6 +197,13 @@ function saveTimeZone(): Promise<void> {
   })
 }
 
+function saveLimits(): Promise<void> {
+  return run(async () => {
+    await api.patchConfig({ ...limits })
+    notice.value = 'Limits saved.'
+  })
+}
+
 function togglePaused(): Promise<void> {
   const paused = data.config?.schedulesPaused === true
   return run(async () => {
@@ -238,7 +266,14 @@ async function revoke(): Promise<void> {
 }
 
 function syncConfig(): void {
-  if (timeZone.value === '' && data.config) timeZone.value = data.config.timeZone
+  const config = data.config
+  if (!config) return
+  if (timeZone.value === '') timeZone.value = config.timeZone
+  if (limits.maxRuns === 0) {
+    limits.maxScans = config.maxScans
+    limits.maxRuns = config.maxRuns
+    limits.previewHours = config.previewHours
+  }
 }
 
 watch(() => data.tick, syncConfig)
@@ -276,7 +311,26 @@ onMounted(() => {
     </div>
 
     <template v-if="data.config">
-      <section class="panel">
+      <nav
+        class="tabs"
+        aria-label="Settings sections"
+      >
+        <RouterLink
+          v-for="choice in tabs"
+          :key="choice.id"
+          :to="{ name: 'settings', query: { tab: choice.id } }"
+          replace
+          :class="{ current: tab === choice.id }"
+          :aria-current="tab === choice.id ? 'page' : undefined"
+        >
+          {{ choice.label }}
+        </RouterLink>
+      </nav>
+
+      <section
+        v-show="tab === 'general'"
+        class="panel"
+      >
         <h2>This installation</h2>
         <dl class="facts">
           <dt>Version</dt>
@@ -294,7 +348,10 @@ onMounted(() => {
         </dl>
       </section>
 
-      <section class="panel">
+      <section
+        v-show="tab === 'general'"
+        class="panel"
+      >
         <h2>Storage locations</h2>
         <p class="sub">
           Set when FileBridge is deployed. Jobs can only write inside these.
@@ -327,7 +384,10 @@ onMounted(() => {
         </p>
       </section>
 
-      <section class="panel">
+      <section
+        v-show="tab === 'general'"
+        class="panel"
+      >
         <h2>Schedules</h2>
         <p>{{ data.config.schedulesPaused ? 'Schedules are paused. Jobs run only when started by hand.' : 'Schedules are running.' }}</p>
         <div
@@ -374,7 +434,76 @@ onMounted(() => {
       </section>
 
       <section
+        v-show="tab === 'general'"
+        class="panel"
+      >
+        <h2>Work at once</h2>
+        <form
+          class="form"
+          @submit.prevent="saveLimits"
+        >
+          <div class="field">
+            <label for="set-scans">Max scans</label>
+            <input
+              id="set-scans"
+              v-model.number="limits.maxScans"
+              type="number"
+              required
+              min="1"
+              max="10"
+              step="1"
+              :disabled="!canWrite"
+              style="max-width: 8rem"
+            >
+            <span class="hint">Previews and the scans that Run starts with. Further ones wait for their turn. A scheduled scan has a place of its own.</span>
+          </div>
+          <div class="field">
+            <label for="set-runs">Max runs</label>
+            <input
+              id="set-runs"
+              v-model.number="limits.maxRuns"
+              type="number"
+              required
+              min="1"
+              max="10"
+              step="1"
+              :disabled="!canWrite"
+              style="max-width: 8rem"
+            >
+            <span class="hint">Jobs that download at the same time. Jobs on the same web site still take turns, because they share one sign-in.</span>
+          </div>
+          <div class="field">
+            <label for="set-hours">Preview time limit (hours)</label>
+            <input
+              id="set-hours"
+              v-model.number="limits.previewHours"
+              type="number"
+              required
+              min="1"
+              max="24"
+              step="1"
+              :disabled="!canWrite"
+              style="max-width: 8rem"
+            >
+            <span class="hint">A scan that takes longer is stopped. Raise this for very large folders. It applies to scans that start after you save.</span>
+          </div>
+          <div
+            v-if="canWrite"
+            class="actions"
+          >
+            <button
+              type="submit"
+              :disabled="busy"
+            >
+              Save limits
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section
         v-if="canWrite"
+        v-show="tab === 'notifications'"
         class="panel"
       >
         <h2>Notifications</h2>
@@ -422,9 +551,12 @@ onMounted(() => {
         </form>
       </section>
 
-      <FilterGroupsPanel />
+      <FilterGroupsPanel v-show="tab === 'patterns'" />
 
-      <section class="panel">
+      <section
+        v-show="tab === 'rules'"
+        class="panel"
+      >
         <h2>Site rules</h2>
         <div
           v-if="rules.length === 0"
@@ -542,10 +674,14 @@ onMounted(() => {
         </form>
       </section>
 
-      <SignInPanel v-if="canWrite" />
+      <SignInPanel
+        v-if="canWrite"
+        v-show="tab === 'sign-in'"
+      />
 
       <section
         v-if="canWrite"
+        v-show="tab === 'agents'"
         class="panel"
       >
         <h2>Agent and viewer access</h2>
