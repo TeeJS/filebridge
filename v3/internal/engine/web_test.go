@@ -29,6 +29,7 @@ type webFixture struct {
 	items                                   []browserworker.Event
 	collections                             []browserworker.Event
 	midway                                  func() // called while the first file comes in
+	stops                                   string // why every task ends before its first item
 	tasks                                   []browserworker.Task
 	spoolMaxBytes                           int64
 	corrupt, failedItem, truncated, changed bool
@@ -96,6 +97,10 @@ func (f *webFixture) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		emit := func(event browserworker.Event) { event.TaskID = task.TaskID; json.NewEncoder(w).Encode(event) }
 		emit(browserworker.Event{Type: browserworker.EventPhase, Phase: "listing"})
+		if f.stops != "" {
+			emit(browserworker.Event{Type: browserworker.EventEnd, Stopped: true, ErrorKind: "fatal", Error: f.stops})
+			return
+		}
 		if task.MaxCollections > 0 {
 			for _, event := range f.collections {
 				event.Type = browserworker.EventCollection

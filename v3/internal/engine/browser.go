@@ -346,7 +346,7 @@ func (e *Engine) previewWeb(ctx context.Context, jobID string, draft model.JobDr
 			e.webAccount(ctx, rule.View.ID, rule.View.Name, "needs_login")
 			return common, nil, fail("needs_login", "Sign in to this site from Accounts.")
 		}
-		return common, nil, fail("unavailable", "The browser worker could not complete this preview; no files were downloaded.")
+		return common, nil, fail("unavailable", "The browser worker could not complete this preview: "+taskStopped(end, nil)+" No files were downloaded.")
 	}
 	if err = e.saveDoneCollections(ctx, plan.Scope, done); err != nil {
 		return common, nil, err

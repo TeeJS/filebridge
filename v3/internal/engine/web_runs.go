@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/browserworker"
@@ -74,6 +75,19 @@ func workerReason(event browserworker.Event, otherwise string) string {
 		return otherwise
 	}
 	return safeMessage(errors.New(event.Error))
+}
+
+// taskStopped says why a task of the browser worker ended early: the engine's own
+// reason for leaving it, or else the worker's.
+func taskStopped(end browserworker.Event, streamErr error) string {
+	reason := workerReason(end, "The browser worker gave no reason.")
+	if streamErr != nil {
+		reason = safeMessage(workerFailure(streamErr))
+	}
+	if !strings.HasSuffix(reason, ".") {
+		reason += "."
+	}
+	return reason
 }
 
 func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan webPlan, writer *transfer.Writer) bool {
@@ -184,7 +198,7 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 		state, message = "failed", fmt.Sprintf("%d item errors/conflicts or missing completions; verified successful files were kept.", failures+len(plan.Items)-len(completed))
 	}
 	if streamErr != nil || !end.OK {
-		state, message = "failed", "The browser task did not finish; verified successful items were kept and incomplete items remain unseen."
+		state, message = "failed", "The browser task did not finish: "+taskStopped(end, streamErr)+" Finished items were kept; the next run tries the rest again."
 	}
 	if end.ErrorKind == browserworker.EndNeedsLogin {
 		state, message = "needs_login", "Sign in again from Accounts; incomplete items remain unseen."

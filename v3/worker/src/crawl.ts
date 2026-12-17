@@ -110,14 +110,19 @@ async function goto(page: Page, url: string): Promise<void> {
  * Collects links matching a selector while scrolling. Links are accumulated across
  * scrolls, so a virtual list that drops older nodes does not lose them. Scrolling
  * stops early once `enough` says so, which spares the site the rest of a long list.
+ * After each scroll the list gets `patienceMs` to change; a site that is slow to add
+ * the next part would otherwise look like one whose list has ended.
  */
 async function collectLinks(
   page: Page,
   selector: string,
   maxScrolls: number,
+  patienceMs: number,
   signal: AbortSignal,
   enough: (links: Link[]) => boolean = () => false,
 ): Promise<Link[]> {
+  const listState = (): Promise<string> =>
+    page.locator(selector).evaluateAll((nodes) => `${nodes.length} ${nodes[nodes.length - 1]?.getAttribute('href') ?? ''}`)
   const found = new Map<string, Link>()
   let quiet = 0
   try {
@@ -142,9 +147,14 @@ async function collectLinks(
     }
     quiet = added === 0 ? quiet + 1 : 0
     if (quiet >= 2 || round === maxScrolls || enough([...found.values()])) break
+    const before = await listState()
     await page.mouse.wheel(0, 2400)
+    const until = Date.now() + patienceMs
     await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined)
-    await sleep(400, signal)
+    do {
+      await sleep(400, signal)
+      check(signal)
+    } while (Date.now() < until && (await listState()) === before)
   }
   return [...found.values()]
 }
@@ -181,9 +191,14 @@ async function collectionName(page: Page, rule: Rule, linkText: string): Promise
  * still hold something new are opened, in the order the site lists them, which is
  * newest first. Collections known to be finished are left alone, except the newest one:
  * the site may still be adding to it. A crawl names the collections its items are in and
- * opens no others. Returns null when the owner already has every collection listed.
+ * opens no others, each at its own address: looking for them in the list again would mean
+ * scrolling all the way to an old one. Only when a collection's name can be read nowhere
+ * but in the list is that read again. Returns null when the owner already has every
+ * collection listed.
  */
-async function discover(page: Page, task: Task, fixture: URL | null, signal: AbortSignal, emit: TaskDeps['emit']): Promise<Found[] | null> {
+async function discover(page: Page, task: Task, config: Config, signal: AbortSignal, emit: TaskDeps['emit']): Promise<Found[] | null> {
+  const fixture = config.fixtureOrigin
+  const patience = config.listPatienceMs
   const base = new URL(task.startUrl)
   const listing = task.rule.listing
   const maxScrolls = listing.maxScrolls ?? 20
@@ -218,11 +233,14 @@ async function discover(page: Page, task: Task, fixture: URL | null, signal: Abo
       const number = collectionNumber(numbers, id)
       return number === '' || owned.has(number)
     }
-    const all = await collectLinks(page, listing.collectionSelector, maxScrolls, signal, (soFar) => {
-      if (wanted) return [...wanted].every((id) => soFar.some((link) => idOf(link) === id))
-      return cap !== undefined && soFar.filter((link) => !finished.has(idOf(link)) && !ignored(idOf(link))).length >= cap + EXTRA_COLLECTIONS
-    })
-    const links = all.filter((link) => !ignored(idOf(link)))
+    const direct = wanted !== null && listing.collectionNameSelector !== undefined
+    const all = direct
+      ? [...wanted].map((id) => ({ href: id, text: '' })) // an ID is an address on the site
+      : await collectLinks(page, listing.collectionSelector, maxScrolls, patience, signal, (soFar) => {
+          if (wanted) return [...wanted].every((id) => soFar.some((link) => idOf(link) === id))
+          return cap !== undefined && soFar.filter((link) => !finished.has(idOf(link)) && !ignored(idOf(link))).length >= cap + EXTRA_COLLECTIONS
+        })
+    const links = direct ? all : all.filter((link) => !ignored(idOf(link)))
     // Every drop on the page is one the owner has: nothing to do, and no fault.
     if (all.length > 0 && links.length === 0 && owned.size > 0) return null
     let opened = 0
@@ -242,7 +260,7 @@ async function discover(page: Page, task: Task, fixture: URL | null, signal: Abo
       opened += 1
       await goto(page, id.url)
       await requireSignedIn(page, task.rule)
-      const grid = await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, signal)
+      const grid = await collectLinks(page, listing.collectionItemSelector ?? listing.itemSelector, maxScrolls, patience, signal)
       // Read after the items are there: before that the page may not be drawn yet.
       const name = await collectionName(page, task.rule, collection.text)
       const listed = await addItems(grid, name, id.itemId)
@@ -253,7 +271,13 @@ async function discover(page: Page, task: Task, fixture: URL | null, signal: Abo
       if (cap !== undefined) emit({ type: 'collection', taskId: task.taskId, collectionId: id.itemId, collection: name, done })
     }
   } else {
-    await addItems(await collectLinks(page, listing.itemSelector, maxScrolls, signal), '')
+    const previewed = task.itemIds
+    const links = await collectLinks(page, listing.itemSelector, maxScrolls, patience, signal, (soFar) => {
+      if (!previewed) return false
+      const ids = new Set(soFar.map((link) => identity(link.href, base)?.itemId))
+      return previewed.every((id) => ids.has(id))
+    })
+    await addItems(links, '')
   }
   return [...items.values()]
 }
@@ -586,7 +610,7 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
     await requireSignedIn(page, task.rule)
 
     emit({ type: 'phase', taskId: id, phase: 'listing' })
-    const found = await discover(page, task, config.fixtureOrigin, signal, emit)
+    const found = await discover(page, task, config, signal, emit)
     if (found?.length === 0) throw new WorkerError('no-items', 'The site listed no items. The page layout may have changed.')
     const chosen = select(found ?? [], task, emit)
 

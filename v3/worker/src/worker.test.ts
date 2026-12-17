@@ -113,6 +113,7 @@ before(async () => {
     // The suite must not depend on how full the test machine's disk is.
     spoolReserveBytes: 0,
     spoolFloorBytes: 1,
+    listPatienceMs: 0,
   }
   worker = createWorker(config)
   await new Promise<void>((resolve) => worker.server.listen(0, '127.0.0.1', resolve))
@@ -268,6 +269,30 @@ test('a limit on drops opens only the newest unfinished ones', async () => {
   const crawl = await look({ kind: 'crawl', itemIds: [alpha], collectionIds: ['/drops/drop-2'] })
   assert.deepEqual(crawl.opened, ['/drops/drop-2'])
   assert.deepEqual(items(crawl.events, 'item-start'), [alpha])
+})
+
+test('a slow list is read to its end, and a run opens its drops without it', async () => {
+  await signIn()
+  const listing = { itemSelector: 'main a.item', collectionSelector: 'a.drop', collectionNameSelector: 'h1', maxScrolls: 5 }
+  const look = async (overrides: Partial<Task>): Promise<{ events: WorkerEvent[]; opened: string[] }> => {
+    site.hits.length = 0
+    const events = await run(task({ startUrl: `${site.origin}/slow-drops`, rule: { ...rule(), listing, pathPattern: '{collection}/{item}' }, ...overrides }))
+    assert.equal(end(events).ok, true, JSON.stringify(events))
+    return { events, opened: site.hits.filter((hit) => hit.startsWith('/drops/')) }
+  }
+  config.listPatienceMs = 5000
+  try {
+    const all = await look({ kind: 'preview', seenItemIds: ['/projects/slow'] })
+    assert.deepEqual(all.opened, ['/drops/drop-3', '/drops/drop-2', '/drops/drop-1'])
+  } finally {
+    config.listPatienceMs = 0
+  }
+  // Without any patience the list shows only the newest drop, and the run doesn't need it.
+  const crawl = await look({ itemIds: ['/projects/alpha'], collectionIds: ['/drops/drop-2'] })
+  assert.deepEqual(crawl.opened, ['/drops/drop-2'])
+  const done = ofType(crawl.events, 'item-done')
+  assert.deepEqual(done.map((event) => [event.itemId, event.ok]), [['/projects/alpha', true]])
+  assert.equal(done[0]?.relativeFolder, 'Theme of drop-2/Alpha Ring Set')
 })
 
 test('drops the owner has are never opened, and the number names the folder', async () => {

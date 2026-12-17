@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/TeeJS/filebridge/v3/internal/browserworker"
+	"github.com/TeeJS/filebridge/v3/internal/model"
 )
 
 func TestAWebRunShowsWhatIsComingIn(t *testing.T) {
@@ -28,6 +30,22 @@ func TestAWebRunShowsWhatIsComingIn(t *testing.T) {
 	}
 	if result := webRun(t, e, owner, webPreview(t, e, owner, job, "web-live-progress")); result.State != "succeeded" || result.Files != 2 {
 		t.Fatalf("%+v", result)
+	}
+}
+
+func TestAStoppedWebTaskSaysWhy(t *testing.T) {
+	e, owner, job, f, _ := setupWeb(t)
+	proposal := webPreview(t, e, owner, job, "web-stopped-run")
+	f.mu.Lock()
+	f.stops = "The page at https://site.example.test/secret crashed"
+	f.mu.Unlock()
+	result := webRun(t, e, owner, proposal)
+	if result.State != "failed" || !strings.Contains(result.Error, "did not finish: The page at <redacted URL> crashed. Finished items") {
+		t.Fatalf("%s: %q", result.State, result.Error)
+	}
+	_, err := e.Preview(context.Background(), owner, job.ID, model.PreviewRequest{ExpectedRevision: job.Revision, RequestID: "web-stopped-preview"})
+	if err == nil || !strings.Contains(err.Error(), "this preview: The page at <redacted URL> crashed.") {
+		t.Fatal(err)
 	}
 }
 

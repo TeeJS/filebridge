@@ -23,6 +23,8 @@ export interface Config {
   spoolReserveBytes: number
   /** Room required before a file is started; 0 picks the smaller of 64 MiB and an eighth of the limit. */
   spoolFloorBytes: number
+  /** How long a list that is being scrolled gets to show more. */
+  listPatienceMs: number
 }
 
 function wholeNumber(env: Env, name: string, fallback: number): number {
@@ -85,5 +87,6 @@ export function loadConfig(env: Env = process.env): Config {
     spoolMaxBytes: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_MAX_BYTES', 50 * 1024 ** 3),
     spoolReserveBytes: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_RESERVE_BYTES', 2 * 1024 ** 3),
     spoolFloorBytes: wholeNumber(env, 'FILEBRIDGE_WORKER_SPOOL_FLOOR_BYTES', 0),
+    listPatienceMs: 6000,
   }
 }
