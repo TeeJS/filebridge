@@ -97,6 +97,13 @@ export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Pr
       send(res, 200, 'text/html', page('Drops', `<div id="account">member</div>${links}`))
       return
     }
+    if (url.pathname === '/slow-drops') {
+      // Shows the newest only; the rest comes some seconds after the first scroll.
+      const [first, ...rest] = DROPS.map(([id]) => `<a class="drop" href="/drops/${id}">Open</a>`)
+      const more = `addEventListener('scroll',()=>setTimeout(()=>{document.getElementById('more').innerHTML=${JSON.stringify(rest.join('')).replaceAll('<', '\\u003c')}},3500),{once:true})`
+      send(res, 200, 'text/html', page('Drops', `<div id="account">member</div>${first}<div id="more"></div><div style="height:9000px"></div><script>${more}</script>`))
+      return
+    }
     const drop = DROPS.find(([id]) => url.pathname === `/drops/${id}`)
     if (drop) {
       const links = drop[1].map((id) => `<a class="item" href="/projects/${id}">${id}</a>`).join('')

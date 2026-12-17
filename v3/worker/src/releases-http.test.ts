@@ -15,7 +15,7 @@ test('private release route removes completed owned items only and live DELETE c
   const site = await startFixtureSite(['beta', 'slow'])
   const root = await mkdtemp(path.join(tmpdir(), 'fb3-release-fixture-'))
   const token = randomBytes(24).toString('hex')
-  const config: Config = { host: '127.0.0.1', port: 0, token, profileDir: path.join(root, 'profiles'), stagingDir: path.join(root, 'spool'), fixtureOrigin: new URL(site.origin), headless: true, display: ':99', vncPort: 5901, spoolTtlMs: 0, spoolMaxBytes: 0, spoolReserveBytes: 0, spoolFloorBytes: 1 }
+  const config: Config = { host: '127.0.0.1', port: 0, token, profileDir: path.join(root, 'profiles'), stagingDir: path.join(root, 'spool'), fixtureOrigin: new URL(site.origin), headless: true, display: ':99', vncPort: 5901, spoolTtlMs: 0, spoolMaxBytes: 0, spoolReserveBytes: 0, spoolFloorBytes: 1, listPatienceMs: 0 }
   const worker = createWorker(config)
   await new Promise<void>((resolve) => worker.server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${(worker.server.address() as AddressInfo).port}`
