@@ -367,8 +367,10 @@ async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
 }
 
 /** What the page shows after a click that started no download, so the owner can see why. */
-async function afterClick(page: Page): Promise<string> {
+async function afterClick(page: Page, hub: DownloadHub): Promise<string> {
   try {
+    const said = hub.lastDialog.replace(/\s+/g, ' ').trim().slice(0, 120)
+    if (said !== '') return ` The site said: "${said}". If the same item fails every run, the item is probably broken on the site; try its download by hand.`
     const title = (await page.title()).trim().slice(0, 80)
     const shown = await page.evaluate(() => {
       const node = [...document.querySelectorAll('[role=alert],[role=status],[class*=toast i],[class*=error i]')].find(
@@ -498,13 +500,14 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
       check(deps.signal)
       const progress = { type: 'progress' as const, taskId: task.taskId, itemId: item.itemId, file: position + 1, fileCount: controls.length }
       emit({ ...progress, bytes: 0 })
+      hub.lastDialog = ''
       const pending = hub.next(task.limits.downloadStartMs)
       // Avoid an unhandled rejection if the click itself throws first.
       pending.catch(() => undefined)
       await control.click()
       const download = await pending.catch(async (err: unknown) => {
         if (err instanceof WorkerError && err.kind === 'download-not-started') {
-          throw new WorkerError(err.kind, scrub(err.message + (await afterClick(page))))
+          throw new WorkerError(err.kind, scrub(err.message + (await afterClick(page, hub))))
         }
         throw err
       })
