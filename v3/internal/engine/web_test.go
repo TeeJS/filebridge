@@ -32,7 +32,7 @@ type webFixture struct {
 	stops                                   string // why every task ends before its first item
 	tasks                                   []browserworker.Task
 	spoolMaxBytes                           int64
-	corrupt, failedItem, truncated, changed bool
+	corrupt, failedItem, truncated, changed, siteNoFile bool
 	releases                                []string
 	releaseFailure                          bool
 	seenAtRelease                           func() bool
@@ -166,7 +166,11 @@ func (f *webFixture) serve(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			done := browserworker.Event{Type: browserworker.EventItemDone, ItemID: event.ItemID, OK: !f.failedItem, Files: names}
+			done := browserworker.Event{Type: browserworker.EventItemDone, ItemID: event.ItemID, OK: !f.failedItem && !f.siteNoFile, Files: names}
+			if f.siteNoFile {
+				done.ErrorKind = "site-no-file"
+				done.Error = "The site says this item has no file: \"File not found.\"."
+			}
 			if f.failedItem {
 				done.ErrorKind = "download-failed"
 				done.Error = "Fixture item incomplete"
@@ -292,6 +296,26 @@ func TestWebFailedStagingAndChangedMetadataNeverPublishOrMarkSeen(t *testing.T) 
 				t.Fatal("item published before all staging was verified")
 			}
 		})
+	}
+}
+
+func TestWebItemTheSiteHasNoFileForIsSkippedNotFailed(t *testing.T) {
+	e, p, job, f, _ := setupWeb(t)
+	proposal := webPreview(t, e, p, job, "web-site-no-file")
+	f.mu.Lock()
+	f.files, f.siteNoFile = nil, true
+	f.mu.Unlock()
+	result := webRun(t, e, p, proposal)
+	if result.State != "succeeded" || len(result.Outcomes.Items) != 1 {
+		t.Fatalf("an item the site has no file for failed the run: %+v", result)
+	}
+	item := result.Outcomes.Items[0]
+	if item.State != "skipped" || !strings.Contains(item.Message, "has no file") || !strings.Contains(item.Message, "next run looks again") {
+		t.Fatalf("the outcome does not say why it was skipped: %+v", item)
+	}
+	rows, _ := e.State.Scan(context.Background(), store.Query{Kind: "web_seen", Limit: 10})
+	if rows.Total != 0 {
+		t.Fatal("an item with no file was marked seen")
 	}
 }
 

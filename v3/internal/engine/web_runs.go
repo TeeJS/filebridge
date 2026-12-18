@@ -166,6 +166,10 @@ func (e *Engine) executeWeb(ctx, parent context.Context, run runRecord, plan web
 				return fail("stale_proposal", "The worker returned an item outside this preview.")
 			}
 			completed[item.ID] = true
+			if !event.OK && event.ErrorKind == "site-no-file" {
+				// The site says it has nothing to give: not a failure of the run, and the next run looks again.
+				return e.recordOutcome(closing, run.View.ID, model.FileOutcome{RelativePath: path.Join(plan.Destination, item.Folder), State: "skipped", Message: workerReason(event, "The site says this item has no file.") + " Nothing of it was saved; the next run looks again."})
+			}
 			if !event.OK {
 				failures++
 				return e.recordOutcome(closing, run.View.ID, model.FileOutcome{RelativePath: path.Join(plan.Destination, item.Folder), State: "failed", Message: workerReason(event, "This item could not be downloaded completely.") + " Nothing of it was saved; the next run tries again."})

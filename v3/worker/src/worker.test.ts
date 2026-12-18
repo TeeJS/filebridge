@@ -400,8 +400,8 @@ test('a download that never starts fails the item', async () => {
 
 test('a site that answers a click with a pop-up and no file is quoted in the note', async () => {
   const { done } = await failing('nofile', { downloadStartMs: 1500 })
-  assert.equal(done?.errorKind, 'download-not-started')
-  assert.match(done?.error ?? '', /The site said: "File not found\."/)
+  assert.equal(done?.errorKind, 'site-no-file')
+  assert.match(done?.error ?? '', /The site says this item has no file: "File not found\."/)
 })
 
 test('a file from a local network address is blocked and reported by host only', async () => {
