@@ -366,10 +366,17 @@ async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
   return all.all()
 }
 
+/** Words by which a site's pop-up says an item has no file to give. */
+const NO_FILE = /not found|no files?\b|unavailable|not available|does not exist|no longer|missing/i
+
+function siteSaid(hub: DownloadHub): string {
+  return hub.lastDialog.replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
 /** What the page shows after a click that started no download, so the owner can see why. */
 async function afterClick(page: Page, hub: DownloadHub): Promise<string> {
   try {
-    const said = hub.lastDialog.replace(/\s+/g, ' ').trim().slice(0, 120)
+    const said = siteSaid(hub)
     if (said !== '') return ` The site said: "${said}". If the same item fails every run, the item is probably broken on the site; try its download by hand.`
     const title = (await page.title()).trim().slice(0, 80)
     const shown = await page.evaluate(() => {
@@ -507,6 +514,9 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
       await control.click()
       const download = await pending.catch(async (err: unknown) => {
         if (err instanceof WorkerError && err.kind === 'download-not-started') {
+          // The site itself says there is nothing to download: not a fault of this run.
+          const said = siteSaid(hub)
+          if (NO_FILE.test(said)) throw new WorkerError('site-no-file', scrub(`The site says this item has no file: "${said}".`))
           throw new WorkerError(err.kind, scrub(err.message + (await afterClick(page, hub))))
         }
         throw err
