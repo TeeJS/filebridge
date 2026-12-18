@@ -176,7 +176,7 @@ test('preview lists items, clicks nothing and leaves no spool', async () => {
   const events = await run(t)
   const items = ofType(events, 'item')
   assert.deepEqual(items.slice(0, 2).map((item) => item.itemId), ['/projects/alpha', '/projects/beta'])
-  assert.equal(items.length, 9)
+  assert.equal(items.length, 10)
   assert.equal(items[0]?.name, 'Alpha: Ring/Set')
   assert.equal(items[0]?.relativeFolder, 'Fixture Site/2026-12/Alpha Ring Set')
   assert.equal(end(events).ok, true)
@@ -396,6 +396,12 @@ test('a download that never starts fails the item', async () => {
   assert.equal(done?.ok, false)
   assert.equal(done?.errorKind, 'download-not-started')
   assert.match(done?.error ?? '', /After the click the page was/)
+})
+
+test('a site that answers a click with a pop-up and no file is quoted in the note', async () => {
+  const { done } = await failing('nofile', { downloadStartMs: 1500 })
+  assert.equal(done?.errorKind, 'download-not-started')
+  assert.match(done?.error ?? '', /The site said: "File not found\."/)
 })
 
 test('a file from a local network address is blocked and reported by host only', async () => {

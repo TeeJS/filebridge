@@ -107,10 +107,16 @@ export async function installGuard(
 export class DownloadHub {
   private waiter: ((download: Download) => void) | null = null
   private readonly live = new Set<Download>()
+  /** The last message the site showed in a pop-up box (alert), dismissed at once. */
+  lastDialog = ''
 
   constructor(context: BrowserContext) {
     const attach = (page: Page): void => {
       page.on('download', (download) => this.handle(download))
+      page.on('dialog', (dialog) => {
+        this.lastDialog = dialog.message()
+        void dialog.dismiss().catch(() => undefined)
+      })
     }
     for (const page of context.pages()) attach(page)
     context.on('page', attach)
