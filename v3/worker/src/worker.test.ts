@@ -395,6 +395,7 @@ test('a download that never starts fails the item', async () => {
   const { done } = await failing('broken')
   assert.equal(done?.ok, false)
   assert.equal(done?.errorKind, 'download-not-started')
+  assert.match(done?.error ?? '', /After the click the page was/)
 })
 
 test('a file from a local network address is blocked and reported by host only', async () => {

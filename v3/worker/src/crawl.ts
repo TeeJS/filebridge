@@ -1,7 +1,7 @@
 // Runs one preview or crawl task. The engine owns the ledger and the destination;
 // this module only lists items, stages verified downloads and reports what happened.
 import type { BrowserContext, Download, Locator as PwLocator, Page } from 'playwright'
-import { DownloadHub, WorkerError, downloadFromLocalNetwork, downloadHost, installGuard, openContext, toWorkerError } from './browser.js'
+import { DownloadHub, WorkerError, downloadFromLocalNetwork, downloadHost, installGuard, openContext, scrub, toWorkerError } from './browser.js'
 import { POLL_MS, SpoolFull, budgetFor } from './budget.js'
 import type { Lease, SpoolBudget } from './budget.js'
 import type { Config } from './config.js'
@@ -366,6 +366,23 @@ async function downloadControls(page: Page, rule: Rule): Promise<PwLocator[]> {
   return all.all()
 }
 
+/** What the page shows after a click that started no download, so the owner can see why. */
+async function afterClick(page: Page): Promise<string> {
+  try {
+    const title = (await page.title()).trim().slice(0, 80)
+    const shown = await page.evaluate(() => {
+      const node = [...document.querySelectorAll('[role=alert],[role=status],[class*=toast i],[class*=error i]')].find(
+        (element) => element instanceof HTMLElement && element.offsetParent !== null && element.innerText.trim() !== '',
+      )
+      return node instanceof HTMLElement ? node.innerText.trim() : ''
+    })
+    const message = shown === '' ? 'showed no message' : `showed: "${shown.replace(/\s+/g, ' ').slice(0, 120)}"`
+    return ` After the click the page was "${title}" and ${message}. If the same item fails every run, try its download by hand on the site.`
+  } catch {
+    return ''
+  }
+}
+
 type Outcome = 'done' | 'timeout' | 'too-large' | 'spool-full' | 'cancelled'
 
 /** Looks at the download on disk once and says whether it may go on. */
@@ -485,7 +502,12 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
       // Avoid an unhandled rejection if the click itself throws first.
       pending.catch(() => undefined)
       await control.click()
-      const download = await pending
+      const download = await pending.catch(async (err: unknown) => {
+        if (err instanceof WorkerError && err.kind === 'download-not-started') {
+          throw new WorkerError(err.kind, scrub(err.message + (await afterClick(page))))
+        }
+        throw err
+      })
       try {
         if (loggedOutByUrl(page, task.rule)) throw new NeedsLogin()
         if (await downloadFromLocalNetwork(download, config.fixtureOrigin)) {
