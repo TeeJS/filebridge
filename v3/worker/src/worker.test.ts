@@ -404,6 +404,16 @@ test('a site that answers a click with a pop-up and no file is quoted in the not
   assert.match(done?.error ?? '', /The site says this item has no file: "File not found\."/)
 })
 
+test('a site that pauses downloads stops the run at once and is quoted', async () => {
+  await signIn()
+  const events = await run(task({ itemIds: ['/projects/paused', '/projects/beta'], limits: { ...task().limits, downloadStartMs: 3000 } }))
+  const done = ofType(events, 'item-done')
+  assert.equal(done.length, 1, JSON.stringify(events))
+  assert.equal(done[0]?.errorKind, 'downloads-paused')
+  assert.equal(end(events).errorKind, 'downloads-paused')
+  assert.match(end(events).error ?? '', /The site has paused downloads: "We temporarily paused downloads\. You can download again from 1:33 PM\."/)
+})
+
 test('a file from a local network address is blocked and reported by host only', async () => {
   const { events, done } = await failing('offhost')
   assert.equal(done?.ok, false)

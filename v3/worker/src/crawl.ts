@@ -373,6 +373,28 @@ function siteSaid(hub: DownloadHub): string {
   return hub.lastDialog.replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
+/** Words by which a site says it has stopped serving downloads to this account. */
+const PAUSED =
+  /paused (your )?downloads|downloads? (are|is|have been|has been) (temporarily )?(paused|blocked|suspended)|unusual (volume|number|amount) of downloads|too many downloads|(reached|exceeded) (your |the )?(daily |weekly |monthly |hourly )?download (limit|quota)|download (limit|quota) (has been )?(reached|exceeded)/i
+
+/**
+ * Watches the page while a download is awaited. A site's notice that downloads are
+ * paused may be gone again long before the wait ends, so it is read while it shows.
+ */
+function watchForPause(page: Page): { said: () => string; stop: () => void } {
+  let said = ''
+  const timer = setInterval(() => {
+    const notice = page.getByText(PAUSED).filter({ visible: true }).first()
+    void notice
+      .innerText({ timeout: 400 })
+      .then((text) => {
+        said = text.replace(/\s+/g, ' ').trim().slice(0, 300)
+      })
+      .catch(() => undefined)
+  }, 500)
+  return { said: () => said, stop: () => clearInterval(timer) }
+}
+
 /** What the page shows after a click that started no download, so the owner can see why. */
 async function afterClick(page: Page, hub: DownloadHub): Promise<string> {
   try {
@@ -511,16 +533,25 @@ async function fetchItem(page: Page, hub: DownloadHub, task: Task, item: Found, 
       const pending = hub.next(task.limits.downloadStartMs)
       // Avoid an unhandled rejection if the click itself throws first.
       pending.catch(() => undefined)
-      await control.click()
-      const download = await pending.catch(async (err: unknown) => {
-        if (err instanceof WorkerError && err.kind === 'download-not-started') {
+      const notice = watchForPause(page)
+      const download = await (async () => {
+        try {
+          await control.click()
+          return await pending
+        } catch (err) {
+          if (!(err instanceof WorkerError && err.kind === 'download-not-started')) throw err
+          // The site has stopped serving this account: asking for more would be refused too.
+          const popUp = hub.lastDialog.replace(/\s+/g, ' ').trim().slice(0, 300)
+          const paused = notice.said() || (PAUSED.test(popUp) ? popUp : '')
+          if (paused !== '') throw new WorkerError('downloads-paused', scrub(`The site has paused downloads: "${paused}"`))
           // The site itself says there is nothing to download: not a fault of this run.
           const said = siteSaid(hub)
           if (NO_FILE.test(said)) throw new WorkerError('site-no-file', scrub(`The site says this item has no file: "${said}".`))
           throw new WorkerError(err.kind, scrub(err.message + (await afterClick(page, hub))))
+        } finally {
+          notice.stop()
         }
-        throw err
-      })
+      })()
       try {
         if (loggedOutByUrl(page, task.rule)) throw new NeedsLogin()
         if (await downloadFromLocalNetwork(download, config.fixtureOrigin)) {
@@ -695,6 +726,8 @@ export async function runTask(task: Task, deps: TaskDeps): Promise<void> {
         }
         const failure = toWorkerError(err, 'item-failed')
         emit({ type: 'item-done', taskId: id, itemId: item.itemId, ok: false, errorKind: failure.kind, error: failure.message })
+        // The run ends here, with the site's own words as its reason.
+        if (failure.kind === 'downloads-paused') throw failure
         failures += 1
         if (failures >= MAX_CONSECUTIVE_FAILURES) {
           throw new WorkerError('repeated-failures', 'Several items in a row failed, so the run was stopped.')
