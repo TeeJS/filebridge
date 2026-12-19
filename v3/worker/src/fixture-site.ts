@@ -24,6 +24,8 @@ interface FileSpec {
   inPage?: boolean
   /** The button shows this pop-up box and starts no download, as a site does for a missing file. */
   alertText?: string
+  /** The button shows this notice on the page for a moment and starts no download. */
+  toastText?: string
 }
 
 const ITEMS: Record<string, { title: string; issued?: string; files: FileSpec[] }> = {
@@ -36,6 +38,7 @@ const ITEMS: Record<string, { title: string; issued?: string; files: FileSpec[] 
   big: { title: 'Big', files: [{ name: 'big.bin', body: 'B'.repeat(200_000) }] },
   inpage: { title: 'In page', files: [{ name: 'model.zip', body: 'MODEL' }, { name: 'photos.zip', body: 'PHOTOS', inPage: true }] },
   nofile: { title: 'No file', files: [{ name: 'gone.zip', body: '', alertText: 'File not found.' }] },
+  paused: { title: 'Paused', files: [{ name: 'later.zip', body: '', toastText: 'We temporarily paused downloads. You can download again from 1:33 PM.' }] },
   offhost: { title: 'Off host', files: [{ name: 'off.zip', body: 'OFF', offHost: true }] },
 }
 
@@ -127,6 +130,10 @@ export async function startFixtureSite(order: string[] = Object.keys(ITEMS)): Pr
             // In an inline handler a bare "URL" is document.URL, the address of the page.
             const build = `const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['${file.body}']));a.download='${file.name}';a.click();return false`
             return `<div class="file-row"><span>${file.name}</span><a href="#" onclick="${build}">Download</a></div>`
+          }
+          if (file.toastText) {
+            const show = `const d=document.createElement('div');d.textContent='${file.toastText}';document.body.appendChild(d);setTimeout(function(){d.remove()},1200);return false`
+            return `<div class="file-row"><span>${file.name}</span><a href="#" onclick="${show}">Download</a></div>`
           }
           if (file.alertText) {
             return `<div class="file-row"><span>${file.name}</span><a href="#" onclick="alert('${file.alertText}');return false">Download</a></div>`
